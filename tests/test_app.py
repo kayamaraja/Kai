@@ -605,6 +605,22 @@ class ApiTests(unittest.TestCase):
         rows = list(csv.reader(io.StringIO(raw.decode("utf-8-sig")), delimiter=";"))
         return raw, rows, headers
 
+    def test_www_host_redirects_to_apex(self):
+        res = self.client.get(
+            "/api/overview?deck_id=2",
+            base_url="http://www.xn--80aqe.site",
+        )
+        self.assertEqual(res.status_code, 308)
+        self.assertEqual(
+            res.headers["Location"],
+            "https://xn--80aqe.site/api/overview?deck_id=2",
+        )
+        res = self.client.get("/", base_url="http://www.xn--80aqe.site")
+        self.assertEqual(res.status_code, 308)
+        self.assertEqual(res.headers["Location"], "https://xn--80aqe.site/")
+        res = self.client.get("/api/overview", base_url="http://xn--80aqe.site")
+        self.assertEqual(res.status_code, 200)
+
     # ---- overview & session
     def test_overview_initial(self):
         ov = self.client.get("/api/overview").get_json()

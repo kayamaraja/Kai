@@ -25,7 +25,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from flask import Flask, Response, current_app, g, has_app_context, jsonify, render_template, request, send_file
+from flask import Flask, Response, current_app, g, has_app_context, jsonify, redirect, render_template, request, send_file
 from flask.config import Config
 
 from apkg_import import ApkgError, parse_apkg
@@ -2165,6 +2165,15 @@ def create_app(db_path: str | Path | None = None) -> Flask:
     finally:
         conn.close()
     app.teardown_appcontext(close_db)
+
+    @app.before_request
+    def redirect_www_to_apex():
+        # The canonical public address is the bare Cyrillic/IDN domain:
+        # www.xn--80aqe.site (or www.каи.site) -> xn--80aqe.site, 308.
+        host = (request.host or "").split(":", 1)[0].lower()
+        if host.startswith("www."):
+            target = "https://" + host[4:] + request.full_path.rstrip("?")
+            return redirect(target, code=308)
 
     # ------------------------------------------------------------------ pages
     @app.get("/")
