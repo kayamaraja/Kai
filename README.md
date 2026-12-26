@@ -44,6 +44,10 @@ Anki `.apkg` можно импортировать. В настройках ес
 и русские переводы вшиты в сжатый модуль `kai_seed_data.py` внутри `Kai.exe`; отдельные
 `seed_cards.json`, `seed_decks/` и `tools/ru_translations.json` не нужны.
 
+Тот же интерфейс можно открыть в браузере, в том числе с телефона (рисование пальцем
+поддерживается): сервер `serve_web.py` + Cloudflare Tunnel, см. раздел «Веб-режим (браузер
+и демо в интернете)».
+
 Можно также скачать весь репозиторий кнопкой **Code → Download ZIP**: готовый переносимый
 `Kai.exe` лежит в корне, а `static/` и `templates/` уже рядом. Папка `data/` создаётся при
 первом запуске. Для обновления замените `Kai.exe`, `static/` и `templates/` из новой версии,
@@ -81,6 +85,81 @@ python -m venv .venv
 
 Можно запустить только сервер для отладки: `.venv\Scripts\python.exe app.py --port 8765`
 (параметры `--db <путь>` и `--port <порт>`).
+
+### Веб-режим (браузер и демо в интернете)
+
+Kai можно запускать как обычный сайт: `serve_web.py` поднимает то же Flask-приложение под
+Waitress на `http://127.0.0.1:8765/` без нативного окна. Интерфейс, тренировка, распознавание
+иероглифов, озвучка и статистика работают в обычном браузере (Edge, Chrome, Safari, Firefox),
+включая телефоны — иероглифы в Writing рисуются пальцем или стилусом.
+
+Веб-режим **всегда использует отдельную демо-базу** `data\web-demo\app.db` (по умолчанию) и
+отказывается открывать личную `data\app.db`; при первом запуске демо-база создаётся из
+встроенных семи колод. Свои данные и прогресс из `Kai.exe` в веб-демо не попадают.
+
+```bat
+.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-web.txt
+.venv\Scripts\python.exe -X utf8 serve_web.py
+```
+
+Параметры `serve_web.py`: `--host` (по умолчанию `127.0.0.1`), `--port` (8765 или
+`KAI_WEB_PORT` / `KAI_PORT`), `--db <путь>` (другая демо-база), `--threads` (8),
+`--fresh` (пересоздать базу из встроенных колод перед запуском). Встроенный сервер Flask
+(`app.py`) оставлен для отладки; для веб-режима и туннеля используется Waitress с лимитом
+тела запроса 170 МБ (импорт `.apkg` до 150 МБ).
+
+**Публичный демо-доступ через Cloudflare Tunnel (пример — `каи.site`).** Наружу ничего
+пробрасывать не нужно: сервер слушает только `127.0.0.1`, а туннель исходящим соединением
+связывает его с Cloudflare.
+
+1. Скачайте `cloudflared-windows-amd64.exe` в `data\cloudflared\cloudflared.exe`.
+2. Один раз авторизуйтесь и создайте именованный туннель `kai` (файл `cert.pem` после
+   `tunnel login` перенесите из `%USERPROFILE%\.cloudflared\` в `data\cloudflared\`;
+   в git эти файлы не попадают):
+
+   ```bat
+   data\cloudflared\cloudflared.exe tunnel login
+   data\cloudflared\cloudflared.exe tunnel --origincert data\cloudflared\cert.pem create --credentials-file data\cloudflared\kai.json kai
+   ```
+
+3. В панели Cloudflare (домен добавлен на бесплатный план, NS у регистратора указывают на
+   Cloudflare) создайте две проксируемые CNAME-записи на `<id туннеля>.cfargotunnel.com`:
+   для `каи.site` (в punycode `xn--80aqe.site`) и `www.каи.site`. Для кириллического apex
+   проверьте имя записи: `cloudflared tunnel route dns kai xn--80aqe.site` в версии 2026.12
+   может создать лишнюю запись `xn--80aqe.site.xn--80aqe.site` — тогда исправьте в панели.
+4. Создайте `data\cloudflared\config.yml`:
+
+   ```yaml
+   tunnel: <id туннеля>
+   credentials-file: E:/HanziDraw/data/cloudflared/kai.json
+   ingress:
+     - hostname: xn--80aqe.site
+       service: http://127.0.0.1:8765
+     - hostname: www.xn--80aqe.site
+       service: http://127.0.0.1:8765
+     - service: http_status:404
+   ```
+
+5. Запуск и остановка демо:
+
+   ```bat
+   start_demo.cmd
+   stop_demo.cmd
+   ```
+
+   `start_demo.cmd` открывает окно: поднимает Waitress и туннель. Если `data\cloudflared\config.yml`
+   есть, используется именованный туннель `kai`; если нет — быстрый временный туннель
+   `https://*.trycloudflare.com`. Параметры передаются в `tools\web_demo.ps1`: например
+   `start_demo.cmd -Mode quick -Fresh` (свежая демо-база и временная ссылка),
+   `start_demo.cmd -Fresh` (свежая демо-база и именованный туннель), `-Port`, `-Threads`.
+   Остановить: `Ctrl+C` в окне или `stop_demo.cmd` (если окно закрыли крестиком).
+
+Демо работает, пока включён ПК, не уходит в сон и запущено окно `start_demo.cmd`; после
+перезагрузки ПК запустите `start_demo.cmd` снова. У демо **нет входа и пароля**: любой, у кого
+есть ссылка, видит и меняет общую демо-базу (личная `data\app.db` не участвует). Если нужен
+вход по почте или паролю — закройте демо через `stop_demo.cmd` или поставьте Cloudflare Access
+(Zero Trust) перед туннелем. Сбросить демо-базу: `stop_demo.cmd`, затем
+`start_demo.cmd -Fresh`. Локально после запуска доступны `http://127.0.0.1:8765/`.
 
 ### Сборка Kai.exe
 
@@ -735,7 +814,9 @@ PyInstaller распаковывает `_MEI*` в системный `%TEMP%` и
 | `pinyin_utils.py` | нормализация и строгое сравнение пиньиня (ü приравнена к u) |
 | `srs.py` | планировщик повторений (две оценки, шаги обучения и формула Анки, без фаззинга) |
 | `launcher.py` | точка входа `Kai.exe` и запуск из исходников: локальный сервер и нативное окно Kai (pywebview + WebView2) |
-| `requirements.txt` | зависимости для запуска из исходников и unit-тестов (`flask`, `pywebview`) |
+| `serve_web.py` | веб-режим для браузера: Waitress на `127.0.0.1:8765`, отдельная демо-база `data\web-demo\app.db`, защита от использования личной `data\app.db`; параметры `--host`, `--port`, `--db`, `--threads`, `--fresh` |
+| `start_demo.cmd`, `stop_demo.cmd`, `tools/web_demo.ps1` | запуск и остановка веб-демо вместе с Cloudflare Tunnel (именованный `kai` из `data\cloudflared\config.yml` или быстрый `trycloudflare.com`) |
+| `requirements.txt`, `requirements-web.txt` | зависимости для запуска из исходников и unit-тестов (`flask`, `pywebview`) и для веб-режима (`waitress`) |
 | `.gitignore`, `.gitattributes`, `LICENSE` | исключения локальных файлов (`data/`, `.venv/`, `*.lnk`, сгенерированные seed-файлы), правила типов файлов и текст GPL-3.0 |
 | `templates/index.html` | каркас интерфейса |
 | `static/js/` | `pinyin.js`, `recognizer.js`, `core.js`, `home.js`, `train.js`, `components.js`, `cards.js`, `settings.js`, `decks.js`, `stats.js`, `main.js` |
@@ -746,10 +827,10 @@ PyInstaller распаковывает `_MEI*` в системный `%TEMP%` и
 | `static/audio/bundled/` | 21 196 записей слов и предложений шести добавленных встроенных колод: `<key>/word-NNN.mp3` и `<key>/example-NNN.mp3` (`hsk2` … `hsk7-9`) |
 | `static/audio/decks/` | медиафайлы импортированных колод (по папке на `id` колоды); очищается при удалении колоды |
 | `static/vendor/` | HanziLookupJS, `mmah.json`, `components.json` (состав иероглифов), Hanzi Writer, 3088 файлов данных черт, тексты лицензий |
-| `data/` (создаётся при запуске) | локальные данные рядом с `Kai.exe`: `app.db` (SQLite: колоды, карточки, прогресс, оценки, настройки), `data\backups` (`kai-backup-*.db`), `data\exports` (`kai-cards-*.csv`), `data\webview2-profile`, `data\tmp`, `data\launcher.log`; в git не входит |
+| `data/` (создаётся при запуске) | локальные данные рядом с `Kai.exe`: `app.db` (SQLite: колоды, карточки, прогресс, оценки, настройки), `data\backups` (`kai-backup-*.db`), `data\exports` (`kai-cards-*.csv`), `data\webview2-profile`, `data\tmp`, `data\launcher.log`; для веб-режима — отдельная демо-база `data\web-demo\app.db` с логами и `data\cloudflared\` (`cloudflared.exe`, `cert.pem`, `kai.json`, `config.yml` — ключи и настройки туннеля); в git не входит |
 | `source/` (необязательно, в git не входит) | локальная папка для исходных `.apkg` HSKStory, если нужно пересобрать встроенные колоды или запустить smoke-тест; путь переопределяется `KAI_SOURCE_DIR` |
-| `tools/` | импорт и сборка seed-файлов (`import_apkg.py`, `build_seed_decks.py`, `pack_seed_data.py`), переводы (`translate_ru.py`), загрузка озвучки zhonga.ru (`fetch_audio.py`), сборка `components.json`, данные черт (`fetch_hanzi_data.py`), иконка (`make_icon.py`), сборка `Kai.exe` (`build_kai_exe.py`, `kai_version_info.txt`, `requirements-build.txt`), сборка релизного архива (`make_release.py`), smoke-тест (`browser_smoke.py`) |
-| `tests/test_app.py` | автотесты бэкенда (100 тестов; тест импорта `.apkg` пропускается, если нет `source\` / `KAI_SOURCE_DIR`) |
+| `tools/` | импорт и сборка seed-файлов (`import_apkg.py`, `build_seed_decks.py`, `pack_seed_data.py`), переводы (`translate_ru.py`), загрузка озвучки zhonga.ru (`fetch_audio.py`), сборка `components.json`, данные черт (`fetch_hanzi_data.py`), иконка (`make_icon.py`), сборка `Kai.exe` (`build_kai_exe.py`, `kai_version_info.txt`, `requirements-build.txt`), сборка релизного архива (`make_release.py`), запуск веб-демо и туннеля (`web_demo.ps1`), smoke-тест (`browser_smoke.py`) |
+| `tests/test_app.py`, `tests/test_web_server.py` | автотесты бэкенда (100 тестов) и веб-режима (7 тестов: запрет личной базы, сброс демо-базы, параметры/окружение, лимит тела запроса); итого 107, тест импорта `.apkg` пропускается без `source\` / `KAI_SOURCE_DIR` |
 
 ## API (кратко)
 
@@ -896,9 +977,9 @@ PyInstaller распаковывает `_MEI*` в системный `%TEMP%` и
 Тесты работают с временными базами в `data\tmp` и не трогают `data\app.db`; встроенные
 колоды и переводы читаются из `kai_seed_data.py`. Если в `source\` (или в `KAI_SOURCE_DIR`)
 нет исходных `.apkg`, тест импорта `test_import_apkg_deck` пропускается — в чистом клоне
-проходят 99 тестов и 1 пропуск.
+проходят 106 тестов и 1 пропуск; с исходниками — 107 из 107.
 
-100 тестов: проверка пиньиня (включая слитный ввод без пробелов, тоны и нейтральный тон,
+100 тестов бэкенда: проверка пиньиня (включая слитный ввод без пробелов, тоны и нейтральный тон,
 приравнивание `ü` к обычной `u` в обе стороны с сохранением обязательных тонов и
 раздельных ключей для базы/озвучки, пустой ввод «не введён»), планировщика SRS
 (шаги обучения 1 → 10 минут и выпуск через 1 день, «Снова» на обучении, формула Анки для
@@ -947,6 +1028,15 @@ PyInstaller распаковывает `_MEI*` в системный `%TEMP%` и
 встроенными колодами без потери прогресса, истории и настроек и идемпотентность повторного
 запуска, импорт `.apkg` с медиа и пропусками, удаление импортированной колоды,
 `/api/components/<char>`, перезапуск на той же базе).
+
+7 тестов веб-режима (`tests/test_web_server.py`): запрет использования личной `data\app.db`
+(абсолютный и относительный путь), разрешение демо- и произвольных баз, удаление
+`-wal`/`-shm`/`-journal` при `--fresh`, значения по умолчанию и переменные
+`KAI_WEB_PORT`/`KAI_PORT`, проверка диапазонов `--port`/`--threads` и запас по лимиту тела
+запроса для импорта `.apkg`. Сам `serve_web.py` дополнительно проверялся на живом сервере:
+7 колод, 10 898 карточек, раздача MP3 с Range, оценка и её отмена, CSV-экспорт; через
+`https://каи.site` (Cloudflare Tunnel) — загрузка интерфейса в Edge, 7 колод, 10 898
+карточек, тренировка Anki, оценка и отмена, озвучка.
 
 Дополнительно — сквозной браузерный smoke-тест в headless Edge (нужен `pip install playwright`,
 в `requirements.txt` не входит, использует установленный `msedge.exe`). Для блока импорта
@@ -1104,4 +1194,10 @@ issue или напишите владельцу репозитория. Код 
   отсутствовать (у всех 10 598 карточек новых встроенных колод записи на месте).
 - Данные состава иероглифов — из Make Me a Hanzi: для редких частей может не быть значения
   или разложения; вложенные формулы показывают пиктограмму верхнего уровня.
-- Приложение рассчитано на локальную работу одного пользователя; интерфейс на русском языке.
+- Настольное приложение рассчитано на локальную работу одного пользователя; интерфейс на
+  русском языке.
+- Веб-демо (`serve_web.py` / `start_demo.cmd`) использует одну общую демо-базу и не имеет
+  входа и пароля: любой, у кого есть ссылка, может открыть Kai и изменить прогресс
+  демо-базы. Личная `data\app.db` в веб-режиме не используется; для ограничения доступа
+  поставьте перед туннелем Cloudflare Access или другую защиту. Быстрый туннель
+  `trycloudflare.com` временный и работает, пока запущен `start_demo.cmd`.
