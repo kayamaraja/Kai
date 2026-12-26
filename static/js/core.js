@@ -1,0 +1,550 @@
+/* Kai core: shared state, fonts, helpers, modal, toasts, routing. */
+(function () {
+  "use strict";
+
+  const HD = (window.HD = window.HD || {});
+  HD.pages = HD.pages || {};
+
+  const VIEWS = ["home", "train", "cards", "settings", "decks", "stats"];
+
+  const FONTS = [
+    { key: "bahnschrift", label: "Bahnschrift", stack: '"Bahnschrift", "Segoe UI", sans-serif' },
+    { key: "segoe", label: "Segoe UI", stack: '"Segoe UI", "Bahnschrift", sans-serif' },
+    { key: "calibri", label: "Calibri", stack: '"Calibri", "Segoe UI", sans-serif' },
+    { key: "candara", label: "Candara", stack: '"Candara", "Segoe UI", sans-serif' },
+    { key: "corbel", label: "Corbel", stack: '"Corbel", "Segoe UI", sans-serif' },
+    { key: "franklin", label: "Franklin Gothic Medium", stack: '"Franklin Gothic Medium", "Segoe UI", sans-serif' },
+    { key: "trebuchet", label: "Trebuchet MS", stack: '"Trebuchet MS", "Segoe UI", sans-serif' },
+    { key: "verdana", label: "Verdana", stack: '"Verdana", "Segoe UI", sans-serif' },
+    { key: "tahoma", label: "Tahoma", stack: '"Tahoma", "Segoe UI", sans-serif' },
+    { key: "arial", label: "Arial", stack: '"Arial", "Segoe UI", sans-serif' },
+    { key: "georgia", label: "Georgia", stack: '"Georgia", "Segoe UI", serif' },
+    { key: "palatino", label: "Palatino Linotype", stack: '"Palatino Linotype", "Georgia", serif' },
+    { key: "consolas", label: "Consolas", stack: '"Consolas", "Cascadia Mono", monospace' },
+    { key: "lucida", label: "Lucida Sans Unicode", stack: '"Lucida Sans Unicode", "Segoe UI", sans-serif' },
+  ];
+
+  const THEMES = [
+    { key: "violet", label: "Фиолетовый", color: "#8b73f0" },
+    { key: "blue", label: "Синий", color: "#5b8def" },
+    { key: "teal", label: "Бирюзовый", color: "#2fafa4" },
+    { key: "green", label: "Зелёный", color: "#4aad7a" },
+    { key: "rose", label: "Розовый", color: "#d9649a" },
+    { key: "amber", label: "Янтарный", color: "#cf8d3d" },
+  ];
+
+  const state = (HD.state = {
+    view: null,
+    settings: null,
+    recognizerOk: false,
+    session: null,
+    cards: null,
+    cardsQuery: "",
+    cardsSort: "default",
+    cardsDeckId: null,
+    cardsAllDecks: false,
+    cardsFilter: "all",
+    decks: null,
+  });
+
+  const els = (HD.els = {
+    view: document.getElementById("view"),
+    modalRoot: document.getElementById("modal-root"),
+    toastStack: document.getElementById("toast-stack"),
+    topStatus: document.getElementById("top-status"),
+  });
+
+  HD.pendingTrain = null;
+  HD.lastTrain = { type: "writing", mode: "srs", deckId: null };
+  HD.lastMode = null;
+  HD.routeSeq = 0;
+  let modalReturnFocus = null;
+
+  /* ------------------------------------------------------------- helpers */
+
+  function esc(value) {
+    return String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => {
+      switch (ch) {
+        case "&": return "&amp;";
+        case "<": return "&lt;";
+        case ">": return "&gt;";
+        case '"': return "&quot;";
+        default: return "&#39;";
+      }
+    });
+  }
+
+  function $(selector, root) {
+    return (root || document).querySelector(selector);
+  }
+
+  function $$(selector, root) {
+    return Array.from((root || document).querySelectorAll(selector));
+  }
+
+  function plural(n, forms) {
+    const abs = Math.abs(Number(n)) % 100;
+    const last = abs % 10;
+    if (abs > 10 && abs < 20) return forms[2];
+    if (last > 1 && last < 5) return forms[1];
+    if (last === 1) return forms[0];
+    return forms[2];
+  }
+
+  function pluralDays(n) {
+    return plural(n, ["день", "дня", "дней"]);
+  }
+
+  function formatDateFull(ms) {
+    return new Date(ms).toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" });
+  }
+
+  function eventKeyChar(event) {
+    const code = event.code || "";
+    let m = /^Key([A-Z])$/.exec(code);
+    if (m) return m[1].toLowerCase();
+    m = /^Digit([0-9])$/.exec(code);
+    if (m) return m[1];
+    m = /^Numpad([0-9])$/.exec(code);
+    if (m) return m[1];
+    const key = (event.key || "").toLowerCase();
+    if (key.length === 1) return key;
+    return null;
+  }
+
+  function loadingHtml(text) {
+    return '<div class="loading"><span class="spinner"></span><span>' + esc(text) + "</span></div>";
+  }
+
+  /* --------------------------------------------------------------- fonts */
+
+  function fontByKey(key) {
+    const wanted = String(key || "").toLowerCase();
+    return FONTS.find((font) => font.key === wanted) || FONTS[0];
+  }
+
+  function applyFont(key) {
+    const font = fontByKey(key);
+    document.documentElement.dataset.font = font.key;
+    try {
+      localStorage.setItem("kai-font", font.key);
+    } catch (_err) {
+      /* ignore */
+    }
+    return font;
+  }
+
+  /* -------------------------------------------------------------- themes */
+
+  function themeByKey(key) {
+    const wanted = String(key || "").toLowerCase();
+    return THEMES.find((theme) => theme.key === wanted) || THEMES[0];
+  }
+
+  function applyTheme(key) {
+    const theme = themeByKey(key);
+    document.documentElement.dataset.theme = theme.key;
+    try {
+      localStorage.setItem("kai-theme", theme.key);
+    } catch (_err) {
+      /* ignore */
+    }
+    return theme;
+  }
+
+  function exampleRate() {
+    const raw = state.settings && state.settings.example_rate;
+    const value = Number(raw);
+    return Number.isFinite(value) && value > 0 ? value : 0.75;
+  }
+
+  /* --------------------------------------------------------------- toasts */
+
+  function showToast(message, type) {
+    const stack = els.toastStack;
+    if (!stack) return;
+    const node = document.createElement("div");
+    node.className = "toast" + (type === "ok" ? " is-ok" : type === "error" ? " is-error" : "");
+    node.textContent = message;
+    stack.appendChild(node);
+    setTimeout(() => {
+      node.classList.add("is-leaving");
+      setTimeout(() => node.remove(), 220);
+    }, 3200);
+  }
+
+  /* --------------------------------------------------------------- audio */
+
+  const SAY_ICON =
+    '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+      '<path d="M4 9.5v5h3.5L12 18V6L7.5 9.5H4z"/>' +
+      '<path d="M15.5 8.8a4.6 4.6 0 0 1 0 6.4"/>' +
+      '<path d="M18.4 6a8.6 8.6 0 0 1 0 12"/>' +
+    "</svg>";
+
+  let audioEntry = null;
+
+  function audioFailed(entry) {
+    if (audioEntry !== entry) return;
+    audioEntry = null;
+    if (entry.button) entry.button.classList.remove("is-playing");
+    showToast("Не удалось воспроизвести аудио.", "error");
+  }
+
+  function stopAudio() {
+    if (!audioEntry) return;
+    const entry = audioEntry;
+    audioEntry = null;
+    if (entry.button) entry.button.classList.remove("is-playing");
+    try { entry.el.pause(); } catch (_err) { /* ignore */ }
+  }
+
+  // Plays one recording at a time; clicking the same item again restarts it.
+  // options.rate slows down or speeds up playback (used for sentence audio).
+  function playAudio(url, button, key, options) {
+    if (!url) return;
+    const opts = options || {};
+    const rawRate = Number(opts.rate);
+    const rate = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 1;
+    const applyRate = (el) => {
+      try { el.playbackRate = rate; } catch (_err) { /* ignore */ }
+    };
+    const current = audioEntry;
+    if (current && current.key === key && current.url === url) {
+      try {
+        current.el.currentTime = 0;
+        applyRate(current.el);
+        if (button && button !== current.button) {
+          if (current.button) current.button.classList.remove("is-playing");
+          current.button = button;
+        }
+        if (current.button) current.button.classList.add("is-playing");
+        const replay = current.el.play();
+        if (replay && typeof replay.catch === "function") replay.catch(() => audioFailed(current));
+        return;
+      } catch (_err) { /* recreate below */ }
+    }
+    stopAudio();
+    const el = new Audio(url);
+    el.preload = "auto";
+    applyRate(el);
+    const entry = { el, url, key, button: button || null };
+    audioEntry = entry;
+    el.addEventListener("ended", () => {
+      if (audioEntry === entry) {
+        audioEntry = null;
+        if (entry.button) entry.button.classList.remove("is-playing");
+      }
+    });
+    el.addEventListener("error", () => audioFailed(entry));
+    if (entry.button) entry.button.classList.add("is-playing");
+    try {
+      const started = el.play();
+      if (started && typeof started.catch === "function") started.catch(() => audioFailed(entry));
+    } catch (_err) {
+      audioFailed(entry);
+    }
+  }
+
+  /* ---------------------------------------------------------------- modal */
+
+  function closeModal(restoreFocus) {
+    const root = els.modalRoot;
+    if (!root) return;
+    const had = !!root.firstElementChild;
+    root.innerHTML = "";
+    document.body.classList.remove("modal-open");
+    const target = modalReturnFocus;
+    modalReturnFocus = null;
+    if (had && restoreFocus !== false && target && document.contains(target) && typeof target.focus === "function") {
+      try { target.focus({ preventScroll: true }); } catch (_err) { /* ignore */ }
+    }
+  }
+
+  function mountModal(html) {
+    closeModal(false);
+    const root = els.modalRoot;
+    modalReturnFocus = document.activeElement;
+    root.innerHTML = html;
+    document.body.classList.add("modal-open");
+    const backdrop = root.firstElementChild;
+    if (!backdrop) return;
+    backdrop.addEventListener("mousedown", (event) => {
+      if (event.target === backdrop) closeModal();
+    });
+    $$("[data-close-modal]", backdrop).forEach((btn) => btn.addEventListener("click", () => closeModal()));
+    const focusTarget =
+      backdrop.querySelector("[data-autofocus]") ||
+      backdrop.querySelector(".modal-body input, .modal-body textarea, .modal-body select") ||
+      backdrop.querySelector("button");
+    if (focusTarget) {
+      setTimeout(() => {
+        try { focusTarget.focus({ preventScroll: true }); } catch (_err) { /* ignore */ }
+      }, 25);
+    }
+  }
+
+  function openHelp() {
+    const sections = [
+      [
+        "Главная",
+        "Сначала выберите вариант тренировки: <b>Anki/Quizlet</b> (флеш-карточки: иероглифы → перевод) или <b>Writing</b> (рисование иероглифов), затем колоду. В Anki/Quizlet на шаге колоды можно импортировать новую колоду из файла Anki <code>.apkg</code>. Кнопки на главной нажимаются клавишами <kbd>1</kbd>–<kbd>9</kbd> по их номерам; <kbd>Esc</kbd> возвращает на шаг назад. Переключение вкладок не сбрасывает текущую тренировку: при возврате на «Тренировку» открывается та же карточка, фаза и введённый ответ; на задание влияет только последний выбранный режим — Anki/Quizlet или Writing.",
+      ],
+      [
+        "Anki/Quizlet",
+        "Флеш-карточки: на лицевой стороне иероглифы, компактное поле «Пиньинь» и кнопка «Показать ответ» с подсказкой <kbd>Space/Enter</kbd> под надписью: <kbd>Enter</kbd> в поле отправляет форму, <kbd>Пробел</kbd> и <kbd>Enter</kbd> в поле или вне его открывают ответ. Пробел в поле пиньиня не вводится — пробелы не нужны, пиньинь можно писать слитно (<code>ni3hao3</code>). Иероглифы на лице кликабельны только после нажатия на замочек рядом с ними: по умолчанию состав закрыт, нажмите замочек — и клик по иероглифу откроет его состав. На обороте — перевод по-русски, наглядное сравнение «Ваш ответ» и «Правильный ответ» (введённый пиньинь не пропадает), вердикт по нему, произношение, контекст и оценки. Кнопки «Прослушать» и «Прослушать предложение» показывают свои горячие клавиши (по умолчанию <kbd>R</kbd> и <kbd>T</kbd>); клавиши можно переназначить в «Настройках». Затем оцените себя: «Снова» или «Хорошо». Прогресс Anki/Quizlet хранится отдельно от Writing.",
+      ],
+      [
+        "Writing",
+        "Прочитайте слово по-русски, нарисуйте иероглифы в клетках мышью, пальцем или стилусом и введите пиньинь. Пробел в поле не вводится; <kbd>Пробел</kbd> или <kbd>Enter</kbd> вне кнопок показывают ответ (в поле <kbd>Enter</kbd> проверяет ответ). Кнопка «Подсказка» показывает в клетках бледный образец нужных иероглифов по одной черте: каждое нажатие открывает ровно одну следующую черту (первое — первую, второе — вторую и т. д.), автопоказа по таймеру нет. Когда все черты открыты, кнопка становится неактивной; после проверки или показа ответа подсказка гаснет. Клавиша <kbd>H</kbd> (когда фокус не в поле пиньиня) делает то же, что и «Подсказка», — открывает следующую черту. Нажмите «Проверить» или <kbd>Enter</kbd>. Затем оцените себя: «Снова» или «Хорошо». После проверки или показа ответа нажмите «Прослушать» или её горячую клавишу (по умолчанию <kbd>R</kbd>, меняется в «Настройках»), чтобы услышать произношение слова (в стартовой колоде HSK 1 записи взяты из словаря zhonga.ru, в остальных встроенных колодах — из исходных колод HSKStory; озвучены все 10 898 слов). Прогресс Writing хранится отдельно от Anki/Quizlet.",
+      ],
+      [
+        "Контекст",
+        "Рядом с правильным ответом показывается предложение из исходной колоды Anki, где встречается слово, его пиньинь, перевод и озвучка предложения. Кнопка «Прослушать предложение» проигрывает запись, а её горячая клавиша (по умолчанию <kbd>T</kbd>, меняется в «Настройках») указана прямо на кнопке. Изучаемое слово в предложении выделено одним общим кликабельным блоком: нажатие открывает состав сразу всех его иероглифов в одном окне; остальные иероглифы предложения открываются по одному. Во всех встроенных колодах контекст, перевод и записи примеров есть у каждого слова. Скорость озвучки предложений настраивается в разделе «Настройки» (0,5×, 0,75× или 1×).",
+      ],
+      [
+        "Состав иероглифа",
+        "Нажмите на любой иероглиф в ответе, в предложении-контексте или в списке карточек — откроется окно с его частями (графемами), их расположением, пиньинем и значением. Нажатие на выделенное слово в контексте показывает состав всех его иероглифов сразу. Нажимайте на части, чтобы раскрыть их состав глубже; стрелка «Назад» возвращает на уровень выше. Данные о составе — из словаря Make Me a Hanzi (лицензия LGPLv3).",
+      ],
+      [
+        "Пиньинь",
+        "Тоны: <kbd>1</kbd>–<kbd>4</kbd>, нейтральный тон — <kbd>5</kbd> или <kbd>0</kbd>. Цифра после гласной сразу превращается в знак тона: <code>ni3</code> → <code>nǐ</code>. Вместо <code>ü</code> можно писать <code>u</code> (она приравнена к <code>ü</code>: <code>nu3</code> → <code>nǔ</code> подходит для <code>nǚ</code>), <code>v</code> или <code>u:</code>. Писать можно слитно, без пробелов: <code>yi1xia4</code> или <code>yīxià</code> засчитывается так же, как <code>yī xià</code>. Проверка строгая, тоны обязательны; регистр букв, пробелы и апострофы не важны.",
+      ],
+      [
+        "Оценки",
+        "Планировщик повторяет дефолтную настройку Анки для двух кнопок (Again/Good, SM-2) без случайного разброса интервалов. Новая карточка и карточка в обучении проходят шаги 1 минута → 10 минут: «Снова» возвращает на первый шаг (1 минута) и в конец текущей сессии, «Хорошо» переводит на следующий шаг, а с последнего шага выпускает в повторение с интервалом 1 день. В повторении «Хорошо» увеличивает интервал по формуле Анки с учётом лёгкости (старт 2.5), половины просроченных дней, минимального роста и максимума 36 500 дней. «Снова» в повторении снижает лёгкость на 0.2 (не ниже 1.3), засчитывает срыв и переводит карточку в повторное изучение на 10 минут с запасным интервалом 1 день; «Хорошо» на этом шаге возвращает её в повторение с этим интервалом. Карточки обучения и повторного изучения в списке показываются как «Изучается». Просроченные изучаемые, повторно изучаемые и повторяемые карточки идут первыми, затем все новые; их порядок задаётся настройкой «Порядок карточек». Расписание и статусы Anki/Quizlet и Writing независимы: одна и та же карточка может быть новой в одном режиме и изучаемой или повторяемой в другом. Последнюю оценку можно отменить: <kbd>Z</kbd>, <kbd>Ctrl+Z</kbd> или видимая кнопка «Отменить оценку» в верхней панели тренировки возвращает оценённую карточку с показанным ответом и её прежний прогресс (кнопка «Отменить последнюю оценку» с <kbd>Ctrl+Z</kbd> есть и на экране «Готово»); каждое следующее нажатие отменяет предыдущую оценку, а запись об отменённой оценке удаляется из истории. В поле ввода пиньиня <kbd>Z</kbd> и <kbd>Ctrl+Z</kbd> работают как обычные отмена и ввод текста. На показанном ответе настраиваемые клавиши прослушивания (по умолчанию <kbd>R</kbd> — слово, <kbd>T</kbd> — предложение) проигрывают озвучку; их можно переназначить в «Настройках». Дневные лимиты задаются в «Настройках»: «Новых карточек в день» и «Повторений в день» (0 — без ограничения, по умолчанию 0). Лимиты общие для всех колод внутри режима (Writing и Anki/Quizlet считаются отдельно) и действуют на локальный календарный день; изучаемые и повторно изучаемые карточки всегда доступны сверх лимита. Когда лимит исчерпан, вместо очереди показывается экран «На сегодня всё» с кнопкой «Продолжить сверх лимита» — она открывает тренировку без ограничений до конца сессии. Карточка, у которой срывов не меньше порога трудных карточек (по умолчанию 8), получает бейдж «Трудная»; если такая карточка снова получает «Снова» в состоянии повторения, она автоматически откладывается в этом режиме и возвращается в очередь только после возврата в разделе «Карточки».",
+      ],
+      [
+        "Статистика",
+        "Вкладка «Статистика» в боковом меню собирает историю оценок: всего повторений и за сегодня, серию дней подряд, точность по пиньиню и иероглифам, отдельные сводки Writing и Anki/Quizlet, график активности за 7, 30 или 90 дней, разбивку по колодам (новые, изучается, повторение, отложенные и число оценок) и список последних оценок. Отменённая оценка исчезает из истории и статистики.",
+      ],
+      [
+        "Колоды и импорт",
+        "В разделе «Колоды» хранятся все колоды: встроенные HSKStory (HSK 1, HSK 2, HSK 3, HSK 4, HSK 5, HSK 6, HSK 7–9 — всего 10 898 слов с русскими переводами, примерами и озвучкой; работают офлайн) и импортированные. Импортировать колоду из файла Anki <code>.apkg</code> можно на странице «Колоды» или на главной в режиме Anki/Quizlet (кнопка «Импортировать колоду»). Поля «иероглифы», «пиньинь», «перевод», «пример» и аудио определяются автоматически; записи сохраняются на диск. Неподходящие карточки (без пиньиня, длиннее 6 иероглифов, с иероглифами вне базы распознавания) пропускаются — их список показывается после импорта. Новый формат Anki <code>collection.anki21b</code> (zstd) пока не поддерживается: переэкспортируйте колоду с совместимостью со старыми версиями Anki. Для Writing импорт пока недоступен — только выбор колоды. Импортированную колоду можно удалить вместе с её карточками, прогрессом, историей и аудиофайлами — кнопкой «Удалить» на странице «Колоды», кнопкой «Удалить колоду» в окне «Подробнее» или прямо на шаге выбора колоды на главной; встроенную удалить нельзя.",
+      ],
+      [
+        "Карточки",
+        "Список слов выбранной колоды с поиском и сортировкой по статусу: по порядку (№), по статусу Writing или Anki/Quizlet (новые → повторение и наоборот). Клик по заголовку Writing или Anki/Quizlet в таблице переключает сортировку по этому статусу (новые → повторение → обратно). В селекторе колод есть «Все колоды» — сквозной список и поиск по всем колодам сразу с колонкой «Колода»; кнопки сброса и добавления доступны только для выбранной колоды. Поиск ищет по слову, иероглифам, пиньиню (с тонами, цифрами или без тонов) и номеру; несколько слов через пробел должны совпасть все (фраза в кавычках ищется целиком), буквы ё и е не различаются, совпадения подсвечиваются. Фильтр оставляет карточки с выбранным статусом Writing или Anki/Quizlet: новые, изучается, повторение, отложенные или трудные. Клавиша / или Ctrl+F переводит фокус в поиск, Esc очищает поиск и фильтр, крестик в поле очищает поиск. У каждого слова показаны два независимых статуса: для Writing и для Anki/Quizlet; подсказка при наведении на бейдж статуса показывает срок, интервал, число оценок, срывов и лёгкость. Нажмите значок динамика рядом с иероглифами, чтобы прослушать слово, или на иероглиф — чтобы увидеть его состав. Можно добавлять, изменять и удалять карточки. Изменение иероглифов или пиньиня сбрасывает прогресс карточки в обоих режимах и очищает контекст. Кнопки «Сбросить Writing» и «Сбросить Anki» возвращают в состояние «Новая» карточки выбранной колоды только для своего режима и очищают только его расписание; статусы второго режима, карточки, контекст и аудио сохраняются. Кнопка «Отложить» под статусом режима исключает карточку из тренировок этого режима (бейдж «Отложена»), не меняя её расписание и второй режим; кнопка «Вернуть» возвращает карточку в очередь. Бейдж «Трудная» показывает, что число срывов достигло порога из настроек. Сброс статусов режима и изменение иероглифов или пиньиня возвращают отложенные карточки.",
+      ],
+      [
+        "Распознавание",
+        "Иероглифы распознаются офлайн в браузере по нарисованным штрихам (HanziLookup, 9507 упрощённых иероглифов). Если нужный иероглиф первый среди кандидатов — «Распознано», если в топ-5 — «Похоже на», иначе — «Не распознано». Итоговую оценку всегда ставите вы.",
+      ],
+      [
+        "Настройки",
+        "Шрифт применяется ко всему интерфейсу. «Цвет темы» меняет акцент оформления (фиолетовый, синий, бирюзовый, зелёный, розовый или янтарный). «Порядок карточек» задаёт порядок карточек в тренировке: в случайном порядке (по умолчанию), с начала или с конца списка. «Скорость озвучки предложений» регулирует темп записей контекста: 0,5×, 0,75× (по умолчанию) или 1×. «Новых карточек в день» и «Повторений в день» ограничивают число новых и повторяемых карточек за локальный день (0 — без ограничения); «Порог трудных карточек» задаёт число срывов, после которого карточка помечается «Трудная» и автоматически откладывается при очередном «Снова» в повторении (по умолчанию 8). Для горячих клавиш оценок и прослушивания («Снова», «Хорошо», «Прослушать слово», «Прослушать предложение») нажмите на клавишу и введите новую: учитывается физическая клавиша, поэтому русская раскладка не мешает, <kbd>Esc</kbd> — отмена. Все четыре клавиши не должны совпадать; клавиши <kbd>H</kbd> (подсказка Writing) и <kbd>Z</kbd> (отмена оценки) закреплены за тренировкой и не переназначаются. Назначенные клавиши показываются прямо на кнопках тренировки.",
+      ],
+      [
+        "Данные",
+        "В разделе «Настройки» ниже формы собраны резервные копии базы и экспорт карточек. Кнопка «Создать резервную копию» сохраняет согласованную копию всех карточек, прогресса, истории и настроек в папку <code>backups</code> рядом с базой (файлы <code>kai-backup-…db</code>). Копию можно скачать, удалить или восстановить. Перед восстановлением Kai проверяет целостность выбранного файла и автоматически сохраняет текущую базу отдельной копией, а затем перезагружает интерфейс. Для экспорта выберите колоду или «Все колоды» и нажмите «Экспортировать в CSV»: файл в UTF-8 с разделителем «;» (открывается в Excel) сохраняется в папку <code>exports</code> рядом с базой. В таблице 24 колонки: колода, номер, слово, иероглифы, пиньинь, пример, его пиньинь и перевод, а также для Writing и Anki/Quizlet — статус, срок, интервал, лёгкость, число повторов, срывов, признак «отложена» и признак «трудная». Файлы экспорта можно скачать или удалить.",
+      ],
+    ];
+    const html =
+      '<div class="modal-backdrop">' +
+        '<div class="modal help-modal" role="dialog" aria-modal="true" aria-labelledby="help-title">' +
+          '<div class="modal-head"><h2 id="help-title">Справка</h2><button type="button" class="icon-btn" data-close-modal aria-label="Закрыть">×</button></div>' +
+          '<div class="modal-body">' +
+            sections.map(([title, text]) =>
+              '<section class="help-section"><h3>' + esc(title) + "</h3><p>" + text + "</p></section>"
+            ).join("") +
+          "</div>" +
+        "</div>" +
+      "</div>";
+    mountModal(html);
+  }
+
+  /* ------------------------------------------------------------------ api */
+
+  async function api(path, options) {
+    const opts = Object.assign({}, options || {});
+    const headers = Object.assign({ Accept: "application/json" }, opts.headers || {});
+    const isForm = typeof FormData !== "undefined" && opts.body instanceof FormData;
+    if (opts.body !== undefined && typeof opts.body !== "string" && !isForm) {
+      headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(opts.body);
+    }
+    opts.headers = headers;
+    const response = await fetch(path, opts);
+    let data = null;
+    try { data = await response.json(); } catch (_err) { /* ignore */ }
+    if (!response.ok) {
+      const error = new Error((data && data.error) || "Ошибка сервера (" + response.status + ")");
+      error.status = response.status;
+      error.data = data;
+      throw error;
+    }
+    return data;
+  }
+
+  /* ---------------------------------------------------------- recognizer */
+
+  function setRecognizerStatus(stateName) {
+    const el = els.topStatus;
+    if (!el) return;
+    el.dataset.state = stateName;
+    const text = document.getElementById("status-text");
+    const labels = {
+      loading: "Распознавание…",
+      ready: "Распознавание готово",
+      error: "Распознавание недоступно",
+    };
+    if (text) text.textContent = labels[stateName] || "";
+    el.title =
+      stateName === "ready"
+        ? "Распознавание иероглифов готово (офлайн)"
+        : stateName === "error"
+          ? "Не удалось загрузить базу распознавания mmah.json"
+          : "Загружаем базу распознавания…";
+  }
+
+  /* -------------------------------------------------------------- routing */
+
+  function parseHash() {
+    const match = /^#\/([a-z]+)/.exec(location.hash || "");
+    return match && VIEWS.includes(match[1]) ? match[1] : "home";
+  }
+
+  function updateNav(view) {
+    $$(".nav-item").forEach((tab) => {
+      const active = tab.dataset.view === view;
+      tab.classList.toggle("is-active", active);
+      if (active) tab.setAttribute("aria-current", "page");
+      else tab.removeAttribute("aria-current");
+    });
+  }
+
+  function renderError(error) {
+    els.view.classList.remove("is-home");
+    els.view.innerHTML =
+      '<section class="error-state">' +
+        '<div class="error-mark" aria-hidden="true">!</div>' +
+        "<h1>Не удалось загрузить раздел</h1>" +
+        "<p>" + esc(error && error.message ? error.message : "Неизвестная ошибка") + "</p>" +
+        '<button type="button" class="btn btn-primary" id="retry-view">Повторить</button>' +
+      "</section>";
+    const btn = document.getElementById("retry-view");
+    if (btn) btn.addEventListener("click", () => enterView(state.view || "home"));
+  }
+
+  async function enterView(view) {
+    if (!VIEWS.includes(view)) view = "home";
+    const seq = ++HD.routeSeq;
+    stopAudio();
+    if (state.view === "train" && view !== "train") {
+      // The running session survives tab switches: returning to «Тренировка»
+      // restores the same card, phase, typed pinyin and strokes.
+      if (HD.pages.train && typeof HD.pages.train.leave === "function") HD.pages.train.leave();
+    }
+    state.view = view;
+    updateNav(view);
+    closeModal(false);
+    els.view.classList.toggle("is-home", view === "home");
+    els.view.scrollTop = 0;
+    const page = HD.pages[view];
+    if (!page || typeof page.enter !== "function") {
+      renderError(new Error("Раздел не зарегистрирован: " + view));
+      return;
+    }
+    try {
+      await page.enter(seq);
+    } catch (err) {
+      if (seq === HD.routeSeq) renderError(err);
+    }
+  }
+
+  function navigate(view) {
+    if (!VIEWS.includes(view)) view = "home";
+    const target = "#/" + view;
+    if (view === state.view && view === "train" && state.session && state.session.current) return;
+    if (location.hash === target) {
+      enterView(view);
+      return;
+    }
+    location.hash = target;
+  }
+
+  function normalizeTrainParams(params) {
+    const p = params || {};
+    const deckNumber = p.deckId === null || p.deckId === undefined || p.deckId === "" ? null : Number(p.deckId);
+    return {
+      type: p.type === "anki" ? "anki" : "writing",
+      mode: p.mode === "free" ? "free" : "srs",
+      deckId: Number.isFinite(deckNumber) && deckNumber > 0 ? deckNumber : null,
+      ignoreLimits: p.ignoreLimits === true || p.ignoreLimits === 1 || p.ignoreLimits === "1",
+    };
+  }
+
+  function openTraining(params) {
+    const normalized = normalizeTrainParams(params);
+    HD.pendingTrain = normalized;
+    HD.lastTrain = normalized;
+    HD.lastMode = normalized.type;
+    state.session = null;
+    navigate("train");
+  }
+
+  function boot() {
+    $$(".nav-item").forEach((tab) => {
+      tab.addEventListener("click", () => navigate(tab.dataset.view));
+    });
+    const brand = document.querySelector(".brand");
+    if (brand) brand.addEventListener("click", () => navigate("home"));
+    const help = document.getElementById("help-btn");
+    if (help) help.addEventListener("click", openHelp);
+
+    window.addEventListener("hashchange", () => {
+      enterView(parseHash());
+    });
+
+    document.addEventListener("keydown", (event) => {
+      if (els.modalRoot && els.modalRoot.firstElementChild) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          closeModal();
+        }
+        return;
+      }
+      if (state.view === "train" && HD.pages.train && HD.pages.train.handleKeydown) {
+        HD.pages.train.handleKeydown(event);
+      } else if (state.view === "home" && HD.pages.home && HD.pages.home.handleKeydown) {
+        HD.pages.home.handleKeydown(event);
+      } else if (state.view === "cards" && HD.pages.cards && HD.pages.cards.handleKeydown) {
+        HD.pages.cards.handleKeydown(event);
+      }
+    });
+
+    applyFont(document.documentElement.dataset.font || "bahnschrift");
+    applyTheme(document.documentElement.dataset.theme || "violet");
+    api("/api/settings")
+      .then((settings) => {
+        state.settings = settings;
+        applyFont(settings.font);
+        applyTheme(settings.theme);
+      })
+      .catch(() => { /* defaults stay in place */ });
+
+    setRecognizerStatus("loading");
+    window.Recognizer.init().then((ok) => {
+      state.recognizerOk = ok;
+      setRecognizerStatus(ok ? "ready" : "error");
+      if (!ok) showToast("Не удалось загрузить базу распознавания иероглифов.", "error");
+    });
+
+    const initial = parseHash();
+    if (location.hash !== "#/" + initial) {
+      try {
+        history.replaceState(null, "", "#/" + initial);
+      } catch (_err) {
+        location.hash = "#/" + initial;
+      }
+    }
+    enterView(initial);
+  }
+
+  Object.assign(HD, {
+    FONTS, THEMES, SAY_ICON, esc, $, $$, plural, pluralDays, formatDateFull, eventKeyChar, loadingHtml,
+    fontByKey, applyFont, themeByKey, applyTheme, exampleRate, showToast, playAudio, stopAudio, closeModal,
+    mountModal, openHelp, api, setRecognizerStatus, renderError, enterView, navigate, normalizeTrainParams,
+    openTraining, boot,
+  });
+})();

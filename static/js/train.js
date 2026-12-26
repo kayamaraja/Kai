@@ -1,0 +1,1425 @@
+/* Training: Writing (drawing cells) and Anki/Quizlet (flashcards) sessions. */
+(function () {
+  "use strict";
+
+  const HD = window.HD;
+  const { esc, $, $$, loadingHtml } = HD;
+  const INK = "#ece9f4";
+  const STROKE_WIDTH = 9;
+  const hintDataCache = new Map();
+
+  function makeCurrent(card, type) {
+    return {
+      card,
+      cells: Array.from({ length: Math.max(1, card.char_count || 1) }, () => []),
+      strokeOrder: [],
+      painters: [],
+      phase: type === "anki" ? "question" : "answer",
+      startedAt: performance.now(),
+      pinyin: "",
+      candidates: null,
+      evaluation: null,
+      answer: null,
+      ratingPreviews: null,
+      revealOnly: false,
+      ratingBusy: false,
+      lastElapsed: 0,
+      writers: [],
+      hint: null,
+      hintCells: null,
+      hintSteps: null,
+      hintShown: 0,
+      hintRun: 0,
+      hintLoading: false,
+      hzUnlocked: false,
+    };
+  }
+
+  function resetSession(data) {
+    const queue = (data.queue || []).slice();
+    const first = queue.shift() || null;
+    const type = data.type === "anki" ? "anki" : "writing";
+    return {
+      type,
+      mode: data.mode || "srs",
+      deckId: data.deck ? data.deck.id : null,
+      deckTitle: data.deck ? data.deck.title : "",
+      planned: (data.queue || []).length,
+      queue,
+      current: first ? makeCurrent(first, type) : null,
+      emptyAtStart: !first,
+      goodCount: 0,
+      againCount: 0,
+      undoStack: [],
+      undoBusy: false,
+      limits: data.limits || null,
+      error: null,
+    };
+  }
+
+  function sessionUrl(params) {
+    const query = [];
+    if (params.mode === "free") query.push("mode=free");
+    if (params.type === "anki") query.push("type=anki");
+    if (params.deckId) query.push("deck_id=" + encodeURIComponent(params.deckId));
+    if (params.ignoreLimits) query.push("ignore_limits=1");
+    return "/api/session" + (query.length ? "?" + query.join("&") : "");
+  }
+
+  async function loadSession(params, seq) {
+    HD.stopAudio();
+    const view = HD.els.view;
+    view.classList.remove("is-home");
+    view.innerHTML = loadingHtml("Загружаем тренировку…");
+    let data;
+    try {
+      data = await HD.api(sessionUrl(params));
+    } catch (err) {
+      if (seq !== HD.routeSeq) return;
+      view.innerHTML =
+        '<section class="summary error-state"><div class="error-mark" aria-hidden="true">!</div>' +
+        "<h1>Не удалось начать тренировку</h1><p>" + esc(err.message || "Ошибка сети") + "</p>" +
+        '<div class="summary-actions"><button type="button" class="btn btn-primary" id="retry-session">Повторить</button>' +
+        '<button type="button" class="btn btn-ghost" id="session-home">На главную</button></div></section>';
+      const retry = $("#retry-session", view);
+      if (retry) retry.addEventListener("click", () => restartTraining(params));
+      const home = $("#session-home", view);
+      if (home) home.addEventListener("click", () => HD.navigate("home"));
+      return;
+    }
+    if (seq !== HD.routeSeq) return;
+    if (data.settings) HD.state.settings = data.settings;
+    HD.state.session = resetSession(data);
+    renderTrain();
+  }
+
+  function restartTraining(params) {
+    const normalized = HD.normalizeTrainParams(params);
+    if (HD.state.view !== "train") {
+      HD.openTraining(normalized);
+      return;
+    }
+    HD.state.session = null;
+    HD.pendingTrain = normalized;
+    HD.lastTrain = normalized;
+    const seq = ++HD.routeSeq;
+    loadSession(normalized, seq);
+  }
+
+  /* -------------------------------------------------------------- shared */
+
+  function playAudioUrl(cur, url, btn, kind) {
+    if (!url) return;
+    const options = kind === "example" ? { rate: HD.exampleRate() } : null;
+    HD.playAudio(url, btn, kind + ":" + cur.card.id, options);
+  }
+
+  function hotkeyOf(name, fallback) {
+    const settings = HD.state.settings || {};
+    const raw = String(settings[name] || fallback || "").trim().toLowerCase();
+    return raw || fallback;
+  }
+
+  function sayKeyHtml(name, fallback) {
+    return '<kbd class="say-key">' + esc(hotkeyOf(name, fallback).toUpperCase()) + "</kbd>";
+  }
+
+  function exampleBlockHtml(answer) {
+    const ex = answer && answer.example;
+    if (!ex || !ex.hanzi) return "";
+    const meaning = ex.ru || ex.en || "";
+    return (
+      '<div class="context-block" id="context-block">' +
+        '<div class="context-head">' +
+          '<span class="context-label">Контекст</span>' +
+          (ex.audio
+            ? '<button type="button" class="say-btn say-btn-sm" id="example-say-btn" title="Прослушать предложение" aria-label="Прослушать предложение">' + HD.SAY_ICON + "<span>Прослушать предложение</span>" + sayKeyHtml("hotkey_sentence", "t") + "</button>"
+            : "") +
+        "</div>" +
+        '<div class="context-hanzi" lang="zh">' + HD.hanziHtml(ex.hanzi, { target: answer.hanzi }) + "</div>" +
+        (ex.pinyin ? '<div class="context-pinyin">' + esc(ex.pinyin) + "</div>" : "") +
+        (meaning ? '<div class="context-ru">' + esc(meaning) + "</div>" : "") +
+      "</div>"
+    );
+  }
+
+  function sayButtonHtml(audio) {
+    return audio
+      ? '<button type="button" class="say-btn" id="say-btn" title="Прослушать произношение">' + HD.SAY_ICON + "<span>Прослушать</span>" + sayKeyHtml("hotkey_word", "r") + "</button>"
+      : "";
+  }
+
+  function ratingRowHtml() {
+    const settings = HD.state.settings || {};
+    const hkAgain = String(settings.hotkey_again || "q").toUpperCase();
+    const hkGood = String(settings.hotkey_good || "e").toUpperCase();
+    return (
+      '<div class="rating-row">' +
+        '<button type="button" class="rate-btn again" data-rating="again">' +
+          '<span class="rate-title">Снова</span><kbd class="rate-key">' + esc(hkAgain) + "</kbd>" +
+        "</button>" +
+        '<button type="button" class="rate-btn good" data-rating="good">' +
+          '<span class="rate-title">Хорошо</span><kbd class="rate-key">' + esc(hkGood) + "</kbd>" +
+        "</button>" +
+      "</div>"
+    );
+  }
+
+  function trainBarHtml(s) {
+    const typeLabel = s.type === "anki" ? "Anki/Quizlet" : "Writing";
+    const typeClass = s.type === "anki" ? "is-anki" : "is-writing";
+    const canUndo = !!(s.undoStack && s.undoStack.length) && !s.undoBusy;
+    return (
+      '<div class="train-bar">' +
+        '<div class="train-meta">' +
+          '<span class="type-badge ' + typeClass + '">' + typeLabel + "</span>" +
+          '<span class="train-count">Осталось: <b>' + (s.queue.length + 1) + "</b></span>" +
+          (s.deckTitle
+            ? '<span class="train-deck" title="Колода: ' + esc(s.deckTitle) + '">' + esc(s.deckTitle) + "</span>"
+            : "") +
+        "</div>" +
+        '<div class="train-bar-actions">' +
+          '<button type="button" class="link-btn undo-btn" id="undo-rating"' + (canUndo ? "" : " disabled") +
+            ' title="' + (canUndo ? "Вернуть предыдущую карточку с показанным ответом (Ctrl+Z)" : "Пока нечего отменять") + '">' +
+            '<span class="undo-icon" aria-hidden="true">↶</span><span>Отменить оценку</span><kbd class="undo-key">Ctrl+Z</kbd>' +
+          "</button>" +
+          '<button type="button" class="link-btn" id="exit-session">Завершить</button>' +
+        "</div>" +
+      "</div>"
+    );
+  }
+
+  function renderTrain() {
+    HD.stopAudio();
+    const s = HD.state.session;
+    if (!s) return;
+    if (!s.current) {
+      renderSummary();
+      return;
+    }
+    if (s.type === "anki") {
+      renderAnki(s);
+      return;
+    }
+    const view = HD.els.view;
+    const cur = s.current;
+    view.innerHTML = trainHtml(s, cur);
+    bindTrainEvents(s, cur);
+    if (cur.phase === "revealed") revealCard(cur);
+    else if (cur.phase === "answer" && cur.hintShown > 0) restoreHint(cur);
+  }
+
+  /* ------------------------------------------------------- Anki/Quizlet */
+
+  function ankiPinyinVerdictHtml(cur) {
+    const p = cur.evaluation && cur.evaluation.pinyin;
+    const status = p ? p.status : "empty";
+    if (status === "correct") return '<span class="verdict ok">Пиньинь: верно ✓</span>';
+    if (status === "tone_error") {
+      const text = p.detail === "missing_tones" ? "Пиньинь: нет тонов" : "Пиньинь: неверный тон";
+      return '<span class="verdict warn">' + text + "</span>";
+    }
+    if (status === "empty") return '<span class="verdict bad">Пиньинь: не введён</span>';
+    return '<span class="verdict bad">Пиньинь: неверно</span>';
+  }
+
+  function ankiCompareStatus(cur) {
+    const p = cur.evaluation && cur.evaluation.pinyin;
+    const status = p ? p.status : "empty";
+    if (status === "correct") return "ok";
+    if (status === "tone_error") return "warn";
+    return "bad";
+  }
+
+  // The typed Anki answer is kept on the revealed side so it can be compared
+  // with the correct reading at a glance instead of disappearing with the form.
+  function ankiCompareHtml(cur, answer) {
+    const typed = String(cur.pinyin || "").trim();
+    const status = ankiCompareStatus(cur);
+    const userValue = typed
+      ? '<div class="compare-value answer-mine">' + esc(typed) + "</div>"
+      : '<div class="compare-value answer-mine is-empty">не введён</div>';
+    return (
+      '<div class="answer-compare" aria-label="Сравнение вашего ответа с правильным">' +
+        '<div class="compare-item is-user" data-status="' + status + '">' +
+          '<div class="compare-label">Ваш ответ</div>' +
+          userValue +
+        "</div>" +
+        '<div class="compare-item is-correct">' +
+          '<div class="compare-label">Правильный ответ</div>' +
+          '<div class="compare-value answer-pinyin">' + esc(answer.pinyin) + "</div>" +
+        "</div>" +
+      "</div>"
+    );
+  }
+
+  function lockIconSvg(unlocked) {
+    if (unlocked) {
+      return (
+        '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+          '<rect x="5" y="11" width="14" height="9" rx="2"/>' +
+          '<path d="M8 11V8a4 4 0 0 1 7.5-2"/>' +
+        "</svg>"
+      );
+    }
+    return (
+      '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+        '<rect x="5" y="11" width="14" height="9" rx="2"/>' +
+        '<path d="M8 11V8a4 4 0 0 1 8 0v3"/>' +
+      "</svg>"
+    );
+  }
+
+  function syncLockButton(cur, lockBtn, front) {
+    if (!lockBtn) return;
+    const unlocked = !!cur.hzUnlocked;
+    if (front) {
+      if (unlocked) front.removeAttribute("data-hz-locked");
+      else front.setAttribute("data-hz-locked", "");
+    }
+    lockBtn.classList.toggle("is-unlocked", unlocked);
+    lockBtn.setAttribute("aria-pressed", unlocked ? "true" : "false");
+    const label = unlocked ? "Заблокировать состав иероглифов" : "Разблокировать состав иероглифов";
+    lockBtn.setAttribute("aria-label", label);
+    lockBtn.title = unlocked
+      ? "Состав иероглифов открыт. Нажмите, чтобы заблокировать."
+      : "Состав иероглифов заблокирован. Нажмите, чтобы открыть.";
+    lockBtn.innerHTML = lockIconSvg(unlocked);
+  }
+
+  function ankiHtml(s, cur) {
+    const revealed = cur.phase === "revealed";
+    const busy = cur.phase === "busy";
+    const answer = cur.answer || { ru: "", hanzi: "", pinyin: "", audio: null, example: null };
+    const unlocked = !!cur.hzUnlocked;
+    let backHtml = "";
+    if (revealed) {
+      const contextHtml = exampleBlockHtml(answer);
+      backHtml =
+        '<div class="flash-back" id="flash-back">' +
+          '<div class="flash-back-grid' + (contextHtml ? " has-context" : "") + '">' +
+            '<div class="flash-main">' +
+              '<div class="flash-main-head">' +
+                '<div class="answer-label">Перевод</div>' +
+                sayButtonHtml(answer.audio) +
+              "</div>" +
+              '<div class="answer-ru flash-ru">' + esc(answer.ru) + "</div>" +
+              '<div class="answer-say">' + ankiCompareHtml(cur, answer) + "</div>" +
+              '<div class="verdict-row">' + ankiPinyinVerdictHtml(cur) + "</div>" +
+            "</div>" +
+            contextHtml +
+          "</div>" +
+          ratingRowHtml() +
+        "</div>";
+    }
+    const formHtml = revealed
+      ? ""
+      : '<form class="anki-answer" id="anki-answer-form" autocomplete="off" novalidate>' +
+          '<label class="sr-only" for="anki-pinyin">Пиньинь</label>' +
+          '<input id="anki-pinyin" class="pinyin-input anki-pinyin-input" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Пиньинь" aria-label="Пиньинь" value="' + esc(cur.pinyin || "") + '"' + (busy ? " disabled" : "") + ">" +
+          '<button type="submit" class="btn btn-primary btn-lg anki-show-btn" id="show-answer"' + (busy ? " disabled" : "") + ">" +
+            '<span class="btn-main">' + (busy ? "Показываем…" : "Показать ответ") + "</span>" +
+            '<span class="btn-sub" aria-hidden="true">Space/Enter</span>' +
+          "</button>" +
+        "</form>";
+    return (
+      '<div class="train train-anki">' +
+        trainBarHtml(s) +
+        '<section class="flashcard' + (revealed ? " is-revealed" : "") + '" id="flashcard">' +
+          '<div class="flash-front">' +
+            '<div class="flash-hanzi-row">' +
+              '<div class="flash-hanzi-front" id="flash-hanzi-front" lang="zh"' + (unlocked ? "" : " data-hz-locked") + ">" + HD.hanziHtml(cur.card.hanzi) + "</div>" +
+              '<button type="button" class="hz-lock-btn' + (unlocked ? " is-unlocked" : "") + '" id="hz-lock-btn" aria-pressed="' + (unlocked ? "true" : "false") + '"' +
+                ' aria-label="' + (unlocked ? "Заблокировать состав иероглифов" : "Разблокировать состав иероглифов") + '"' +
+                ' title="' + (unlocked ? "Состав иероглифов открыт. Нажмите, чтобы заблокировать." : "Состав иероглифов заблокирован. Нажмите, чтобы открыть.") + '">' +
+                lockIconSvg(unlocked) +
+              "</button>" +
+            "</div>" +
+            formHtml +
+          "</div>" +
+          backHtml +
+        "</section>" +
+      "</div>"
+    );
+  }
+
+  function renderAnki(s) {
+    const view = HD.els.view;
+    const cur = s.current;
+    view.innerHTML = ankiHtml(s, cur);
+    bindAnkiEvents(s, cur);
+  }
+
+  function exitSession() {
+    const s = HD.state.session;
+    if (s && s.current) hideHint(s.current);
+    HD.state.session = null;
+    HD.navigate("home");
+  }
+
+  function bindAnkiEvents(s, cur) {
+    const view = HD.els.view;
+    const exit = $("#exit-session", view);
+    if (exit) exit.addEventListener("click", exitSession);
+    const undoRating = $("#undo-rating", view);
+    if (undoRating) undoRating.addEventListener("click", () => undoLastRating());
+    const form = $("#anki-answer-form", view);
+    const input = $("#anki-pinyin", view);
+    if (input) {
+      window.Pinyin.attachToneInput(input, { blockSpaces: true });
+      input.addEventListener("input", () => {
+        cur.pinyin = input.value;
+      });
+    }
+    if (form) {
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        if (cur.phase === "question") revealAnki();
+      });
+    }
+    const lockBtn = $("#hz-lock-btn", view);
+    if (lockBtn) {
+      lockBtn.addEventListener("click", () => {
+        cur.hzUnlocked = !cur.hzUnlocked;
+        syncLockButton(cur, lockBtn, $("#flash-hanzi-front", view));
+      });
+    }
+    $$("[data-rating]", view).forEach((btn) => {
+      btn.addEventListener("click", () => rateCard(btn.dataset.rating));
+    });
+    const say = $("#say-btn", view);
+    if (say) say.addEventListener("click", () => playAudioUrl(cur, cur.answer && cur.answer.audio, say, "word"));
+    const exSay = $("#example-say-btn", view);
+    if (exSay) {
+      exSay.addEventListener("click", () =>
+        playAudioUrl(cur, cur.answer && cur.answer.example && cur.answer.example.audio, exSay, "example")
+      );
+    }
+    if (cur.phase === "revealed") {
+      if (document.activeElement && typeof document.activeElement.blur === "function") document.activeElement.blur();
+      try { view.focus({ preventScroll: true }); } catch (_err) { /* ignore */ }
+    } else if (cur.phase === "question" && input && window.matchMedia && window.matchMedia("(pointer: fine)").matches) {
+      setTimeout(() => {
+        if (HD.state.view === "train" && HD.state.session === s && s.current === cur && cur.phase === "question") {
+          try { input.focus({ preventScroll: true }); } catch (_err) { /* ignore */ }
+        }
+      }, 30);
+    }
+  }
+
+  async function revealAnki() {
+    const s = HD.state.session;
+    const cur = s && s.current;
+    if (!s || !cur || cur.phase !== "question") return;
+    const input = $("#anki-pinyin", HD.els.view);
+    if (input) cur.pinyin = input.value;
+    cur.phase = "busy";
+    renderAnki(s);
+    try {
+      const res = await HD.api("/api/cards/" + cur.card.id + "/check", {
+        method: "POST",
+        body: { reveal: true, pinyin: cur.pinyin, mode: "anki" },
+      });
+      if (HD.state.session !== s || s.current !== cur) return;
+      cur.answer = res.answer;
+      cur.evaluation = res.evaluation;
+      cur.ratingPreviews = res.rating_previews;
+      cur.candidates = null;
+      cur.revealOnly = true;
+      cur.lastElapsed = Math.round(performance.now() - cur.startedAt);
+      cur.phase = "revealed";
+      if (HD.state.view === "train") renderTrain();
+    } catch (err) {
+      if (HD.state.session !== s || s.current !== cur) return;
+      cur.phase = "question";
+      if (HD.state.view === "train") renderAnki(s);
+      HD.showToast((err && err.message) || "Не удалось показать ответ", "error");
+    }
+  }
+
+  /* ------------------------------------------------------- Writing view */
+
+  function trainHtml(s, cur) {
+    const cellsHtml = cur.cells.map((_, i) =>
+      '<div class="cell-box" data-cell="' + i + '">' +
+        '<div class="cell">' +
+          '<div class="cell-hint" lang="zh" aria-hidden="true"></div>' +
+          '<canvas class="cell-canvas" width="512" height="512" aria-label="Клетка ' + (i + 1) + '"></canvas>' +
+          '<button type="button" class="cell-clear" data-clear-cell="' + i + '" title="Очистить клетку" aria-label="Очистить клетку ' + (i + 1) + '">×</button>' +
+        "</div>" +
+        '<div class="cell-badge" data-badge="' + i + '"></div>' +
+      "</div>"
+    ).join("");
+    return (
+      '<div class="train">' +
+        trainBarHtml(s) +
+        '<section class="prompt"><h1 class="prompt-text">' + esc(cur.card.ru) + "</h1></section>" +
+        '<div class="draw-area">' +
+          '<div class="cells" id="cells">' + cellsHtml + "</div>" +
+          '<div class="draw-tools">' +
+            '<button type="button" class="tool-btn" id="hint-btn" title="Показать подсказку по штрихам">Подсказка</button>' +
+            '<button type="button" class="tool-btn" id="undo-stroke" disabled title="Отменить последний штрих">↶ Отменить</button>' +
+            '<button type="button" class="tool-btn" id="clear-all" disabled title="Очистить все клетки">Очистить</button>' +
+          "</div>" +
+        "</div>" +
+        '<form class="answer-form" id="answer-form" autocomplete="off" novalidate>' +
+          '<label class="field-label" for="pinyin-input">Пиньинь</label>' +
+          '<div class="pinyin-row">' +
+            '<input id="pinyin-input" class="pinyin-input" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="nǐ hǎo" aria-label="Пиньинь" value="' + esc(cur.pinyin || "") + '">' +
+            '<button type="submit" class="btn btn-primary" id="check-btn" disabled>Проверить</button>' +
+          "</div>" +
+        "</form>" +
+        '<div class="answer-slot" id="answer-slot"></div>' +
+        '<div class="soft-actions"><button type="button" class="link-btn" id="reveal-btn">Показать ответ</button></div>' +
+      "</div>"
+    );
+  }
+
+  function syncTrainControls(cur) {
+    const view = HD.els.view;
+    const input = $("#pinyin-input", view);
+    const btn = $("#check-btn", view);
+    const reveal = $("#reveal-btn", view);
+    const locked = cur.phase !== "answer";
+    if (input) input.disabled = locked;
+    if (btn) {
+      btn.hidden = cur.phase === "revealed";
+      btn.disabled = locked || !cur.pinyin.trim();
+      btn.textContent = cur.phase === "busy" ? "Проверяем…" : "Проверить";
+    }
+    if (reveal) {
+      reveal.hidden = cur.phase === "revealed";
+      reveal.disabled = locked;
+    }
+    if (locked && (cur.hintLoading || cur.hintSteps || cur.hintShown > 0)) hideHint(cur);
+    const hasStrokes = cur.strokeOrder.length > 0;
+    const undo = $("#undo-stroke", view);
+    const clear = $("#clear-all", view);
+    if (undo) undo.disabled = locked || !hasStrokes;
+    if (clear) clear.disabled = locked || !hasStrokes;
+    const hintTotal = cur.hintSteps ? cur.hintSteps.length : 0;
+    const hintShown = Math.min(cur.hintShown || 0, hintTotal);
+    const hintVisible = hintShown > 0 && !locked;
+    const hintDone = hintTotal > 0 && hintShown >= hintTotal;
+    const hintBtn = $("#hint-btn", view);
+    if (hintBtn) {
+      hintBtn.disabled = locked || cur.hintLoading || hintDone;
+      hintBtn.title = cur.hintLoading
+        ? "Загружаем подсказку…"
+        : hintDone
+          ? "Все черты подсказки показаны"
+          : hintShown > 0
+            ? "Показать следующую черту"
+            : "Показать подсказку по штрихам";
+    }
+    const form = $("#answer-form", view);
+    if (form) form.classList.toggle("is-locked", cur.phase === "revealed");
+    const cells = $("#cells", view);
+    if (cells) {
+      cells.classList.toggle("is-locked", cur.phase !== "answer");
+      cells.classList.toggle("has-hint", hintVisible);
+    }
+    $$(".cell-box", view).forEach((box, idx) => {
+      box.classList.toggle("has-strokes", cur.cells[idx] && cur.cells[idx].length > 0);
+      const clearBtn = box.querySelector(".cell-clear");
+      if (clearBtn) clearBtn.disabled = cur.phase !== "answer";
+    });
+  }
+
+  function bindTrainEvents(s, cur) {
+    const view = HD.els.view;
+    cur.painters = [];
+    $$(".cell-canvas", view).forEach((canvas, idx) => bindCellCanvas(canvas, idx, cur));
+
+    const exit = $("#exit-session", view);
+    if (exit) exit.addEventListener("click", exitSession);
+    const undoRating = $("#undo-rating", view);
+    if (undoRating) undoRating.addEventListener("click", () => undoLastRating());
+
+    const input = $("#pinyin-input", view);
+    if (input) {
+      window.Pinyin.attachToneInput(input, { blockSpaces: true });
+      input.addEventListener("input", () => {
+        cur.pinyin = input.value;
+        syncTrainControls(cur);
+      });
+    }
+    const form = $("#answer-form", view);
+    if (form) {
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        if (cur.phase === "answer") submitCheck();
+      });
+    }
+    const hintBtn = $("#hint-btn", view);
+    if (hintBtn) hintBtn.addEventListener("click", () => showNextHint(cur));
+    const undo = $("#undo-stroke", view);
+    if (undo) undo.addEventListener("click", () => undoStroke(cur));
+    const clear = $("#clear-all", view);
+    if (clear) clear.addEventListener("click", () => clearAllStrokes(cur));
+    $$(".cell-clear", view).forEach((btn) => {
+      btn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        clearCell(cur, Number(btn.dataset.clearCell));
+      });
+    });
+    const reveal = $("#reveal-btn", view);
+    if (reveal) reveal.addEventListener("click", revealAnswer);
+
+    syncTrainControls(cur);
+    if (window.matchMedia && window.matchMedia("(pointer: fine)").matches && input) {
+      setTimeout(() => {
+        if (HD.state.view === "train" && HD.state.session === s && s.current === cur && cur.phase === "answer") {
+          try { input.focus({ preventScroll: true }); } catch (_err) { /* ignore */ }
+        }
+      }, 30);
+    }
+  }
+
+  // Writing hint: fetched on demand with the hidden hanzi, then each click on
+  // "Подсказка" reveals exactly one next stroke in a pale layer behind the ink
+  // (first click — first stroke, second click — second stroke, ...). There is
+  // no auto-play timer; when every stroke is shown the button becomes inactive,
+  // and the layers clear when the answer is checked or revealed.
+  function resetHintLayers(view) {
+    if (!view) return;
+    $$(".cell-hint", view).forEach((layer) => {
+      layer.innerHTML = "";
+    });
+  }
+
+  function hideHint(cur) {
+    cur.hintRun += 1;
+    cur.hintLoading = false;
+    cur.hintShown = 0;
+    cur.hintSteps = null;
+    cur.hintCells = null;
+    resetHintLayers(HD.els.view);
+  }
+
+  function loadHanziData(ch) {
+    if (hintDataCache.has(ch)) return hintDataCache.get(ch);
+    const request = HD.api("/api/hanzi-data/" + encodeURIComponent(ch))
+      .then((data) => {
+        if (data && Array.isArray(data.strokes) && data.strokes.length) return data;
+        hintDataCache.delete(ch);
+        return null;
+      })
+      .catch(() => {
+        hintDataCache.delete(ch);
+        return null;
+      });
+    hintDataCache.set(ch, request);
+    return request;
+  }
+
+  function buildHintLayers(cur) {
+    const view = HD.els.view;
+    resetHintLayers(view);
+    $$(".cell-box", view).forEach((box, idx) => {
+      const layer = box.querySelector(".cell-hint");
+      const cell = cur.hintCells && cur.hintCells[idx];
+      if (!layer || !cell) return;
+      const strokes = cell.data && Array.isArray(cell.data.strokes) ? cell.data.strokes : [];
+      if (strokes.length) {
+        layer.innerHTML =
+          '<svg class="hint-svg" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false">' +
+            '<g transform="translate(0, 900) scale(1, -1)"></g>' +
+          "</svg>";
+      }
+    });
+  }
+
+  function applyHintStep(view, step) {
+    if (!step) return;
+    const layer = view.querySelector('.cell-box[data-cell="' + step.cell + '"] .cell-hint');
+    if (!layer) return;
+    if (step.d) {
+      const group = layer.querySelector("g");
+      if (group) {
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", step.d);
+        group.appendChild(path);
+      }
+    } else if (step.text) {
+      layer.textContent = step.text;
+    }
+  }
+
+  // Rebuild the pale hint layers with the already revealed strokes after the
+  // Writing view was left and opened again.
+  function restoreHint(cur) {
+    if (cur.phase !== "answer" || !cur.hintCells || !cur.hintSteps || !cur.hintShown) return;
+    buildHintLayers(cur);
+    const steps = cur.hintSteps;
+    const shown = Math.min(cur.hintShown, steps.length);
+    for (let i = 0; i < shown; i += 1) applyHintStep(HD.els.view, steps[i]);
+  }
+
+  async function showNextHint(cur) {
+    const s = HD.state.session;
+    if (!s || s.current !== cur || cur.phase !== "answer") return;
+    if (cur.hintLoading) return;
+    const readySteps = cur.hintSteps;
+    if (readySteps) {
+      if (cur.hintShown >= readySteps.length) return;
+      const step = readySteps[cur.hintShown];
+      cur.hintShown += 1;
+      applyHintStep(HD.els.view, step);
+      syncTrainControls(cur);
+      return;
+    }
+    cur.hintLoading = true;
+    cur.hintRun += 1;
+    const run = cur.hintRun;
+    syncTrainControls(cur);
+    let chars;
+    let data;
+    try {
+      if (!cur.hint) {
+        const res = await HD.api("/api/cards/" + cur.card.id + "/hint");
+        if (HD.state.session !== s || s.current !== cur || run !== cur.hintRun) return;
+        cur.hint = String((res && res.hanzi) || "");
+      }
+      chars = Array.from(cur.hint || "");
+      data = await Promise.all(chars.map((ch) => loadHanziData(ch)));
+      if (HD.state.session !== s || s.current !== cur || run !== cur.hintRun) return;
+    } catch (err) {
+      if (HD.state.session !== s || s.current !== cur || run !== cur.hintRun) return;
+      cur.hintLoading = false;
+      syncTrainControls(cur);
+      HD.showToast((err && err.message) || "Не удалось загрузить подсказку", "error");
+      return;
+    }
+    cur.hintLoading = false;
+    if (cur.phase !== "answer") {
+      syncTrainControls(cur);
+      return;
+    }
+    const cells = chars.map((ch, idx) => ({ ch, data: data[idx] }));
+    const steps = [];
+    cells.forEach((cell, idx) => {
+      const strokes = cell.data && Array.isArray(cell.data.strokes) ? cell.data.strokes : [];
+      if (strokes.length) {
+        strokes.forEach((d) => steps.push({ cell: idx, d: d }));
+      } else if (cell.ch) {
+        // No stroke data (e.g. an uncached rare character offline): the click
+        // reveals the plain glyph in this cell.
+        steps.push({ cell: idx, text: cell.ch });
+      }
+    });
+    if (!steps.length) {
+      syncTrainControls(cur);
+      HD.showToast("Не удалось загрузить подсказку", "error");
+      return;
+    }
+    cur.hintCells = cells;
+    cur.hintSteps = steps;
+    cur.hintShown = 0;
+    buildHintLayers(cur);
+    cur.hintShown = 1;
+    applyHintStep(HD.els.view, steps[0]);
+    syncTrainControls(cur);
+  }
+
+  /* --------------------------------------------------------------- drawing */
+
+  function drawStrokePath(ctx, pts) {
+    if (!pts || !pts.length) return;
+    if (pts.length === 1) {
+      ctx.beginPath();
+      ctx.arc(pts[0][0], pts[0][1], STROKE_WIDTH / 2, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length - 1; i += 1) {
+      const mx = (pts[i][0] + pts[i + 1][0]) / 2;
+      const my = (pts[i][1] + pts[i + 1][1]) / 2;
+      ctx.quadraticCurveTo(pts[i][0], pts[i][1], mx, my);
+    }
+    const last = pts[pts.length - 1];
+    ctx.lineTo(last[0], last[1]);
+    ctx.stroke();
+  }
+
+  function bindCellCanvas(canvas, idx, cur) {
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(2, 0, 0, 2, 0, 0);
+    let active = null;
+
+    function paint(livePoints) {
+      ctx.clearRect(0, 0, 256, 256);
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = INK;
+      ctx.fillStyle = INK;
+      ctx.lineWidth = STROKE_WIDTH;
+      const strokes = cur.cells[idx] || [];
+      for (const stroke of strokes) drawStrokePath(ctx, stroke);
+      if (livePoints && livePoints.length) drawStrokePath(ctx, livePoints);
+    }
+
+    function toPoint(event) {
+      const rect = canvas.getBoundingClientRect();
+      const x = ((event.clientX - rect.left) / Math.max(1, rect.width)) * 256;
+      const y = ((event.clientY - rect.top) / Math.max(1, rect.height)) * 256;
+      return [Math.max(0, Math.min(256, x)), Math.max(0, Math.min(256, y))];
+    }
+
+    canvas.addEventListener("pointerdown", (event) => {
+      if (cur.phase !== "answer") return;
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      if (active) return;
+      event.preventDefault();
+      active = { pointerId: event.pointerId, points: [toPoint(event)] };
+      try { canvas.setPointerCapture(event.pointerId); } catch (_err) { /* ignore */ }
+      paint(active.points);
+    });
+
+    canvas.addEventListener("pointermove", (event) => {
+      if (!active || event.pointerId !== active.pointerId) return;
+      event.preventDefault();
+      const pt = toPoint(event);
+      const last = active.points[active.points.length - 1];
+      if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) < 0.75) return;
+      active.points.push(pt);
+      paint(active.points);
+    });
+
+    function finishStroke(event) {
+      if (!active || event.pointerId !== active.pointerId) return;
+      const points = active.points;
+      active = null;
+      try { canvas.releasePointerCapture(event.pointerId); } catch (_err) { /* ignore */ }
+      if (cur.phase !== "answer") {
+        paint(null);
+        return;
+      }
+      if (points.length === 1) {
+        const x = points[0][0];
+        const y = points[0][1];
+        points.push([Math.min(255, x + 1.5), Math.min(255, y + 1.5)]);
+      }
+      cur.cells[idx].push(points);
+      cur.strokeOrder.push(idx);
+      paint(null);
+      syncTrainControls(cur);
+    }
+
+    canvas.addEventListener("pointerup", finishStroke);
+    canvas.addEventListener("pointercancel", finishStroke);
+    canvas.addEventListener("lostpointercapture", (event) => {
+      if (active && active.pointerId === event.pointerId) finishStroke(event);
+    });
+    canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+
+    paint(null);
+    cur.painters[idx] = () => paint(null);
+  }
+
+  function repaintCell(cur, idx) {
+    if (cur.painters && typeof cur.painters[idx] === "function") cur.painters[idx]();
+  }
+
+  function undoStroke(cur) {
+    if (cur.phase !== "answer" || !cur.strokeOrder.length) return;
+    const idx = cur.strokeOrder.pop();
+    if (cur.cells[idx]) cur.cells[idx].pop();
+    repaintCell(cur, idx);
+    syncTrainControls(cur);
+  }
+
+  function clearCell(cur, idx) {
+    if (cur.phase !== "answer" || !cur.cells[idx]) return;
+    cur.cells[idx] = [];
+    cur.strokeOrder = cur.strokeOrder.filter((cellIdx) => cellIdx !== idx);
+    repaintCell(cur, idx);
+    syncTrainControls(cur);
+  }
+
+  function clearAllStrokes(cur) {
+    if (cur.phase !== "answer" || !cur.strokeOrder.length) return;
+    cur.cells = cur.cells.map(() => []);
+    cur.strokeOrder = [];
+    cur.cells.forEach((_, idx) => repaintCell(cur, idx));
+    syncTrainControls(cur);
+  }
+
+  /* ------------------------------------------------------------- checking */
+
+  async function submitCheck() {
+    const s = HD.state.session;
+    const cur = s && s.current;
+    if (!s || !cur || cur.phase !== "answer") return;
+    const input = $("#pinyin-input", HD.els.view);
+    cur.pinyin = input ? input.value : cur.pinyin;
+    if (!cur.pinyin.trim()) {
+      HD.showToast("Введите пиньинь", "error");
+      if (input) input.focus();
+      return;
+    }
+    cur.phase = "busy";
+    syncTrainControls(cur);
+    const ok = await window.Recognizer.ready;
+    if (HD.state.session !== s || s.current !== cur) return;
+    if (!ok) {
+      cur.phase = "answer";
+      syncTrainControls(cur);
+      HD.showToast("Распознавание недоступно. Перезапустите приложение.", "error");
+      return;
+    }
+    try {
+      const candidates = await Promise.all(
+        cur.cells.map((strokes) =>
+          window.Recognizer.recognize(strokes, 8).then((list) => list.map((item) => item.character))
+        )
+      );
+      if (HD.state.session !== s || s.current !== cur) return;
+      const res = await HD.api("/api/cards/" + cur.card.id + "/check", {
+        method: "POST",
+        body: { pinyin: cur.pinyin, candidates },
+      });
+      if (HD.state.session !== s || s.current !== cur) return;
+      cur.candidates = candidates;
+      cur.evaluation = res.evaluation;
+      cur.answer = res.answer;
+      cur.ratingPreviews = res.rating_previews;
+      cur.revealOnly = false;
+      cur.lastElapsed = Math.round(performance.now() - cur.startedAt);
+      cur.phase = "revealed";
+      if (HD.state.view === "train") revealCard(cur);
+    } catch (err) {
+      if (HD.state.session !== s || s.current !== cur) return;
+      cur.phase = "answer";
+      if (HD.state.view === "train") syncTrainControls(cur);
+      HD.showToast(err.message || "Не удалось проверить ответ", "error");
+    }
+  }
+
+  async function revealAnswer() {
+    const s = HD.state.session;
+    const cur = s && s.current;
+    if (!s || !cur || cur.phase !== "answer") return;
+    const input = $("#pinyin-input", HD.els.view);
+    cur.pinyin = input ? input.value : cur.pinyin;
+    cur.phase = "busy";
+    syncTrainControls(cur);
+    try {
+      const res = await HD.api("/api/cards/" + cur.card.id + "/check", {
+        method: "POST",
+        body: { reveal: true },
+      });
+      if (HD.state.session !== s || s.current !== cur) return;
+      cur.candidates = null;
+      cur.evaluation = null;
+      cur.answer = res.answer;
+      cur.ratingPreviews = res.rating_previews;
+      cur.revealOnly = true;
+      cur.lastElapsed = Math.round(performance.now() - cur.startedAt);
+      cur.phase = "revealed";
+      if (HD.state.view === "train") revealCard(cur);
+    } catch (err) {
+      if (HD.state.session !== s || s.current !== cur) return;
+      cur.phase = "answer";
+      if (HD.state.view === "train") syncTrainControls(cur);
+      HD.showToast(err.message || "Не удалось показать ответ", "error");
+    }
+  }
+
+  function badgeTopTitle(top) {
+    return (top || []).slice(0, 5).map((ch, i) => (i + 1) + ". " + ch).join(" ");
+  }
+
+  function cellBadgeHtml(cellEval) {
+    const top = cellEval.top || [];
+    const topTitle = esc(badgeTopTitle(top));
+    if (cellEval.status === "correct") {
+      return '<span class="cell-ok" title="' + topTitle + '">✓ Распознано: <b lang="zh">' + esc(cellEval.recognized) + "</b></span>";
+    }
+    if (cellEval.status === "close") {
+      return '<span class="cell-close" title="' + topTitle + '">≈ Похоже на <b lang="zh">' + esc(cellEval.recognized || "—") + "</b></span>";
+    }
+    const title = top.length ? ' title="' + topTitle + '"' : "";
+    return '<span class="cell-bad"' + title + ">✗ Не распознано</span>";
+  }
+
+  function answerPanelHtml(cur) {
+    const answer = cur.answer || { hanzi: "", pinyin: "", audio: null, example: null };
+    let verdicts = "";
+    if (cur.revealOnly) {
+      verdicts = '<span class="verdict info">Ответ показан</span>';
+    } else if (cur.evaluation) {
+      const ev = cur.evaluation;
+      const statuses = ev.cells.map((cell) => cell.status);
+      let hClass = "bad";
+      let hText = "Иероглифы: не распознано";
+      if (ev.hanzi_ok) {
+        hClass = "ok";
+        hText = "Иероглифы: верно ✓";
+      } else if (statuses.indexOf("close") !== -1) {
+        hClass = "warn";
+        hText = "Иероглифы: распознано неточно";
+      }
+      let pClass = "bad";
+      let pText = "Пиньинь: неверно";
+      if (ev.pinyin.status === "correct") {
+        pClass = "ok";
+        pText = "Пиньинь: верно ✓";
+      } else if (ev.pinyin.status === "tone_error") {
+        pClass = "warn";
+        pText = ev.pinyin.detail === "missing_tones" ? "Пиньинь: нет тонов" : "Пиньинь: неверный тон";
+      } else if (ev.pinyin.status === "empty") {
+        pText = "Пиньинь: не введён";
+      }
+      verdicts =
+        '<span class="verdict ' + hClass + '">' + hText + "</span>" +
+        '<span class="verdict ' + pClass + '">' + pText + "</span>";
+      if (ev.all_ok) verdicts += '<span class="verdict ok">Всё верно</span>';
+    }
+
+    return (
+      '<section class="answer-panel" id="answer-panel" aria-live="polite">' +
+        '<div class="answer-top">' +
+          '<div class="answer-main">' +
+            '<div class="answer-label">Правильный ответ</div>' +
+            '<div class="answer-hanzi" lang="zh">' + HD.hanziHtml(answer.hanzi) + "</div>" +
+            '<div class="answer-say">' +
+              '<div class="answer-pinyin">' + esc(answer.pinyin) + "</div>" +
+              sayButtonHtml(answer.audio) +
+            "</div>" +
+            exampleBlockHtml(answer) +
+          "</div>" +
+          '<div class="answer-anim">' +
+            '<div class="answer-anim-head"><span>Порядок черт</span><button type="button" class="link-btn" id="replay-strokes">Повторить</button></div>' +
+            '<div class="writers" id="writers"></div>' +
+          "</div>" +
+        "</div>" +
+        '<div class="verdict-row">' + verdicts + "</div>" +
+        ratingRowHtml() +
+      "</section>"
+    );
+  }
+
+  function initWriters(cur) {
+    const host = $("#writers", HD.els.view);
+    if (!host) return;
+    host.innerHTML = "";
+    cur.writers = [];
+    const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#8b73f0";
+    const chars = Array.from((cur.answer && cur.answer.hanzi) || "");
+    chars.forEach((ch, idx) => {
+      const box = document.createElement("div");
+      box.className = "writer-box";
+      box.title = "Нажмите, чтобы повторить написание";
+      host.appendChild(box);
+      if (typeof window.HanziWriter === "undefined") {
+        box.classList.add("is-fallback");
+        box.textContent = ch;
+        return;
+      }
+      try {
+        const writer = window.HanziWriter.create(box, ch, {
+          width: 72,
+          height: 72,
+          padding: 6,
+          showCharacter: false,
+          showOutline: true,
+          strokeColor: "#e9e6f5",
+          radicalColor: accent,
+          outlineColor: "#3c3c3c",
+          strokeAnimationSpeed: 1,
+          delayBetweenStrokes: 220,
+          strokeFadeDuration: 250,
+          charDataLoader: (char, onComplete) => {
+            fetch("/api/hanzi-data/" + encodeURIComponent(char))
+              .then((res) => {
+                if (!res.ok) throw new Error("HTTP " + res.status);
+                return res.json();
+              })
+              .then(onComplete)
+              .catch((err) => {
+                console.warn("Hanzi Writer data failed for", char, err);
+                box.innerHTML = "";
+                box.classList.add("is-fallback");
+                box.textContent = char;
+              });
+          },
+        });
+        cur.writers.push(writer);
+        setTimeout(() => {
+          if (cur.phase !== "revealed") return;
+          try { writer.animateCharacter(); } catch (_err) { /* ignore */ }
+        }, idx * 420);
+      } catch (err) {
+        console.warn("Hanzi Writer init failed:", err);
+        box.classList.add("is-fallback");
+        box.textContent = ch;
+      }
+    });
+  }
+
+  function replayWriters(cur) {
+    (cur.writers || []).forEach((writer) => {
+      try { writer.animateCharacter(); } catch (_err) { /* ignore */ }
+    });
+  }
+
+  function revealCard(cur) {
+    const view = HD.els.view;
+    syncTrainControls(cur);
+    const cellsEl = $("#cells", view);
+    if (cellsEl) cellsEl.classList.add("is-locked");
+    if (cur.evaluation) {
+      cur.evaluation.cells.forEach((cellEval, idx) => {
+        const box = view.querySelector('.cell-box[data-cell="' + idx + '"]');
+        if (!box) return;
+        const cls = cellEval.status === "correct" ? "is-correct" : cellEval.status === "close" ? "is-close" : "is-wrong";
+        box.classList.add(cls);
+        const badge = box.querySelector(".cell-badge");
+        if (badge) badge.innerHTML = cellBadgeHtml(cellEval);
+      });
+    }
+    const slot = $("#answer-slot", view);
+    if (slot) slot.innerHTML = answerPanelHtml(cur);
+    const panel = $("#answer-panel", view);
+    if (!panel) return;
+    initWriters(cur);
+    $$("[data-rating]", panel).forEach((btn) => {
+      btn.addEventListener("click", () => rateCard(btn.dataset.rating));
+    });
+    const replay = $("#replay-strokes", panel);
+    if (replay) replay.addEventListener("click", () => replayWriters(cur));
+    const say = $("#say-btn", panel);
+    if (say) say.addEventListener("click", () => playAudioUrl(cur, cur.answer && cur.answer.audio, say, "word"));
+    const exSay = $("#example-say-btn", panel);
+    if (exSay) {
+      exSay.addEventListener("click", () =>
+        playAudioUrl(cur, cur.answer && cur.answer.example && cur.answer.example.audio, exSay, "example")
+      );
+    }
+    $$(".writer-box", panel).forEach((box, idx) => {
+      box.addEventListener("click", () => {
+        const writer = cur.writers && cur.writers[idx];
+        if (writer) {
+          try { writer.animateCharacter(); } catch (_err) { /* ignore */ }
+        }
+      });
+    });
+    if (document.activeElement && typeof document.activeElement.blur === "function") document.activeElement.blur();
+    try { view.focus({ preventScroll: true }); } catch (_err) { /* ignore */ }
+    requestAnimationFrame(() => {
+      try { panel.scrollIntoView({ behavior: "smooth", block: "nearest" }); } catch (_err) { /* ignore */ }
+    });
+  }
+
+  /* -------------------------------------------------------------- grading */
+
+  function setRatingDisabled(flag) {
+    $$("[data-rating]", HD.els.view).forEach((btn) => {
+      btn.disabled = flag;
+    });
+  }
+
+  async function rateCard(rating) {
+    const state = HD.state;
+    const s = state.session;
+    const cur = s && s.current;
+    if (!s || !cur || cur.phase !== "revealed" || cur.ratingBusy) return;
+    if (rating !== "again" && rating !== "good") return;
+    cur.ratingBusy = true;
+    setRatingDisabled(true);
+
+    const mode = s.type === "anki" ? "anki" : "writing";
+    let reviewId = null;
+    let reviewRes = null;
+    if (s.mode === "srs") {
+      const payload = {
+        rating,
+        mode,
+        elapsed_ms: cur.lastElapsed || Math.round(performance.now() - cur.startedAt),
+      };
+      if (s.type === "anki") {
+        // Anki/Quizlet: the answer was shown, but the typed pinyin is still graded.
+        payload.reveal = true;
+        payload.pinyin = cur.pinyin;
+      } else if (cur.revealOnly) {
+        payload.reveal = true;
+      } else {
+        payload.pinyin = cur.pinyin;
+        payload.candidates = cur.candidates || [];
+      }
+      try {
+        const res = await HD.api("/api/cards/" + cur.card.id + "/review", { method: "POST", body: payload });
+        if (HD.state.session !== s || s.current !== cur) return;
+        reviewRes = res || null;
+        reviewId = res && res.review_id ? res.review_id : null;
+      } catch (err) {
+        if (HD.state.session !== s || s.current !== cur) return;
+        cur.ratingBusy = false;
+        setRatingDisabled(false);
+        HD.showToast(err.message || "Не удалось сохранить оценку", "error");
+        return;
+      }
+    }
+
+    // Remember everything needed to bring the graded card back (Z / Ctrl+Z).
+    s.undoStack = s.undoStack || [];
+    s.undoStack.push({
+      cur,
+      queue: s.queue.slice(),
+      goodCount: s.goodCount,
+      againCount: s.againCount,
+      reviewId,
+      srs: s.mode === "srs",
+      rating,
+    });
+    if (s.undoStack.length > 50) s.undoStack.shift();
+
+    if (rating === "again") {
+      s.againCount += 1;
+      if (reviewRes && reviewRes.suspended && reviewRes.leech) {
+        // Difficult card reached the lapse threshold and was suspended in
+        // this mode on the server: do not requeue it in the current session.
+        HD.showToast("Трудная карточка отложена — вернуть её можно в разделе «Карточки».", "info");
+      } else {
+        s.queue.push(cur.card);
+      }
+    } else {
+      s.goodCount += 1;
+    }
+    s.current = null;
+    const nextToken = s.queue.shift();
+    if (nextToken) s.current = makeCurrent(nextToken, s.type);
+    if (HD.state.view === "train") renderTrain();
+  }
+
+  async function undoLastRating() {
+    const s = HD.state.session;
+    if (!s || s.undoBusy) return;
+    const stack = s.undoStack || [];
+    const entry = stack[stack.length - 1];
+    if (!entry) return;
+    s.undoBusy = true;
+    const undoBtn = $("#undo-rating", HD.els.view);
+    if (undoBtn) undoBtn.disabled = true;
+    try {
+      if (entry.srs) {
+        if (!entry.reviewId) return;
+        try {
+          await HD.api("/api/reviews/" + entry.reviewId + "/undo", { method: "POST" });
+        } catch (err) {
+          if (HD.state.session !== s) return;
+          stack.pop();
+          HD.showToast((err && err.message) || "Не удалось отменить оценку", "error");
+          if (HD.state.view === "train") renderTrain();
+          return;
+        }
+        if (HD.state.session !== s) return;
+      }
+      stack.pop();
+      s.queue = entry.queue.slice();
+      s.goodCount = entry.goodCount;
+      s.againCount = entry.againCount;
+      s.current = entry.cur;
+      entry.cur.ratingBusy = false;
+      if (HD.state.view === "train") renderTrain();
+    } finally {
+      s.undoBusy = false;
+      const current = $("#undo-rating", HD.els.view);
+      if (current && HD.state.session === s) {
+        current.disabled = !(s.undoStack && s.undoStack.length);
+      }
+    }
+  }
+
+  function limitsReached(s) {
+    const limits = s && s.limits;
+    return !!(limits && !limits.ignored && Number(limits.hidden_total || 0) > 0);
+  }
+
+  function limitSummaryText(limits) {
+    const parts = [];
+    if (Number(limits.hidden_new || 0) > 0) parts.push("новых — " + limits.hidden_new);
+    if (Number(limits.hidden_review || 0) > 0) parts.push("к повторению — " + limits.hidden_review);
+    return "Дневной лимит выполнен. На сегодня осталось: " + parts.join(", ") + ".";
+  }
+
+  function renderSummary() {
+    const s = HD.state.session;
+    const limitScreen = limitsReached(s);
+    const title = limitScreen ? "На сегодня всё" : s.emptyAtStart ? "Нечего повторять" : "Готово";
+    const canUndo = !s.emptyAtStart && !!(s.undoStack && s.undoStack.length);
+    const undoBtn = canUndo
+      ? '<button type="button" class="btn btn-secondary btn-lg" id="sum-undo"><span>Отменить последнюю оценку</span> <kbd>Ctrl+Z</kbd></button>'
+      : "";
+    let buttons;
+    let noteHtml = "";
+    if (limitScreen) {
+      noteHtml = '<p class="summary-note" id="sum-limit-note">' + esc(limitSummaryText(s.limits)) + "</p>";
+      buttons =
+        '<button type="button" class="btn btn-primary btn-lg" id="sum-continue">Продолжить сверх лимита</button>' +
+        undoBtn +
+        '<button type="button" class="btn btn-secondary btn-lg" id="sum-home">На главную</button>' +
+        '<button type="button" class="btn btn-ghost btn-lg" id="sum-cards">К карточкам</button>';
+    } else if (s.emptyAtStart) {
+      buttons =
+        '<button type="button" class="btn btn-primary btn-lg" id="sum-home">На главную</button>' +
+        '<button type="button" class="btn btn-secondary btn-lg" id="sum-cards">К карточкам</button>';
+    } else {
+      buttons =
+        '<button type="button" class="btn btn-primary btn-lg" id="sum-home">На главную</button>' + undoBtn;
+    }
+
+    const typeLabel = s.type === "anki" ? "Anki/Quizlet" : "Writing";
+    const meta = typeLabel + (s.deckTitle ? " · " + s.deckTitle : "");
+    const view = HD.els.view;
+    view.innerHTML =
+      '<section class="summary">' +
+        '<div class="summary-type">' + esc(meta) + "</div>" +
+        "<h1>" + esc(title) + "</h1>" +
+        noteHtml +
+        '<div class="summary-actions">' + buttons + "</div>" +
+      "</section>";
+
+    const on = (id, fn) => {
+      const el = $("#" + id, view);
+      if (el) el.addEventListener("click", fn);
+    };
+    on("sum-home", () => {
+      HD.state.session = null;
+      HD.navigate("home");
+    });
+    on("sum-cards", () => {
+      const current = HD.state.session;
+      if (current && current.deckId) {
+        HD.state.cardsDeckId = current.deckId;
+        HD.state.cardsAllDecks = false;
+      }
+      HD.state.session = null;
+      HD.navigate("cards");
+    });
+    on("sum-undo", () => undoLastRating());
+    on("sum-continue", () => {
+      const current = HD.state.session;
+      if (!current) return;
+      restartTraining({ type: current.type, mode: "srs", deckId: current.deckId, ignoreLimits: true });
+    });
+  }
+
+  function handleKeydown(event) {
+    const state = HD.state;
+    const s = state.session;
+    if (state.view !== "train" || !s) return;
+    const cur = s.current;
+    const target = event.target;
+    const editable = !!target && (
+      target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable
+    );
+    const key = HD.eventKeyChar(event);
+    const ctrlOnly = (event.ctrlKey || event.metaKey) && !event.altKey;
+    // Undo the last rating: Ctrl+Z anywhere outside a text field, or plain Z
+    // on the revealed card and on the session summary. Inside the pinyin input
+    // both keys keep their normal text-editing behaviour.
+    if (key === "z" && !event.altKey && !editable && (ctrlOnly || (!event.ctrlKey && !event.metaKey))) {
+      event.preventDefault();
+      undoLastRating();
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (!cur) return;
+    const isSpace = event.key === " " || event.key === "Spacebar";
+    const isEnter = event.key === "Enter";
+    const control = target && target.closest ? target.closest("button, a") : null;
+
+    // Fixed Writing shortcut: H — next hint stroke.
+    if (!editable && key === "h" && s.type === "writing" && cur.phase === "answer") {
+      event.preventDefault();
+      showNextHint(cur);
+      return;
+    }
+    const settings = state.settings || {};
+    const wordKey = String(settings.hotkey_word || "r").toLowerCase();
+    const sentenceKey = String(settings.hotkey_sentence || "t").toLowerCase();
+    if (!editable && key === wordKey && cur.phase === "revealed") {
+      const audioUrl = cur.answer && cur.answer.audio;
+      if (audioUrl) {
+        event.preventDefault();
+        playAudioUrl(cur, audioUrl, $("#say-btn", HD.els.view), "word");
+      }
+      return;
+    }
+    if (!editable && key === sentenceKey && cur.phase === "revealed") {
+      const exampleAudio = cur.answer && cur.answer.example && cur.answer.example.audio;
+      if (exampleAudio) {
+        event.preventDefault();
+        playAudioUrl(cur, exampleAudio, $("#example-say-btn", HD.els.view), "example");
+      }
+      return;
+    }
+
+    if (s.type === "anki" && cur.phase === "question") {
+      if (!isSpace && !isEnter) return;
+      // Focused buttons (padlock, show answer, exit) keep native Space/Enter.
+      if (control) return;
+      if (editable) {
+        // A space never goes into the pinyin field; it reveals the answer.
+        // Enter in the field is handled by the form submit.
+        if (isSpace) {
+          event.preventDefault();
+          revealAnki();
+        }
+        return;
+      }
+      event.preventDefault();
+      revealAnki();
+      return;
+    }
+    if (cur.phase === "answer") {
+      if (!isSpace && !isEnter) return;
+      // Buttons and links keep native Space/Enter activation (hint, clear, check,
+      // reveal, show answer). Inside the pinyin input Enter submits the form.
+      if (editable) {
+        if (isSpace) {
+          event.preventDefault();
+          revealAnswer();
+        }
+        return;
+      }
+      if (control) return;
+      event.preventDefault();
+      if (isEnter) submitCheck();
+      else revealAnswer();
+      return;
+    }
+    if (cur.phase !== "revealed" || editable || !key) return;
+    const againKey = String(settings.hotkey_again || "q").toLowerCase();
+    const goodKey = String(settings.hotkey_good || "e").toLowerCase();
+    if (key === againKey) {
+      event.preventDefault();
+      rateCard("again");
+    } else if (key === goodKey) {
+      event.preventDefault();
+      rateCard("good");
+    }
+  }
+
+  HD.pages.train = {
+    async enter(seq) {
+      if (HD.state.session) {
+        renderTrain();
+        return;
+      }
+      const params = HD.normalizeTrainParams(HD.pendingTrain || HD.lastTrain || {});
+      HD.pendingTrain = null;
+      HD.lastTrain = params;
+      await loadSession(params, seq);
+    },
+    leave() {
+      HD.stopAudio();
+    },
+    handleKeydown,
+  };
+})();

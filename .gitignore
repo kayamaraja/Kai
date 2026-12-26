@@ -1,0 +1,28 @@
+# Local runtime data, virtual environments and generated seed artifacts.
+# Everything the app needs at runtime is either tracked (Kai.exe, static/,
+# templates/, kai_seed_data.py) or created automatically next to Kai.exe (data/).
+.venv/
+data/
+source/
+.env
+
+# Local shortcuts and logs
+*.lnk
+*.log
+
+# Generated direct from the source .apkg archives; packed into kai_seed_data.py
+/seed_cards.json
+/seed_decks/
+/tools/ru_translations.json
+
+# Runtime media of imported decks and temporary audio
+/static/audio/decks/
+/static/audio/tmp/
+
+# Python caches and build outputs
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+/build/
+/dist/

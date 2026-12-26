@@ -1,0 +1,830 @@
+/* Settings: interface font and rating hotkeys. */
+(function () {
+  "use strict";
+
+  const HD = window.HD;
+  const { esc, $, $$, loadingHtml } = HD;
+  const DEFAULTS = {
+    theme: "violet",
+    font: "bahnschrift",
+    hotkey_again: "q",
+    hotkey_good: "e",
+    hotkey_word: "r",
+    hotkey_sentence: "t",
+    card_order: "random",
+    example_rate: 0.75,
+    new_limit: 0,
+    review_limit: 0,
+    leech_threshold: 8,
+  };
+  const LIMIT_MAX = 9999;
+  const LEECH_MIN = 1;
+  const LEECH_MAX = 99;
+  const CARD_ORDERS = [
+    { key: "random", label: "В случайном порядке" },
+    { key: "forward", label: "С начала" },
+    { key: "reverse", label: "С конца" },
+  ];
+  const EXAMPLE_RATES = [
+    { value: 0.5, label: "0,5× — медленно" },
+    { value: 0.75, label: "0,75× — спокойно" },
+    { value: 1, label: "1× — обычная" },
+  ];
+  // Fixed training shortcuts that cannot be assigned to configurable hotkeys.
+  const RESERVED_KEYS = {
+    h: "подсказка Writing",
+    z: "отмена оценки",
+  };
+  // Order matters: duplicate-key errors name the first colliding pair in this order.
+  const HOTKEYS = [
+    { key: "hotkey_again", label: "Снова", aria: "Клавиша оценки «Снова»" },
+    { key: "hotkey_good", label: "Хорошо", aria: "Клавиша оценки «Хорошо»" },
+    { key: "hotkey_word", label: "Прослушать слово", aria: "Клавиша «Прослушать слово»" },
+    { key: "hotkey_sentence", label: "Прослушать предложение", aria: "Клавиша «Прослушать предложение»" },
+  ];
+
+  function rateOption(value) {
+    const num = Number(value);
+    return EXAMPLE_RATES.find((item) => Math.abs(item.value - num) < 1e-6) || EXAMPLE_RATES.find((item) => item.value === DEFAULTS.example_rate);
+  }
+
+  function intOption(value, fallback, min, max) {
+    const num = Number(value);
+    if (!Number.isInteger(num) || num < min || num > max) return fallback;
+    return num;
+  }
+
+  function parseCountInput(input) {
+    const raw = String(input && input.value !== undefined ? input.value : "").trim();
+    if (!/^\d+$/.test(raw)) return null;
+    const num = Number(raw);
+    return Number.isSafeInteger(num) ? num : null;
+  }
+
+  function formatInt(value) {
+    return String(Number(value) || 0).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+  }
+
+  function formatBytes(value) {
+    const num = Number(value) || 0;
+    if (num < 1024) return num + " Б";
+    const kb = num / 1024;
+    if (kb < 1024) return (kb < 10 ? kb.toFixed(1).replace(".", ",") : String(Math.round(kb))) + " КБ";
+    return (kb / 1024).toFixed(1).replace(".", ",") + " МБ";
+  }
+
+  function formatStamp(ms) {
+    const d = new Date(Number(ms) || 0);
+    const pad = (v) => String(v).padStart(2, "0");
+    return (
+      pad(d.getDate()) + "." + pad(d.getMonth() + 1) + "." + d.getFullYear() +
+      " " + pad(d.getHours()) + ":" + pad(d.getMinutes())
+    );
+  }
+
+  function setDataMessage(el, message, kind) {
+    if (!el) return;
+    if (!message) {
+      el.hidden = true;
+      el.textContent = "";
+      el.className = "data-message";
+      return;
+    }
+    el.textContent = message;
+    el.className = "data-message" + (kind ? " is-" + kind : "");
+    el.hidden = false;
+  }
+
+  function renderSettings(resources, initialNotice) {
+    const view = HD.els.view;
+    const data = resources || {};
+    let backupState = { backups: data.backups && data.backups.backups ? data.backups.backups : [], dir: (data.backups && data.backups.dir) || "" };
+    let exportState = { exports: data.exports && data.exports.exports ? data.exports.exports : [], dir: (data.exports && data.exports.dir) || "" };
+    const decks = Array.isArray(data.decks) ? data.decks : [];
+    const settings = Object.assign({}, DEFAULTS, HD.state.settings || {});
+    const savedRate = rateOption(settings.example_rate);
+    const pending = {
+      theme: HD.themeByKey(settings.theme).key,
+      font: HD.fontByKey(settings.font).key,
+      hotkey_again: String(settings.hotkey_again || DEFAULTS.hotkey_again).toLowerCase(),
+      hotkey_good: String(settings.hotkey_good || DEFAULTS.hotkey_good).toLowerCase(),
+      hotkey_word: String(settings.hotkey_word || DEFAULTS.hotkey_word).toLowerCase(),
+      hotkey_sentence: String(settings.hotkey_sentence || DEFAULTS.hotkey_sentence).toLowerCase(),
+      card_order: CARD_ORDERS.some((item) => item.key === settings.card_order)
+        ? settings.card_order
+        : DEFAULTS.card_order,
+      example_rate: savedRate.value,
+      new_limit: intOption(settings.new_limit, DEFAULTS.new_limit, 0, LIMIT_MAX),
+      review_limit: intOption(settings.review_limit, DEFAULTS.review_limit, 0, LIMIT_MAX),
+      leech_threshold: intOption(settings.leech_threshold, DEFAULTS.leech_threshold, LEECH_MIN, LEECH_MAX),
+    };
+    let capturing = null;
+
+    const fontOptions = HD.FONTS.map((font) =>
+      '<option value="' + esc(font.key) + '"' + (font.key === pending.font ? " selected" : "") + ">" + esc(font.label) + "</option>"
+    ).join("");
+    const themeOptions = HD.THEMES.map((theme) =>
+      '<option value="' + esc(theme.key) + '"' + (theme.key === pending.theme ? " selected" : "") + ">" + esc(theme.label) + "</option>"
+    ).join("");
+    const orderOptions = CARD_ORDERS.map((item) =>
+      '<option value="' + esc(item.key) + '"' + (item.key === pending.card_order ? " selected" : "") + ">" + esc(item.label) + "</option>"
+    ).join("");
+    const rateOptions = EXAMPLE_RATES.map((item) =>
+      '<option value="' + esc(String(item.value)) + '"' + (item.value === pending.example_rate ? " selected" : "") + ">" + esc(item.label) + "</option>"
+    ).join("");
+
+    view.innerHTML =
+      '<div class="page settings-page">' +
+        '<div class="page-head"><h1>Настройки</h1></div>' +
+        '<form id="settings-form" novalidate>' +
+          '<div class="settings-heading">Интерфейс</div>' +
+          '<div class="setting-row">' +
+            '<label class="setting-label" for="set-font">Шрифт</label>' +
+            '<div class="setting-control">' +
+              '<div class="select-wrap">' +
+                '<select id="set-font" class="select-input" aria-label="Шрифт интерфейса">' + fontOptions + "</select>" +
+                '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>' +
+              "</div>" +
+            "</div>" +
+          "</div>" +
+          '<div class="font-preview" id="font-preview" aria-hidden="true">' +
+            '<span class="fp-name">Kai</span>' +
+            '<span class="fp-hanzi" lang="zh">开</span>' +
+            '<span class="fp-sample">Слово · nǐ hǎo</span>' +
+          "</div>" +
+          '<div class="setting-row">' +
+            '<label class="setting-label theme-label" for="set-theme"><span class="theme-dot" id="theme-dot" aria-hidden="true"></span>Цвет темы</label>' +
+            '<div class="setting-control">' +
+              '<div class="select-wrap">' +
+                '<select id="set-theme" class="select-input" aria-label="Цвет темы интерфейса">' + themeOptions + "</select>" +
+                '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>' +
+              "</div>" +
+            "</div>" +
+          "</div>" +
+          '<div class="settings-heading">Тренировка</div>' +
+          '<div class="setting-row">' +
+            '<label class="setting-label" for="set-order">Порядок карточек</label>' +
+            '<div class="setting-control">' +
+              '<div class="select-wrap">' +
+                '<select id="set-order" class="select-input" aria-label="Порядок карточек в тренировке">' + orderOptions + "</select>" +
+                '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>' +
+              "</div>" +
+            "</div>" +
+          "</div>" +
+          '<div class="setting-row">' +
+            '<label class="setting-label" for="set-example-rate">Скорость озвучки предложений</label>' +
+            '<div class="setting-control">' +
+              '<div class="select-wrap">' +
+                '<select id="set-example-rate" class="select-input" aria-label="Скорость озвучки предложений">' + rateOptions + "</select>" +
+                '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>' +
+              "</div>" +
+            "</div>" +
+          "</div>" +
+          '<div class="setting-row">' +
+            '<label class="setting-label" for="set-new-limit">Новых карточек в день<span class="setting-hint">0 — без ограничения; лимит общий для всех колод режима</span></label>' +
+            '<div class="setting-control">' +
+              '<input id="set-new-limit" class="num-input" type="number" inputmode="numeric" min="0" max="9999" step="1" autocomplete="off" aria-label="Лимит новых карточек в день" value="' + pending.new_limit + '">' +
+            "</div>" +
+          "</div>" +
+          '<div class="setting-row">' +
+            '<label class="setting-label" for="set-review-limit">Повторений в день<span class="setting-hint">0 — без ограничения; лимит общий для всех колод режима</span></label>' +
+            '<div class="setting-control">' +
+              '<input id="set-review-limit" class="num-input" type="number" inputmode="numeric" min="0" max="9999" step="1" autocomplete="off" aria-label="Лимит повторений в день" value="' + pending.review_limit + '">' +
+            "</div>" +
+          "</div>" +
+          '<div class="setting-row">' +
+            '<label class="setting-label" for="set-leech-threshold">Порог трудных карточек<span class="setting-hint">После стольких срывов карточка помечается «Трудная» и откладывается</span></label>' +
+            '<div class="setting-control">' +
+              '<input id="set-leech-threshold" class="num-input" type="number" inputmode="numeric" min="1" max="99" step="1" autocomplete="off" aria-label="Порог трудных карточек" value="' + pending.leech_threshold + '">' +
+            "</div>" +
+          "</div>" +
+          '<div class="settings-heading">Горячие клавиши</div>' +
+          HOTKEYS.map((item) =>
+            '<div class="setting-row hotkey-field" data-key="' + esc(item.key) + '">' +
+              '<div class="setting-label">' + esc(item.label) + ' <span class="conflict-note">— клавиши совпадают</span></div>' +
+              '<button type="button" class="hotkey-btn" data-capture="' + esc(item.key) + '" aria-label="' + esc(item.aria) + '">' + esc(pending[item.key].toUpperCase()) + "</button>" +
+            "</div>"
+          ).join("") +
+          '<div class="form-error" id="settings-error" hidden></div>' +
+          '<div class="form-success" id="settings-success" hidden></div>' +
+          '<div class="settings-actions">' +
+            '<button type="submit" class="btn btn-primary" id="settings-save">Сохранить</button>' +
+            '<button type="button" class="btn btn-ghost" id="settings-defaults">По умолчанию</button>' +
+          "</div>" +
+        "</form>" +
+        '<div class="settings-heading">Данные</div>' +
+        '<section class="data-panel panel" id="backup-panel" aria-labelledby="backup-title">' +
+          '<div class="data-panel-head">' +
+            "<div>" +
+              '<h2 id="backup-title">Резервные копии базы</h2>' +
+              '<p class="data-panel-note">Копия базы данных (карточки, прогресс, история и настройки) сохраняется в папку <code>backups</code> рядом с базой. Перед восстановлением текущая база автоматически сохраняется в новую копию.</p>' +
+            "</div>" +
+            '<button type="button" class="btn btn-secondary btn-sm" id="backup-create">Создать резервную копию</button>' +
+          "</div>" +
+          '<div class="data-message" id="backup-message" role="status" hidden></div>' +
+          '<div class="data-list" id="backup-list"></div>' +
+          '<div class="data-empty" id="backup-empty" hidden>Резервных копий пока нет.</div>' +
+          '<div class="data-dir" id="backup-dir"></div>' +
+        "</section>" +
+        '<section class="data-panel panel" id="export-panel" aria-labelledby="export-title">' +
+          '<div class="data-panel-head">' +
+            "<div>" +
+              '<h2 id="export-title">Экспорт карточек в CSV</h2>' +
+              '<p class="data-panel-note">Слова, иероглифы, пиньинь, примеры и прогресс Writing и Anki/Quizlet. Файл в UTF-8 с разделителем «;» открывается в Excel и сохраняется в папку <code>exports</code> рядом с базой.</p>' +
+            "</div>" +
+          "</div>" +
+          '<div class="export-controls">' +
+            '<div class="select-wrap">' +
+              '<select id="export-deck" class="select-input" aria-label="Колода для экспорта"></select>' +
+              '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>' +
+            "</div>" +
+            '<button type="button" class="btn btn-primary btn-sm" id="export-csv">Экспортировать в CSV</button>' +
+          "</div>" +
+          '<div class="data-message" id="export-message" role="status" hidden></div>' +
+          '<div class="data-list" id="export-list"></div>' +
+          '<div class="data-empty" id="export-empty" hidden>Файлов экспорта пока нет.</div>' +
+          '<div class="data-dir" id="export-dir"></div>' +
+        "</section>" +
+      "</div>";
+
+    const form = $("#settings-form", view);
+    const errorBox = $("#settings-error", view);
+    const successBox = $("#settings-success", view);
+    const saveBtn = $("#settings-save", view);
+    const fontSelect = $("#set-font", view);
+    const themeSelect = $("#set-theme", view);
+    const orderSelect = $("#set-order", view);
+    const rateSelect = $("#set-example-rate", view);
+    const newLimitInput = $("#set-new-limit", view);
+    const reviewLimitInput = $("#set-review-limit", view);
+    const leechInput = $("#set-leech-threshold", view);
+    const themeDot = $("#theme-dot", view);
+    const preview = $("#font-preview", view);
+    const backupCreateBtn = $("#backup-create", view);
+    const backupList = $("#backup-list", view);
+    const backupEmpty = $("#backup-empty", view);
+    const backupMessage = $("#backup-message", view);
+    const backupDir = $("#backup-dir", view);
+    const exportDeck = $("#export-deck", view);
+    const exportBtn = $("#export-csv", view);
+    const exportList = $("#export-list", view);
+    const exportEmpty = $("#export-empty", view);
+    const exportMessage = $("#export-message", view);
+    const exportDir = $("#export-dir", view);
+
+    function backupUrl(name, suffix) {
+      return "/api/backups/" + encodeURIComponent(name) + (suffix || "");
+    }
+
+    function exportUrl(name, suffix) {
+      return "/api/exports/" + encodeURIComponent(name) + (suffix || "");
+    }
+
+    function renderBackups() {
+      if (!backupList || !backupEmpty) return;
+      backupList.innerHTML = backupState.backups.map((item) => {
+        const name = String(item.name || "");
+        return (
+          '<div class="data-row" data-backup="' + esc(name) + '">' +
+            '<div class="data-row-main">' +
+              '<div class="data-row-name">' + esc(name) + "</div>" +
+              '<div class="data-row-meta">' + esc(formatBytes(item.size)) + " · " + esc(formatStamp(item.created_at)) + "</div>" +
+            "</div>" +
+            '<div class="data-row-actions">' +
+              '<a class="btn btn-secondary btn-sm data-download" href="' + esc(backupUrl(name, "/download")) + '" download="' + esc(name) + '">Скачать</a>' +
+              '<button type="button" class="btn btn-secondary btn-sm" data-backup-restore="' + esc(name) + '">Восстановить</button>' +
+              '<button type="button" class="btn btn-ghost btn-sm data-danger" data-backup-delete="' + esc(name) + '">Удалить</button>' +
+            "</div>" +
+          "</div>"
+        );
+      }).join("");
+      backupEmpty.hidden = backupState.backups.length > 0;
+      if (backupDir) backupDir.innerHTML = backupState.dir ? "Папка: <code>" + esc(backupState.dir) + "</code>" : "";
+    }
+
+    function renderExports() {
+      if (!exportList || !exportEmpty) return;
+      exportList.innerHTML = exportState.exports.map((item) => {
+        const name = String(item.name || "");
+        return (
+          '<div class="data-row" data-export="' + esc(name) + '">' +
+            '<div class="data-row-main">' +
+              '<div class="data-row-name">' + esc(name) + "</div>" +
+              '<div class="data-row-meta">' + esc(formatBytes(item.size)) + " · " + esc(formatStamp(item.created_at)) + "</div>" +
+            "</div>" +
+            '<div class="data-row-actions">' +
+              '<a class="btn btn-secondary btn-sm data-download" href="' + esc(exportUrl(name, "/download")) + '" download="' + esc(name) + '">Скачать</a>' +
+              '<button type="button" class="btn btn-ghost btn-sm data-danger" data-export-delete="' + esc(name) + '">Удалить</button>' +
+            "</div>" +
+          "</div>"
+        );
+      }).join("");
+      exportEmpty.hidden = exportState.exports.length > 0;
+      if (exportDir) exportDir.innerHTML = exportState.dir ? "Папка: <code>" + esc(exportState.dir) + "</code>" : "";
+    }
+
+    function renderExportDecks() {
+      if (!exportDeck) return;
+      const total = decks.reduce((sum, deck) => sum + (Number(deck.cards_count) || 0), 0);
+      exportDeck.innerHTML =
+        '<option value="all">Все колоды · ' + esc(formatInt(total)) + "</option>" +
+        decks.map((deck) =>
+          '<option value="' + esc(String(deck.id)) + '">' +
+            esc(deck.title) + " · " + esc(formatInt(deck.cards_count)) +
+          "</option>"
+        ).join("");
+    }
+
+    function askDeleteBackup(name) {
+      HD.stopAudio();
+      const html =
+        '<div class="modal-backdrop">' +
+          '<div class="modal is-small" role="alertdialog" aria-modal="true" aria-labelledby="modal-title">' +
+            '<div class="modal-head"><h2 id="modal-title">Удалить резервную копию?</h2><button type="button" class="icon-btn" data-close-modal aria-label="Закрыть">×</button></div>' +
+            '<div class="modal-body">' +
+              '<p class="modal-text">Файл <b>' + esc(name) + '</b> будет удалён с диска. Это действие нельзя отменить.</p>' +
+              '<div class="modal-actions">' +
+                '<button type="button" class="btn btn-ghost" data-close-modal data-autofocus>Отмена</button>' +
+                '<button type="button" class="btn btn-danger" id="confirm-backup-delete">Удалить</button>' +
+              "</div>" +
+            "</div>" +
+          "</div>" +
+        "</div>";
+      HD.mountModal(html);
+      const btn = $("#confirm-backup-delete");
+      if (!btn) return;
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        btn.textContent = "Удаляем…";
+        try {
+          const res = await HD.api(backupUrl(name), { method: "DELETE" });
+          backupState.backups = Array.isArray(res.backups) ? res.backups : [];
+          backupState.dir = res.dir || backupState.dir;
+          HD.closeModal(false);
+          renderBackups();
+          setDataMessage(backupMessage, "Резервная копия удалена: " + name + ".", "ok");
+          HD.showToast("Резервная копия удалена.", "ok");
+        } catch (err) {
+          btn.disabled = false;
+          btn.textContent = "Удалить";
+          const message = (err && err.message) || "Не удалось удалить резервную копию.";
+          setDataMessage(backupMessage, message, "error");
+          HD.showToast(message, "error");
+        }
+      });
+    }
+
+    function askRestoreBackup(name) {
+      HD.stopAudio();
+      const html =
+        '<div class="modal-backdrop">' +
+          '<div class="modal is-small" role="alertdialog" aria-modal="true" aria-labelledby="modal-title">' +
+            '<div class="modal-head"><h2 id="modal-title">Восстановить базу из копии?</h2><button type="button" class="icon-btn" data-close-modal aria-label="Закрыть">×</button></div>' +
+            '<div class="modal-body">' +
+              '<p class="modal-text">База из копии <b>' + esc(name) + '</b> заменит текущие карточки, прогресс, историю и настройки.</p>' +
+              '<p class="modal-note">Перед восстановлением текущая база автоматически сохранится в новую резервную копию.</p>' +
+              '<div class="modal-actions">' +
+                '<button type="button" class="btn btn-ghost" data-close-modal data-autofocus>Отмена</button>' +
+                '<button type="button" class="btn btn-primary" id="confirm-backup-restore">Восстановить</button>' +
+              "</div>" +
+            "</div>" +
+          "</div>" +
+        "</div>";
+      HD.mountModal(html);
+      const btn = $("#confirm-backup-restore");
+      if (!btn) return;
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        btn.textContent = "Восстанавливаем…";
+        try {
+          const res = await HD.api(backupUrl(name, "/restore"), { method: "POST" });
+          const autoName = res && res.auto_backup && res.auto_backup.name ? res.auto_backup.name : "";
+          const notice =
+            "База восстановлена из копии " + name + "." +
+            (autoName ? " Перед восстановлением сохранена копия " + autoName + "." : "");
+          try { sessionStorage.setItem("kai.data.notice", notice); } catch (_err) { /* ignore */ }
+          location.reload();
+        } catch (err) {
+          btn.disabled = false;
+          btn.textContent = "Восстановить";
+          const message = (err && err.message) || "Не удалось восстановить базу из копии.";
+          setDataMessage(backupMessage, message, "error");
+          HD.showToast(message, "error");
+        }
+      });
+    }
+
+    function askDeleteExport(name) {
+      HD.stopAudio();
+      const html =
+        '<div class="modal-backdrop">' +
+          '<div class="modal is-small" role="alertdialog" aria-modal="true" aria-labelledby="modal-title">' +
+            '<div class="modal-head"><h2 id="modal-title">Удалить файл экспорта?</h2><button type="button" class="icon-btn" data-close-modal aria-label="Закрыть">×</button></div>' +
+            '<div class="modal-body">' +
+              '<p class="modal-text">Файл <b>' + esc(name) + '</b> будет удалён с диска. Это действие нельзя отменить.</p>' +
+              '<div class="modal-actions">' +
+                '<button type="button" class="btn btn-ghost" data-close-modal data-autofocus>Отмена</button>' +
+                '<button type="button" class="btn btn-danger" id="confirm-export-delete">Удалить</button>' +
+              "</div>" +
+            "</div>" +
+          "</div>" +
+        "</div>";
+      HD.mountModal(html);
+      const btn = $("#confirm-export-delete");
+      if (!btn) return;
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        btn.textContent = "Удаляем…";
+        try {
+          const res = await HD.api(exportUrl(name), { method: "DELETE" });
+          exportState.exports = Array.isArray(res.exports) ? res.exports : [];
+          exportState.dir = res.dir || exportState.dir;
+          HD.closeModal(false);
+          renderExports();
+          setDataMessage(exportMessage, "Файл экспорта удалён: " + name + ".", "ok");
+          HD.showToast("Файл экспорта удалён.", "ok");
+        } catch (err) {
+          btn.disabled = false;
+          btn.textContent = "Удалить";
+          const message = (err && err.message) || "Не удалось удалить файл экспорта.";
+          setDataMessage(exportMessage, message, "error");
+          HD.showToast(message, "error");
+        }
+      });
+    }
+
+    function refreshPreview() {
+      const font = HD.fontByKey(pending.font);
+      preview.style.fontFamily = font.stack;
+    }
+
+    function refreshThemeDot() {
+      if (themeDot) themeDot.style.background = HD.themeByKey(pending.theme).color;
+    }
+
+    function refreshHotkeys() {
+      const counts = {};
+      HOTKEYS.forEach((item) => {
+        const key = pending[item.key];
+        counts[key] = (counts[key] || 0) + 1;
+      });
+      $$(".hotkey-field", view).forEach((field) => {
+        const key = field.dataset.key;
+        const btn = field.querySelector(".hotkey-btn");
+        const meta = HOTKEYS.find((item) => item.key === key) || { label: key, aria: "Клавиша" };
+        const listening = capturing === key;
+        btn.textContent = listening ? "Нажмите клавишу…" : pending[key].toUpperCase();
+        btn.classList.toggle("is-listening", listening);
+        btn.setAttribute("aria-label", meta.aria + ": " + pending[key].toUpperCase() + ". Нажмите, чтобы изменить");
+        const reserved = RESERVED_KEYS[pending[key]];
+        const duplicate = (counts[pending[key]] || 0) > 1;
+        field.classList.toggle("is-conflict", duplicate || !!reserved);
+        const note = field.querySelector(".conflict-note");
+        if (note) {
+          note.textContent = reserved
+            ? "— клавиша занята: " + reserved
+            : "— клавиши совпадают";
+        }
+      });
+    }
+
+    function reservedKeyInPending() {
+      for (const item of HOTKEYS) {
+        const key = pending[item.key];
+        if (RESERVED_KEYS[key]) return key;
+      }
+      return null;
+    }
+
+    function duplicateHotkeysMessage() {
+      for (let i = 0; i < HOTKEYS.length; i += 1) {
+        for (let j = i + 1; j < HOTKEYS.length; j += 1) {
+          if (pending[HOTKEYS[i].key] === pending[HOTKEYS[j].key]) {
+            return "Клавиши «" + HOTKEYS[i].label + "» и «" + HOTKEYS[j].label + "» не должны совпадать.";
+          }
+        }
+      }
+      return "";
+    }
+
+    function hideMessages() {
+      errorBox.hidden = true;
+      successBox.hidden = true;
+    }
+
+    fontSelect.addEventListener("change", () => {
+      pending.font = HD.fontByKey(fontSelect.value).key;
+      hideMessages();
+      refreshPreview();
+    });
+
+    orderSelect.addEventListener("change", () => {
+      pending.card_order = CARD_ORDERS.some((item) => item.key === orderSelect.value)
+        ? orderSelect.value
+        : DEFAULTS.card_order;
+      hideMessages();
+    });
+
+    themeSelect.addEventListener("change", () => {
+      pending.theme = HD.themeByKey(themeSelect.value).key;
+      hideMessages();
+      refreshThemeDot();
+    });
+
+    rateSelect.addEventListener("change", () => {
+      pending.example_rate = rateOption(rateSelect.value).value;
+      hideMessages();
+    });
+
+    $$("[data-capture]", view).forEach((btn) => {
+      const key = btn.dataset.capture;
+      btn.addEventListener("click", () => {
+        hideMessages();
+        if (capturing === key) {
+          capturing = null;
+        } else {
+          capturing = key;
+          try { btn.focus({ preventScroll: true }); } catch (_err) { /* ignore */ }
+        }
+        refreshHotkeys();
+      });
+      btn.addEventListener("keydown", (event) => {
+        if (capturing !== key) return;
+        if (event.key === "Tab") {
+          capturing = null;
+          refreshHotkeys();
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.key === "Escape") {
+          capturing = null;
+          refreshHotkeys();
+          return;
+        }
+        const ch = HD.eventKeyChar(event);
+        if (!ch || /\s/.test(ch)) return;
+        pending[key] = ch.toLowerCase();
+        capturing = null;
+        hideMessages();
+        refreshHotkeys();
+      });
+      btn.addEventListener("blur", () => {
+        if (capturing === key) {
+          capturing = null;
+          refreshHotkeys();
+        }
+      });
+    });
+
+    const defaultsBtn = $("#settings-defaults", view);
+    if (defaultsBtn) {
+      defaultsBtn.addEventListener("click", () => {
+        pending.theme = DEFAULTS.theme;
+        pending.font = DEFAULTS.font;
+        pending.hotkey_again = DEFAULTS.hotkey_again;
+        pending.hotkey_good = DEFAULTS.hotkey_good;
+        pending.hotkey_word = DEFAULTS.hotkey_word;
+        pending.hotkey_sentence = DEFAULTS.hotkey_sentence;
+        pending.card_order = DEFAULTS.card_order;
+        pending.example_rate = DEFAULTS.example_rate;
+        pending.new_limit = DEFAULTS.new_limit;
+        pending.review_limit = DEFAULTS.review_limit;
+        pending.leech_threshold = DEFAULTS.leech_threshold;
+        themeSelect.value = DEFAULTS.theme;
+        fontSelect.value = DEFAULTS.font;
+        orderSelect.value = DEFAULTS.card_order;
+        rateSelect.value = String(DEFAULTS.example_rate);
+        newLimitInput.value = String(DEFAULTS.new_limit);
+        reviewLimitInput.value = String(DEFAULTS.review_limit);
+        leechInput.value = String(DEFAULTS.leech_threshold);
+        capturing = null;
+        hideMessages();
+        refreshPreview();
+        refreshThemeDot();
+        refreshHotkeys();
+        HD.showToast("Значения по умолчанию подставлены.", "info");
+      });
+    }
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      hideMessages();
+      if (capturing) {
+        capturing = null;
+        refreshHotkeys();
+      }
+      const reserved = reservedKeyInPending();
+      if (reserved) {
+        const holder = HOTKEYS.find((item) => pending[item.key] === reserved);
+        errorBox.textContent =
+          (holder ? holder.aria : "Клавиша") + ": клавиша " + reserved.toUpperCase() +
+          " уже используется (" + RESERVED_KEYS[reserved] + ").";
+        errorBox.hidden = false;
+        return;
+      }
+      const duplicateMessage = duplicateHotkeysMessage();
+      if (duplicateMessage) {
+        errorBox.textContent = duplicateMessage;
+        errorBox.hidden = false;
+        return;
+      }
+      const newLimit = parseCountInput(newLimitInput);
+      if (newLimit === null || newLimit > LIMIT_MAX) {
+        errorBox.textContent = "Лимит новых карточек: целое число от 0 до 9999 (0 — без ограничения).";
+        errorBox.hidden = false;
+        newLimitInput.focus();
+        return;
+      }
+      const reviewLimit = parseCountInput(reviewLimitInput);
+      if (reviewLimit === null || reviewLimit > LIMIT_MAX) {
+        errorBox.textContent = "Лимит повторений: целое число от 0 до 9999 (0 — без ограничения).";
+        errorBox.hidden = false;
+        reviewLimitInput.focus();
+        return;
+      }
+      const leechThreshold = parseCountInput(leechInput);
+      if (leechThreshold === null || leechThreshold < LEECH_MIN || leechThreshold > LEECH_MAX) {
+        errorBox.textContent = "Порог трудных карточек: целое число от 1 до 99.";
+        errorBox.hidden = false;
+        leechInput.focus();
+        return;
+      }
+      pending.new_limit = newLimit;
+      pending.review_limit = reviewLimit;
+      pending.leech_threshold = leechThreshold;
+      saveBtn.disabled = true;
+      saveBtn.textContent = "Сохранение…";
+      try {
+        const res = await HD.api("/api/settings", {
+          method: "PUT",
+          body: {
+            theme: pending.theme,
+            font: pending.font,
+            hotkey_again: pending.hotkey_again,
+            hotkey_good: pending.hotkey_good,
+            hotkey_word: pending.hotkey_word,
+            hotkey_sentence: pending.hotkey_sentence,
+            card_order: pending.card_order,
+            example_rate: pending.example_rate,
+            new_limit: pending.new_limit,
+            review_limit: pending.review_limit,
+            leech_threshold: pending.leech_threshold,
+          },
+        });
+        HD.state.settings = res;
+        pending.theme = HD.themeByKey(res.theme).key;
+        pending.font = HD.fontByKey(res.font).key;
+        pending.hotkey_again = String(res.hotkey_again).toLowerCase();
+        pending.hotkey_good = String(res.hotkey_good).toLowerCase();
+        pending.hotkey_word = String(res.hotkey_word).toLowerCase();
+        pending.hotkey_sentence = String(res.hotkey_sentence).toLowerCase();
+        pending.card_order = res.card_order;
+        pending.example_rate = rateOption(res.example_rate).value;
+        pending.new_limit = intOption(res.new_limit, DEFAULTS.new_limit, 0, LIMIT_MAX);
+        pending.review_limit = intOption(res.review_limit, DEFAULTS.review_limit, 0, LIMIT_MAX);
+        pending.leech_threshold = intOption(res.leech_threshold, DEFAULTS.leech_threshold, LEECH_MIN, LEECH_MAX);
+        themeSelect.value = pending.theme;
+        fontSelect.value = pending.font;
+        orderSelect.value = pending.card_order;
+        rateSelect.value = String(pending.example_rate);
+        newLimitInput.value = String(pending.new_limit);
+        reviewLimitInput.value = String(pending.review_limit);
+        leechInput.value = String(pending.leech_threshold);
+        HD.applyFont(res.font);
+        HD.applyTheme(res.theme);
+        refreshPreview();
+        refreshThemeDot();
+        refreshHotkeys();
+        successBox.textContent = "Сохранено.";
+        successBox.hidden = false;
+        HD.showToast("Настройки сохранены.", "ok");
+      } catch (err) {
+        errorBox.textContent = err.message || "Не удалось сохранить настройки.";
+        errorBox.hidden = false;
+      } finally {
+        saveBtn.disabled = false;
+        saveBtn.textContent = "Сохранить";
+      }
+    });
+
+    if (backupCreateBtn) {
+      backupCreateBtn.addEventListener("click", async () => {
+        if (backupCreateBtn.disabled) return;
+        setDataMessage(backupMessage, "", "");
+        backupCreateBtn.disabled = true;
+        backupCreateBtn.textContent = "Создаём…";
+        try {
+          const res = await HD.api("/api/backups", { method: "POST" });
+          backupState.backups = Array.isArray(res.backups) ? res.backups : [];
+          backupState.dir = res.dir || backupState.dir;
+          renderBackups();
+          const entry = res.backup || {};
+          setDataMessage(
+            backupMessage,
+            "Резервная копия создана: " + entry.name + " · " + formatBytes(entry.size) + ".",
+            "ok"
+          );
+          HD.showToast("Резервная копия создана.", "ok");
+        } catch (err) {
+          const message = (err && err.message) || "Не удалось создать резервную копию базы.";
+          setDataMessage(backupMessage, message, "error");
+          HD.showToast(message, "error");
+        } finally {
+          backupCreateBtn.disabled = false;
+          backupCreateBtn.textContent = "Создать резервную копию";
+        }
+      });
+    }
+
+    if (backupList) {
+      backupList.addEventListener("click", (event) => {
+        const target =
+          event.target && event.target.closest
+            ? event.target.closest("button[data-backup-restore], button[data-backup-delete]")
+            : null;
+        if (!target) return;
+        const restoreName = target.getAttribute("data-backup-restore");
+        const deleteName = target.getAttribute("data-backup-delete");
+        if (restoreName) askRestoreBackup(restoreName);
+        else if (deleteName) askDeleteBackup(deleteName);
+      });
+    }
+
+    if (exportBtn) {
+      exportBtn.addEventListener("click", async () => {
+        if (exportBtn.disabled) return;
+        setDataMessage(exportMessage, "", "");
+        exportBtn.disabled = true;
+        exportBtn.textContent = "Экспортируем…";
+        try {
+          const raw = exportDeck ? exportDeck.value : "all";
+          const deckId = raw === "all" ? null : Number(raw);
+          const res = await HD.api("/api/exports/cards", {
+            method: "POST",
+            body: { deck_id: deckId },
+          });
+          exportState.exports = Array.isArray(res.exports) ? res.exports : [];
+          exportState.dir = res.dir || exportState.dir;
+          renderExports();
+          const entry = res.export || {};
+          setDataMessage(
+            exportMessage,
+            "CSV сохранён: " + entry.name + " · строк: " + formatInt(entry.rows) + " · " + formatBytes(entry.size) + ".",
+            "ok"
+          );
+          HD.showToast("Экспорт CSV сохранён.", "ok");
+        } catch (err) {
+          const message = (err && err.message) || "Не удалось сохранить экспорт CSV.";
+          setDataMessage(exportMessage, message, "error");
+          HD.showToast(message, "error");
+        } finally {
+          exportBtn.disabled = false;
+          exportBtn.textContent = "Экспортировать в CSV";
+        }
+      });
+    }
+
+    if (exportList) {
+      exportList.addEventListener("click", (event) => {
+        const target =
+          event.target && event.target.closest
+            ? event.target.closest("button[data-export-delete]")
+            : null;
+        if (!target) return;
+        const name = target.getAttribute("data-export-delete");
+        if (name) askDeleteExport(name);
+      });
+    }
+
+    renderExportDecks();
+    renderBackups();
+    renderExports();
+    if (initialNotice) setDataMessage(backupMessage, initialNotice, "ok");
+
+    refreshPreview();
+    refreshThemeDot();
+    refreshHotkeys();
+  }
+
+  HD.pages.settings = {
+    async enter(seq) {
+      HD.els.view.innerHTML = loadingHtml("Загружаем настройки…");
+      let notice = null;
+      try {
+        notice = sessionStorage.getItem("kai.data.notice");
+        if (notice) sessionStorage.removeItem("kai.data.notice");
+      } catch (_err) { /* ignore */ }
+      const [settings, backups, exportsData, overview] = await Promise.all([
+        HD.api("/api/settings"),
+        HD.api("/api/backups"),
+        HD.api("/api/exports"),
+        HD.api("/api/overview"),
+      ]);
+      if (seq !== HD.routeSeq) return;
+      HD.state.settings = settings;
+      HD.state.decks = (overview && overview.decks) || [];
+      renderSettings({ backups, exports: exportsData, decks: HD.state.decks }, notice);
+    },
+  };
+})();

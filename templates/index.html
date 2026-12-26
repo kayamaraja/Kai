@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="ru" data-font="bahnschrift" data-theme="violet">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#1e1e1e">
+  <title>Kai</title>
+  <link rel="icon" type="image/svg+xml" href="/static/icon/kai.svg">
+  <script>
+    try {
+      var savedFont = localStorage.getItem("kai-font");
+      if (savedFont) document.documentElement.dataset.font = savedFont;
+      var savedTheme = localStorage.getItem("kai-theme");
+      if (savedTheme) document.documentElement.dataset.theme = savedTheme;
+    } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="Навигация">
+      <button type="button" class="brand" title="На главную" aria-label="Kai — на главную">
+        <span class="brand-mark" lang="zh" aria-hidden="true">开</span>
+        <span class="brand-name">Kai</span>
+      </button>
+
+      <nav class="nav" aria-label="Разделы">
+        <button type="button" class="nav-item" data-view="home">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>
+          <span>Главная</span>
+        </button>
+        <button type="button" class="nav-item" data-view="train">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          <span>Тренировка</span>
+        </button>
+        <button type="button" class="nav-item" data-view="cards">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/></svg>
+          <span>Карточки</span>
+        </button>
+        <button type="button" class="nav-item" data-view="decks">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/></svg>
+          <span>Колоды</span>
+        </button>
+        <button type="button" class="nav-item" data-view="stats">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16"/><path d="M7 20v-6"/><path d="M12 20V8"/><path d="M17 20v-9"/></svg>
+          <span>Статистика</span>
+        </button>
+        <button type="button" class="nav-item" data-view="settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 4h-7"/><path d="M10 4H3"/><path d="M21 12h-9"/><path d="M8 12H3"/><path d="M21 20h-5"/><path d="M12 20H3"/><path d="M14 2v4"/><path d="M8 10v4"/><path d="M16 18v4"/></svg>
+          <span>Настройки</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <button type="button" class="sidebar-link" id="help-btn" title="Справка" aria-label="Справка">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4 2c-.9.6-1.5 1.1-1.5 2"/><path d="M12 17h.01"/></svg>
+          <span>Справка</span>
+        </button>
+        <div class="sidebar-status" id="top-status" data-state="loading" role="status">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="status-text" class="sr-only">Распознавание…</span>
+        </div>
+      </div>
+    </aside>
+
+    <main id="view" class="view" tabindex="-1"></main>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <script src="/static/vendor/hanzilookup.min.js"></script>
+  <script src="/static/vendor/hanzi-writer.min.js"></script>
+  <script src="/static/js/pinyin.js"></script>
+  <script src="/static/js/recognizer.js"></script>
+  <script src="/static/js/core.js"></script>
+  <script src="/static/js/components.js"></script>
+  <script src="/static/js/home.js"></script>
+  <script src="/static/js/train.js"></script>
+  <script src="/static/js/cards.js"></script>
+  <script src="/static/js/settings.js"></script>
+  <script src="/static/js/decks.js"></script>
+  <script src="/static/js/stats.js"></script>
+  <script src="/static/js/main.js"></script>
+</body>
+</html>

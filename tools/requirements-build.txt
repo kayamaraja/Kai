@@ -1,0 +1,4 @@
+# Build-time dependencies for the single-file Kai.exe (see tools/build_kai_exe.py).
+# Install together with requirements.txt (Flask and pywebview are runtime deps).
+pywebview==6.2.1
+pyinstaller==6.22.3
