@@ -3889,6 +3889,29 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(res.status_code, 400, bad)
             self.assertIn("error", res.get_json())
 
+    def test_hanzi_data_offline_mode_never_calls_network(self):
+        char = chr(0x9F98)  # in CJK range, no bundled stroke data
+        self.assertFalse((HW_CACHE_DIR / f"u{ord(char):04x}.json").exists())
+        url = f"/api/hanzi-data/{urllib.parse.quote(char)}"
+        with mock.patch.dict(os.environ, {"KAI_OFFLINE": "1"}), \
+                mock.patch.object(app_module.urllib.request, "urlopen",
+                                  side_effect=AssertionError("network used in offline mode")):
+            res = self.client.get(url)
+        self.assertEqual(res.status_code, 404)
+        self.assertIn("error", res.get_json())
+
+    def test_all_bundled_characters_have_local_stroke_data(self):
+        seeds = [load_primary_seed(), *(seed for _name, seed in load_extra_seeds())]
+        chars = {
+            ch
+            for seed in seeds
+            for card in seed["cards"]
+            for ch in (card.get("hanzi", "") + card.get("example_hanzi", ""))
+            if "\u3400" <= ch <= "\u9fff"
+        }
+        missing = sorted(ch for ch in chars if not (HW_CACHE_DIR / f"u{ord(ch):04x}.json").is_file())
+        self.assertEqual(missing, [], "stroke animation data missing for bundled characters")
+
     def test_unknown_api_is_json_404(self):
         res = self.client.get("/api/does-not-exist")
         self.assertEqual(res.status_code, 404)
@@ -3902,6 +3925,7 @@ class ApiTests(unittest.TestCase):
         self.assertIn("<title>Kai</title>", html)
         self.assertIn('data-font="bahnschrift"', html)
         self.assertIn("/static/icon/kai.svg", html)
+        self.assertIn(f'<meta name="kai-version" content="{app_module.APP_VERSION}">', html)
         self.assertIn("hanzilookup.min.js", html)
         self.assertIn("hanzi-writer.min.js", html)
         self.assertIn("core.js", html)
@@ -3919,6 +3943,14 @@ class ApiTests(unittest.TestCase):
         self.assertNotIn("HanziDraw", html)
         self.assertNotIn("new_per_day", html)
         self.assertNotIn("plan-list", html)
+
+    def test_app_version_matches_windows_version_info(self):
+        match = re.search(
+            r"StringStruct\('FileVersion',\s*'([^']+)'\)",
+            (ROOT / "tools" / "kai_version_info.txt").read_text(encoding="utf-8"),
+        )
+        self.assertIsNotNone(match)
+        self.assertEqual(app_module.APP_VERSION, match.group(1))
 
     def test_static_assets_exist(self):
         for path in ("/static/css/style.css", "/static/js/decks.js", "/static/js/main.js",

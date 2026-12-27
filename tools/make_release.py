@@ -8,12 +8,17 @@ The archive contains everything a normal user needs to run Kai offline:
 * ``README.md``, ``LICENSE`` and a short ``ЗАПУСТИТЬ.txt``
 
 Tests, tools, sources, local shortcuts and ``data/`` are not included.
+``--exe PATH`` lets you package a freshly built launcher while the repo-root
+``Kai.exe`` is still locked by a running instance.  ``SHA256SUMS.txt`` lists
+the uploaded release assets: the Windows zip and, when already built, the
+versioned Android APK from ``dist/``.
 
 Usage:
-    python tools/make_release.py
+    python tools/make_release.py [--exe path\\to\\Kai.exe]
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import re
 import shutil
@@ -71,14 +76,25 @@ def launch_note(ver: str) -> str:
     )
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Build the portable Windows release archive")
+    parser.add_argument(
+        "--exe",
+        default=str(EXE),
+        help="Kai.exe to package (default: repo-root Kai.exe; useful when it is locked by a running instance)",
+    )
+    args = parser.parse_args(argv)
+    exe = Path(args.exe).expanduser()
+    if not exe.is_absolute():
+        exe = (ROOT / exe).resolve()
     ver = version()
     name = f"Kai-{ver}-win64"
     stage = STAGE_ROOT / name
     zip_path = DIST / f"{name}.zip"
     sums_path = DIST / "SHA256SUMS.txt"
+    apk_path = DIST / f"Kai-{ver}-android.apk"
 
-    for required in (EXE, LICENSE, README, ROOT / "static", ROOT / "templates"):
+    for required in (exe, LICENSE, README, ROOT / "static", ROOT / "templates"):
         if not required.exists():
             print(f"Не найдено: {required}", file=sys.stderr)
             return 1
@@ -87,7 +103,7 @@ def main() -> int:
         shutil.rmtree(stage)
     stage.mkdir(parents=True)
     try:
-        shutil.copy2(EXE, stage / "Kai.exe")
+        shutil.copy2(exe, stage / "Kai.exe")
         shutil.copy2(LICENSE, stage / "LICENSE")
         shutil.copy2(README, stage / "README.md")
         (stage / "ЗАПУСТИТЬ.txt").write_text(launch_note(ver), encoding="utf-8-sig")
@@ -140,12 +156,14 @@ def main() -> int:
             return 1
 
         zip_sha = sha256(zip_path)
-        sums_path.write_text(
-            f"{zip_sha}  {zip_path.name}\n{sha256(EXE)}  Kai.exe\n",
-            encoding="utf-8",
-        )
+        sums = [f"{zip_sha}  {zip_path.name}"]
+        if apk_path.is_file():
+            sums.append(f"{sha256(apk_path)}  {apk_path.name}")
+        sums_path.write_text("\n".join(sums) + "\n", encoding="utf-8")
         print(f"OK: {zip_path} ({zip_path.stat().st_size:,} байт, файлов: {file_count})")
         print("SHA256", zip_sha)
+        if apk_path.is_file():
+            print(f"APK: {apk_path.name} ({apk_path.stat().st_size:,} байт), сумма добавлена в {sums_path.name}")
         print(f"Списки сумм: {sums_path}")
         return 0
     finally:

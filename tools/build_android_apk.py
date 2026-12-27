@@ -1,15 +1,13 @@
-"""Build the Kai Android WebView wrapper APK without Gradle.
+"""Build the offline Kai Android APK (Chaquopy: Python + Flask inside the APK).
 
-The APK is a thin shell around the public web app (https://каи.site /
-https://xn--80aqe.site): it needs internet on the phone and the demo server
-(start_demo.cmd) running on the PC.
+Unlike the earlier WebView shell around https://каи.site, this APK contains the
+whole Kai app: Flask/Python (via Chaquopy), the web interface, all bundled HSK
+decks, stroke data and every audio recording.  It works without internet.
 
-On the first run the script downloads a portable JDK 17 and the Android
-command-line tools, then installs platform 34 and build-tools 34.0.0 into
-``data/android`` (all ignored by git, kept on E:).  Later runs reuse them.
-The APK is signed with a local self-signed key ``data/android/kai-release.jks``
-(created on first run; keep it to install updates over the existing app) and
-written to ``dist/Kai-android.apk``.
+The build needs Windows, Python 3.12 (the interpreter running this script) and
+internet only to download build tools and Python packages.  Everything is kept
+under ``data/android`` (JDK 17, Android SDK, Gradle, keystore, caches) and the
+result is written to ``dist/Kai-<version>-android.apk``.
 
 Usage:
     .venv\\Scripts\\python.exe -B -X utf8 tools\\build_android_apk.py
@@ -20,6 +18,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,34 +28,58 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SRC = ROOT / "mobile" / "android"
+PROJECT = ROOT / "mobile" / "android"
 TMP_ROOT = ROOT / "data" / "tmp"
 DEFAULT_TOOLS_DIR = ROOT / "data" / "android"
-DEFAULT_OUTPUT = ROOT / "dist" / "Kai-android.apk"
+VERSION_FILE = ROOT / "tools" / "kai_version_info.txt"
+DIST = ROOT / "dist"
 
 JDK_URL = "https://api.adoptium.net/v3/binary/latest/17/ga/windows/x64/jdk/hotspot/normal/eclipse"
 CMDLINE_TOOLS_URL = (
     "https://dl.google.com/android/repository/commandlinetools-win-11076708_latest.zip"
 )
+GRADLE_VERSION = "8.7"
+GRADLE_URL = f"https://services.gradle.org/distributions/gradle-{GRADLE_VERSION}-bin.zip"
 PLATFORM_PACKAGE = "platforms;android-34"
 BUILD_TOOLS_PACKAGE = "build-tools;34.0.0"
 ANDROID_PLATFORM = "android-34"
 BUILD_TOOLS_VERSION = "34.0.0"
-BUILD_TOOLS_VERSION_NAME = "34.0.0"
-
-MIN_SDK = 24
-TARGET_SDK = 34
-VERSION_CODE = 1
-VERSION_NAME = "1.0.0"
 
 KEYSTORE_NAME = "kai-release.jks"
 KEY_ALIAS = "kai"
 KEY_PASSWORD = "kaiandroid"
 KEY_DNAME = "CN=Kai Android, OU=Kai, O=Kai, C=RU"
 
+# Python modules copied from the repository root into the APK (Chaquopy source).
+PYTHON_MODULES = ("app.py", "apkg_import.py", "srs.py", "pinyin_utils.py", "kai_seed_data.py")
+STORED_SUFFIXES = {".mp3", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".zip", ".woff", ".woff2"}
+
 
 def info(message: str) -> None:
     print(message, flush=True)
+
+
+def app_version() -> str:
+    match = re.search(r"StringStruct\('FileVersion',\s*'([^']+)'\)", VERSION_FILE.read_text(encoding="utf-8"))
+    if not match:
+        raise SystemExit(f"Version not found in {VERSION_FILE}")
+    version = match.group(1).strip()
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        raise SystemExit(f"Unexpected version format in {VERSION_FILE}: {version!r}")
+    return version
+
+
+def android_version_code(version: str) -> int:
+    major, minor, patch = (int(part) for part in version.split("."))
+    return major * 10000 + minor * 100 + patch
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def run(cmd: list[str], env: dict[str, str], *, cwd: Path | None = None,
@@ -76,7 +99,7 @@ def run(cmd: list[str], env: dict[str, str], *, cwd: Path | None = None,
                                   stdout=log, stderr=subprocess.STDOUT)
         if proc.returncode != 0:
             info(f"--- {log_name} (tail) ---")
-            tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
+            tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-60:]
             for line in tail:
                 info(line)
         return proc
@@ -93,7 +116,6 @@ def download(url: str, target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_suffix(target.suffix + ".part")
     opener = urllib.request.build_opener()
-    # Some mirrors (GitHub release assets) reject the default Python-urllib UA.
     opener.addheaders = [("User-Agent", "Mozilla/5.0 (Kai Android build)")]
     request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Kai Android build)"})
     info(f"Downloading {url}")
@@ -176,9 +198,34 @@ def ensure_cmdline_tools(tools_dir: Path, sdk_root: Path) -> Path:
     return sdkmanager
 
 
+def ensure_gradle(tools_dir: Path) -> Path:
+    gradle_home = tools_dir / f"gradle-{GRADLE_VERSION}"
+    gradle_bat = gradle_home / "bin" / "gradle.bat"
+    if gradle_bat.is_file():
+        return gradle_bat
+    archive = TMP_ROOT / "android-downloads" / f"gradle-{GRADLE_VERSION}-bin.zip"
+    info(f"Gradle {GRADLE_VERSION} not found, fetching (~130 MB)...")
+    download(GRADLE_URL, archive)
+    extract_dir = TMP_ROOT / "android-downloads" / "gradle-extract"
+    extract_zip(archive, extract_dir)
+    top = [p for p in extract_dir.iterdir() if p.is_dir()]
+    if len(top) != 1:
+        raise SystemExit("Unexpected Gradle archive layout")
+    move_tree(top[0], gradle_home)
+    shutil.rmtree(extract_dir, ignore_errors=True)
+    archive.unlink(missing_ok=True)
+    if not gradle_bat.is_file():
+        raise SystemExit("gradle.bat not found after extraction")
+    return gradle_bat
+
+
+def proxy_url() -> str:
+    return (os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
+            or os.environ.get("https_proxy") or os.environ.get("http_proxy") or "").strip()
+
+
 def proxy_args_for_sdkmanager() -> list[str]:
-    proxy = (os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
-             or os.environ.get("https_proxy") or os.environ.get("http_proxy") or "").strip()
+    proxy = proxy_url()
     if not proxy:
         return []
     parsed = urllib.parse.urlsplit(proxy if "://" in proxy else "http://" + proxy)
@@ -187,6 +234,23 @@ def proxy_args_for_sdkmanager() -> list[str]:
     kind = "socks" if parsed.scheme.lower().startswith("socks") else "http"
     port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
     return ["--proxy=" + kind, "--proxy_host=" + parsed.hostname, "--proxy_port=" + str(port)]
+
+
+def proxy_jvm_args() -> list[str]:
+    proxy = proxy_url()
+    if not proxy:
+        return []
+    parsed = urllib.parse.urlsplit(proxy if "://" in proxy else "http://" + proxy)
+    if not parsed.hostname:
+        return []
+    host = parsed.hostname
+    port = str(parsed.port or (443 if parsed.scheme.lower() == "https" else 80))
+    return [
+        f"-Dhttp.proxyHost={host}", f"-Dhttp.proxyPort={port}",
+        f"-Dhttps.proxyHost={host}", f"-Dhttps.proxyPort={port}",
+        "-Dhttp.nonProxyHosts=localhost",
+        "-Dhttps.nonProxyHosts=localhost",
+    ]
 
 
 def ensure_sdk_packages(sdk_root: Path, sdkmanager: Path, env: dict[str, str]) -> None:
@@ -201,8 +265,6 @@ def ensure_sdk_packages(sdk_root: Path, sdkmanager: Path, env: dict[str, str]) -
     if proxy:
         info("sdkmanager proxy: " + " ".join(proxy))
     yes = b"y\n" * 60
-    # Accept licenses first (prints a lot on first run; failures are harmless
-    # when everything is already accepted).
     run(base + ["--licenses"], env, stdin_data=yes, log_name="sdk-licenses.log")
     proc = run(base + proxy + ["--verbose", PLATFORM_PACKAGE, BUILD_TOOLS_PACKAGE], env,
                stdin_data=yes, log_name="sdk-packages.log")
@@ -211,7 +273,7 @@ def ensure_sdk_packages(sdk_root: Path, sdkmanager: Path, env: dict[str, str]) -
         raise SystemExit("Android SDK package installation failed; see above")
 
 
-def build_env(jdk_home: Path, sdk_root: Path, build_tools: Path) -> dict[str, str]:
+def build_env(jdk_home: Path, sdk_root: Path, build_tools: Path, tools_dir: Path) -> dict[str, str]:
     env = os.environ.copy()
     env["JAVA_HOME"] = str(jdk_home)
     env["ANDROID_HOME"] = str(sdk_root)
@@ -219,6 +281,7 @@ def build_env(jdk_home: Path, sdk_root: Path, build_tools: Path) -> dict[str, st
     env["TEMP"] = str(TMP_ROOT)
     env["TMP"] = str(TMP_ROOT)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["GRADLE_USER_HOME"] = str(tools_dir / "gradle-home")
     path_parts = [
         str(jdk_home / "bin"),
         str(build_tools),
@@ -227,19 +290,6 @@ def build_env(jdk_home: Path, sdk_root: Path, build_tools: Path) -> dict[str, st
     ]
     env["PATH"] = os.pathsep.join(path_parts + [env.get("PATH", "")])
     return env
-
-
-def zip_apk_with_dex(base_apk: Path, classes_dex: Path, output: Path) -> None:
-    """Copy the resource APK and add classes.dex, keeping entry compression."""
-    with zipfile.ZipFile(base_apk, "r") as src, zipfile.ZipFile(output, "w") as dst:
-        for item in src.infolist():
-            new_info = zipfile.ZipInfo(item.filename, date_time=item.date_time)
-            new_info.compress_type = item.compress_type
-            new_info.external_attr = item.external_attr
-            new_info.internal_attr = item.internal_attr
-            new_info.create_system = item.create_system
-            dst.writestr(new_info, src.read(item.filename))
-        dst.write(classes_dex, "classes.dex", compress_type=zipfile.ZIP_DEFLATED)
 
 
 def ensure_keystore(jdk_home: Path, tools_dir: Path, env: dict[str, str]) -> Path:
@@ -265,142 +315,68 @@ def ensure_keystore(jdk_home: Path, tools_dir: Path, env: dict[str, str]) -> Pat
     return keystore
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Build dist/Kai-android.apk without Gradle")
-    parser.add_argument("--tools-dir", default=str(DEFAULT_TOOLS_DIR),
-                        help="directory for the portable JDK/SDK/keystore (default: data/android)")
-    parser.add_argument("--output", default=str(DEFAULT_OUTPUT),
-                        help="output APK path (default: dist/Kai-android.apk)")
-    args = parser.parse_args(argv)
+def stage_python_sources(tools_dir: Path) -> Path:
+    """Copy backend modules into a clean Chaquopy source directory."""
+    dest = tools_dir / "python-src"
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    for name in PYTHON_MODULES:
+        src = ROOT / name
+        if not src.is_file():
+            raise SystemExit(f"Python module not found: {src}")
+        shutil.copy2(src, dest / name)
+    info(f"Staged Python modules: {', '.join(PYTHON_MODULES)}")
+    return dest
 
-    if os.name != "nt":
-        info("This script targets Windows (portable JDK and .bat build tools).")
-        return 1
 
-    tools_dir = Path(args.tools_dir).expanduser().resolve()
-    output = Path(args.output).expanduser()
-    if not output.is_absolute():
-        output = ROOT / output
-    tools_dir.mkdir(parents=True, exist_ok=True)
-    TMP_ROOT.mkdir(parents=True, exist_ok=True)
-
-    manifest = SRC / "AndroidManifest.xml"
-    res_dir = SRC / "res"
-    java_dir = SRC / "java"
-    for required in (manifest, res_dir, java_dir):
-        if not required.exists():
-            raise SystemExit(f"Android source not found: {required}")
-
-    jdk_home = ensure_jdk(tools_dir)
-    sdk_root = tools_dir / "sdk"
-    sdkmanager = ensure_cmdline_tools(tools_dir, sdk_root)
-    env = build_env(jdk_home, sdk_root, sdk_root / "build-tools" / BUILD_TOOLS_VERSION)
-    ensure_sdk_packages(sdk_root, sdkmanager, env)
-
-    android_jar = sdk_root / "platforms" / ANDROID_PLATFORM / "android.jar"
-    build_tools = sdk_root / "build-tools" / BUILD_TOOLS_VERSION
-    env = build_env(jdk_home, sdk_root, build_tools)
-    aapt2 = str(build_tools / "aapt2.exe")
-    zipalign = str(build_tools / "zipalign.exe")
-    d8 = str(build_tools / "d8.bat")
-    apksigner = str(build_tools / "apksigner.bat")
-    javac = str(jdk_home / "bin" / "javac.exe")
-    jar = str(jdk_home / "bin" / "jar.exe")
-
-    work = TMP_ROOT / "android-build"
-    if work.exists():
-        shutil.rmtree(work)
-    work.mkdir(parents=True)
-    gen_dir = work / "gen"
-    classes_dir = work / "classes"
-    dex_dir = work / "dex"
-    gen_dir.mkdir()
-    classes_dir.mkdir()
-    dex_dir.mkdir()
-
-    # 1. Compile resources and link the resource-only APK.
-    compiled_res = work / "compiled-res.zip"
-    check(run([aapt2, "compile", "--dir", str(res_dir), "-o", str(compiled_res)], env), "aapt2 compile")
-    base_apk = work / "base-unsigned.apk"
-    check(run([
-        aapt2, "link",
-        "-o", str(base_apk),
-        "-I", str(android_jar),
-        "--manifest", str(manifest),
-        "--java", str(gen_dir),
-        "--min-sdk-version", str(MIN_SDK),
-        "--target-sdk-version", str(TARGET_SDK),
-        "--version-code", str(VERSION_CODE),
-        "--version-name", VERSION_NAME,
-        # Compiled resources are positional inputs (base resources); -R is overlays.
-        str(compiled_res),
-    ], env), "aapt2 link")
-
-    # 2. Compile Java sources (R.java from aapt2 + MainActivity and friends).
-    sources = sorted(str(p) for p in java_dir.rglob("*.java"))
-    sources += sorted(str(p) for p in gen_dir.rglob("*.java"))
-    if not any(p.endswith("MainActivity.java") for p in sources):
-        raise SystemExit("MainActivity.java not found")
-    check(run([
-        javac,
-        "-encoding", "UTF-8",
-        "-source", "11", "-target", "11",
-        "-Xlint:-options",
-        "-classpath", str(android_jar),
-        "-d", str(classes_dir),
-        *sources,
-    ], env), "javac")
-
-    # 3. Dex the classes.
-    classes_jar = work / "classes.jar"
-    check(run([jar, "cf", str(classes_jar), "-C", str(classes_dir), "."], env), "jar")
-    check(run([
-        d8,
-        "--release",
-        "--lib", str(android_jar),
-        "--min-api", str(MIN_SDK),
-        "--output", str(dex_dir),
-        str(classes_jar),
-    ], env), "d8")
-    classes_dex = dex_dir / "classes.dex"
-    if not classes_dex.is_file():
-        raise SystemExit("d8 did not produce classes.dex")
-
-    # 4. Put classes.dex into the APK, align and sign.
-    unaligned = work / "unaligned.apk"
-    zip_apk_with_dex(base_apk, classes_dex, unaligned)
-    aligned = work / "aligned.apk"
-    check(run([zipalign, "-p", "-f", "4", str(unaligned), str(aligned)], env), "zipalign")
-    check(run([zipalign, "-c", "-p", "4", str(aligned)], env), "zipalign check")
-
-    keystore = ensure_keystore(jdk_home, tools_dir, env)
+def build_webroot_zip(output: Path) -> tuple[str, int, int]:
+    """Pack templates/ and static/ (without user deck media) into webroot.zip."""
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.unlink(missing_ok=True)
-    check(run([
-        apksigner, "sign",
-        "--ks", str(keystore),
-        "--ks-key-alias", KEY_ALIAS,
-        "--ks-pass", "pass:" + KEY_PASSWORD,
-        "--key-pass", "pass:" + KEY_PASSWORD,
-        "--v4-signing-enabled", "false",
-        "--out", str(output),
-        str(aligned),
-    ], env), "apksigner sign")
-    for suffix in (".idsig", ".idsig.part"):
-        sidecar = Path(str(output) + suffix)
-        if sidecar.exists():
-            sidecar.unlink()
+    partial = output.with_name(output.name + ".part")
+    entries: list[tuple[str, Path]] = []
+    for top in ("templates", "static"):
+        base = ROOT / top
+        if not base.is_dir():
+            raise SystemExit(f"Directory not found: {base}")
+        for path in base.rglob("*"):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(ROOT).as_posix()
+            if rel.startswith(("static/audio/decks/", "static/audio/tmp/")):
+                continue
+            if path.suffix.lower() in {".lnk", ".pyc"} or "__pycache__" in path.parts:
+                continue
+            entries.append((rel, path))
+    entries.sort(key=lambda item: item[0])
+    total_bytes = 0
+    with zipfile.ZipFile(partial, "w", allowZip64=True) as archive:
+        for arcname, path in entries:
+            stat = path.stat()
+            total_bytes += stat.st_size
+            compress = zipfile.ZIP_STORED if path.suffix.lower() in STORED_SUFFIXES else zipfile.ZIP_DEFLATED
+            info_entry = zipfile.ZipInfo.from_file(path, arcname)
+            info_entry.compress_type = compress
+            with path.open("rb") as src, archive.open(info_entry, "w", force_zip64=stat.st_size >= 2**31) as dst:
+                shutil.copyfileobj(src, dst, 1024 * 1024)
+    os.replace(partial, output)
+    digest = sha256_file(output).upper()
+    info(f"Packed webroot.zip: {len(entries)} files, {total_bytes:,} bytes raw, "
+         f"{output.stat().st_size:,} bytes zip")
+    return digest, len(entries), total_bytes
 
-    verify = run([apksigner, "verify", "--verbose", "--print-certs", str(output)], env, capture=True)
+
+def verify_apk(apk: Path, build_tools: Path, env: dict[str, str]) -> None:
+    apksigner = str(build_tools / "apksigner.bat")
+    verify = run([apksigner, "verify", "--verbose", "--print-certs", str(apk)], env, capture=True)
     if verify.returncode != 0:
         info(verify.stdout.decode("utf-8", errors="replace"))
         raise SystemExit("apksigner verify failed")
-    verify_text = verify.stdout.decode("utf-8", errors="replace")
-    for line in verify_text.splitlines():
+    for line in verify.stdout.decode("utf-8", errors="replace").splitlines():
         if line.startswith("Verified using") or line.startswith("Signer #1 certificate SHA-256"):
             info("  " + line)
-
-    badging = run([aapt2, "dump", "badging", str(output)], env, capture=True)
+    aapt2 = str(build_tools / "aapt2.exe")
+    badging = run([aapt2, "dump", "badging", str(apk)], env, capture=True)
     if badging.returncode != 0:
         info(badging.stdout.decode("utf-8", errors="replace"))
         raise SystemExit("aapt2 dump badging failed")
@@ -409,12 +385,128 @@ def main(argv: list[str] | None = None) -> int:
                 or line.startswith("targetSdkVersion:") or line.startswith("application-label:")
                 or line.startswith("launchable-activity:")):
             info("  " + line)
+    with zipfile.ZipFile(apk) as zf:
+        names = set(zf.namelist())
+        required = {"assets/webroot.zip", "classes.dex", "AndroidManifest.xml"}
+        missing = sorted(required - names)
+        if missing:
+            raise SystemExit("APK is missing: " + ", ".join(missing))
+        abis = sorted({name.split("/")[1] for name in names if name.startswith("lib/") and name.endswith(".so")})
+        info("  native ABIs: " + ", ".join(abis) if abis else "  WARNING: no native ABIs found in APK")
+        if not any(name.startswith("assets/chaquopy/") for name in names):
+            raise SystemExit("APK has no Chaquopy assets")
 
+
+def gradle_build(gradle_bat: Path, env: dict[str, str], props: dict[str, str],
+                 log_name: str = "gradle-build.log") -> None:
+    log_path = TMP_ROOT / "android-build" / log_name
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [str(gradle_bat), "--no-daemon", "--console=plain", *proxy_jvm_args()]
+    for key, value in props.items():
+        cmd.append(f"-P{key}={value}")
+    cmd.extend([":app:assembleRelease"])
+    info("> gradle :app:assembleRelease")
+    env = env.copy()
+    env["PYTHONUTF8"] = "1"
+    with open(log_path, "wb") as log:
+        proc = subprocess.Popen(cmd, cwd=str(PROJECT), env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT)
+        assert proc.stdout is not None
+        tail: list[str] = []
+        for raw_line in proc.stdout:
+            log.write(raw_line)
+            line = raw_line.decode("utf-8", errors="replace").rstrip()
+            tail.append(line)
+            if len(tail) > 120:
+                tail.pop(0)
+        code = proc.wait()
+    if code != 0:
+        info(f"--- {log_name} (tail) ---")
+        for line in tail[-70:]:
+            info(line)
+        raise SystemExit(f"Gradle build failed (exit code {code}); full log: {log_path}")
+    for line in tail[-6:]:
+        info("  " + line)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Build the offline Kai Android APK")
+    parser.add_argument("--tools-dir", default=str(DEFAULT_TOOLS_DIR),
+                        help="directory for the portable JDK/SDK/Gradle/keystore (default: data/android)")
+    parser.add_argument("--output", default=None,
+                        help="output APK path (default: dist/Kai-<version>-android.apk)")
+    args = parser.parse_args(argv)
+
+    if os.name != "nt":
+        info("This script targets Windows (portable JDK and .bat build tools).")
+        return 1
+
+    version = app_version()
+    version_code = android_version_code(version)
+    tools_dir = Path(args.tools_dir).expanduser().resolve()
+    default_name = f"Kai-{version}-android.apk"
+    output = Path(args.output).expanduser() if args.output else DIST / default_name
+    if not output.is_absolute():
+        output = ROOT / output
+    tools_dir.mkdir(parents=True, exist_ok=True)
+    TMP_ROOT.mkdir(parents=True, exist_ok=True)
+
+    for required in (PROJECT / "settings.gradle", PROJECT / "app" / "build.gradle",
+                     PROJECT / "app" / "src" / "main" / "python" / "android_entry.py"):
+        if not required.exists():
+            raise SystemExit(f"Android project file not found: {required}")
+
+    info(f"Kai Android {version} (versionCode {version_code})")
+    jdk_home = ensure_jdk(tools_dir)
+    sdk_root = tools_dir / "sdk"
+    sdkmanager = ensure_cmdline_tools(tools_dir, sdk_root)
+    env = build_env(jdk_home, sdk_root, sdk_root / "build-tools" / BUILD_TOOLS_VERSION, tools_dir)
+    ensure_sdk_packages(sdk_root, sdkmanager, env)
+    build_tools = sdk_root / "build-tools" / BUILD_TOOLS_VERSION
+    env = build_env(jdk_home, sdk_root, build_tools, tools_dir)
+    gradle_bat = ensure_gradle(tools_dir)
+    keystore = ensure_keystore(jdk_home, tools_dir, env)
+
+    python_src = stage_python_sources(tools_dir)
+    webroot_zip = tools_dir / "webroot" / "webroot.zip"
+    webroot_digest, webroot_files, webroot_bytes = build_webroot_zip(webroot_zip)
+    webroot_id = f"{version}-{webroot_digest[:12].lower()}"
+    info(f"Webroot id: {webroot_id}")
+
+    props = {
+        "kaiVersionName": version,
+        "kaiVersionCode": str(version_code),
+        "kaiWebrootId": webroot_id,
+        "kaiBuildPython": sys.executable,
+        "kaiPythonSrc": str(python_src),
+        "kaiWebrootAssets": str(webroot_zip.parent),
+        "kaiKeystore": str(keystore),
+        "kaiKeystorePassword": KEY_PASSWORD,
+        "kaiKeyAlias": KEY_ALIAS,
+        "kaiKeyPassword": KEY_PASSWORD,
+    }
+    gradle_build(gradle_bat, env, props)
+
+    built = PROJECT / "app" / "build" / "outputs" / "apk" / "release" / "app-release.apk"
+    if not built.is_file():
+        raise SystemExit(f"Gradle finished but APK not found: {built}")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.unlink(missing_ok=True)
+    shutil.copy2(built, output)
+    for suffix in (".idsig", ".idsig.part"):
+        Path(str(output) + suffix).unlink(missing_ok=True)
+
+    verify_apk(output, build_tools, env)
     size = output.stat().st_size
-    digest = hashlib.sha256(output.read_bytes()).hexdigest().upper()
+    digest = sha256_file(output).upper()
     info(f"Built {output} ({size:,} bytes)")
+    info(f"  inside: webroot.zip {webroot_files} files / {webroot_bytes:,} bytes raw")
     info("SHA256 " + digest)
-    shutil.rmtree(work, ignore_errors=True)
+
+    legacy = DIST / "Kai-android.apk"
+    if legacy.exists() and legacy.resolve() != output.resolve():
+        legacy.unlink(missing_ok=True)
+        info(f"Removed obsolete {legacy.name}")
     return 0
 
 

@@ -6,6 +6,12 @@ data/
 source/
 .env
 
+# Local Android/Gradle build outputs
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/local.properties
+
 # Local shortcuts and logs
 *.lnk
 *.log

@@ -65,6 +65,12 @@
     return String(Number(value) || 0).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
   }
 
+  function versionLine() {
+    const meta = document.querySelector('meta[name="kai-version"]');
+    const version = meta && meta.content ? String(meta.content).trim() : "";
+    return version ? "Kai · версия " + version : "Kai";
+  }
+
   function formatBytes(value) {
     const num = Number(value) || 0;
     if (num < 1024) return num + " Б";
@@ -245,6 +251,7 @@
           '<div class="data-empty" id="export-empty" hidden>Файлов экспорта пока нет.</div>' +
           '<div class="data-dir" id="export-dir"></div>' +
         "</section>" +
+        '<div class="settings-version" id="settings-version">' + esc(versionLine()) + "</div>" +
       "</div>";
 
     const form = $("#settings-form", view);

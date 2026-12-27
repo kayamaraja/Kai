@@ -1,15 +1,22 @@
 package site.kai.app;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
@@ -23,30 +30,35 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
+import com.chaquo.python.PyObject;
+import com.chaquo.python.Python;
+import com.chaquo.python.android.AndroidPlatform;
+
+import java.io.File;
 import java.net.URLDecoder;
 import java.util.ArrayList;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Thin Android WebView shell around the public Kai web app.
- *
- * The app itself lives at https://каи.site (punycode https://xn--80aqe.site)
- * and is served by the demo server on the PC, so the phone needs internet and
- * the PC demo (start_demo.cmd) must be running.
+ * Kai offline Android app: runs the bundled Python/Flask backend locally
+ * (Chaquopy) and shows the interface in a WebView.  No internet connection is
+ * needed; the web root and all audio are extracted from the APK on first run.
  */
 public class MainActivity extends Activity {
-    private static final String APP_HOST = "xn--80aqe.site";
-    private static final String APP_HOST_UNICODE = "каи.site";
-    private static final String APP_URL = "https://" + APP_HOST + "/";
+    private static final String TAG = "Kai";
     private static final int BG_COLOR = 0xFF161616;
     private static final int REQ_FILE_CHOOSER = 1001;
+    private static final int REQ_STORAGE = 1002;
     // target=_blank links (for example «Найти на zhonga.ru») must navigate in
     // this WebView so shouldOverrideUrlLoading can hand external hosts to the
     // phone browser even on WebView builds where new windows are disabled.
@@ -62,8 +74,24 @@ public class MainActivity extends Activity {
             + "})();";
 
     private WebView webView;
+    private View loadingPanel;
+    private TextView loadingTitle;
+    private TextView loadingDetail;
+    private ProgressBar loadingBar;
+    private Button retryButton;
     private ValueCallback<Uri[]> filePathCallback;
-    private boolean showingOffline = false;
+
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private volatile int serverPort = 0;
+    private volatile boolean starting = false;
+    private volatile boolean destroyed = false;
+    private PyObject kaiModule;
+
+    private String pendingDownloadUrl;
+    private String pendingDownloadUserAgent;
+    private String pendingDownloadContentDisposition;
+    private String pendingDownloadMime;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -71,21 +99,40 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         getWindow().setStatusBarColor(BG_COLOR);
         getWindow().setNavigationBarColor(BG_COLOR);
+        setContentView(R.layout.activity_main);
 
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(BG_COLOR);
+        loadingPanel = findViewById(R.id.loading_panel);
+        loadingTitle = findViewById(R.id.loading_title);
+        loadingDetail = findViewById(R.id.loading_detail);
+        loadingBar = findViewById(R.id.loading_bar);
+        retryButton = findViewById(R.id.retry_button);
+        retryButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startKai();
+            }
+        });
+
         webView = new WebView(this);
         webView.setBackgroundColor(BG_COLOR);
+        webView.setVisibility(View.GONE);
+        FrameLayout root = findViewById(R.id.root);
         root.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        setContentView(root);
 
+        configureWebView();
+        startKai();
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private void configureWebView() {
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setSupportZoom(true);
         settings.setBuiltInZoomControls(true);
@@ -95,7 +142,7 @@ public class MainActivity extends Activity {
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setSupportMultipleWindows(false);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
-        settings.setUserAgentString(settings.getUserAgentString() + " KaiAndroid/1.0");
+        settings.setUserAgentString(settings.getUserAgentString() + " KaiAndroid/" + BuildConfig.VERSION_NAME);
 
         CookieManager.getInstance().setAcceptCookie(true);
 
@@ -107,22 +154,22 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
-                if (url != null && isAppUrl(url)) {
-                    showingOffline = false;
-                }
+                // Wait for onPageFinished before hiding the loading screen.
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
-                if (url != null && isAppUrl(url)) {
+                if (url != null && isLocalUrl(url)) {
                     view.evaluateJavascript(EXTERNAL_LINKS_JS, null);
+                    loadingPanel.setVisibility(View.GONE);
+                    view.setVisibility(View.VISIBLE);
                 }
             }
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request != null && request.isForMainFrame()) {
-                    showOffline(view);
+                    showLoadError(error != null ? String.valueOf(error.getDescription()) : null);
                 }
             }
 
@@ -130,21 +177,16 @@ public class MainActivity extends Activity {
             public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
                 if (request != null && request.isForMainFrame()
                         && errorResponse != null && errorResponse.getStatusCode() >= 500) {
-                    showOffline(view);
+                    showLoadError("HTTP " + errorResponse.getStatusCode());
                 }
             }
 
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-                if (webView != null) {
-                    ViewGroup parent = (ViewGroup) webView.getParent();
-                    if (parent != null) {
-                        parent.removeView(webView);
-                    }
-                    webView.destroy();
-                    webView = null;
+                destroyWebView();
+                if (!destroyed) {
+                    recreate();
                 }
-                recreate();
                 return true;
             }
         });
@@ -173,28 +215,168 @@ public class MainActivity extends Activity {
         webView.setDownloadListener(new DownloadListener() {
             @Override
             public void onDownloadStart(String url, String userAgent, String contentDisposition, String mimetype, long contentLength) {
-                startDownload(url, userAgent, contentDisposition, mimetype);
+                requestDownload(url, userAgent, contentDisposition, mimetype);
             }
         });
-
-        webView.loadUrl(APP_URL);
     }
 
-    private boolean isAppHost(String host) {
-        if (host == null) {
+    private void startKai() {
+        if (destroyed || starting) {
+            return;
+        }
+        starting = true;
+        webView.setVisibility(View.GONE);
+        loadingPanel.setVisibility(View.VISIBLE);
+        retryButton.setVisibility(View.GONE);
+        loadingTitle.setText(R.string.loading_title);
+        loadingDetail.setText(R.string.loading_prepare);
+        loadingBar.setVisibility(View.VISIBLE);
+        loadingBar.setIndeterminate(true);
+        loadingBar.setProgress(0);
+
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    File webroot = WebRootInstaller.ensure(
+                            getApplicationContext(),
+                            BuildConfig.KAI_WEBROOT_ID,
+                            new WebRootInstaller.Listener() {
+                                @Override
+                                public void onProgress(final int percent, final String detail) {
+                                    mainHandler.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            if (destroyed) {
+                                                return;
+                                            }
+                                            loadingTitle.setText(R.string.loading_files);
+                                            loadingBar.setIndeterminate(false);
+                                            loadingBar.setProgress(percent);
+                                            loadingDetail.setText(detail + " " + percent + "%");
+                                        }
+                                    });
+                                }
+                            });
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (destroyed) {
+                                return;
+                            }
+                            loadingTitle.setText(R.string.loading_start);
+                            loadingBar.setIndeterminate(true);
+                            loadingDetail.setText(R.string.loading_database);
+                        }
+                    });
+                    final int port = startPython(webroot);
+                    if (destroyed) {
+                        stopPython();
+                        return;
+                    }
+                    serverPort = port;
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (destroyed) {
+                                return;
+                            }
+                            starting = false;
+                            loadingTitle.setText(R.string.loading_ui);
+                            loadingDetail.setText(R.string.loading_ui_detail);
+                            webView.loadUrl("http://127.0.0.1:" + port + "/");
+                        }
+                    });
+                } catch (final Throwable t) {
+                    Log.e(TAG, "Kai startup failed", t);
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (destroyed) {
+                                return;
+                            }
+                            starting = false;
+                            stopPython();
+                            showStartupError(t);
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    private synchronized int startPython(File webroot) throws Exception {
+        stopPython();
+        if (!Python.isStarted()) {
+            Python.start(new AndroidPlatform(getApplicationContext()));
+        }
+        File dbDir = new File(getFilesDir(), "kai");
+        if (!dbDir.isDirectory() && !dbDir.mkdirs()) {
+            throw new IllegalStateException("Не удалось создать папку базы данных: " + dbDir);
+        }
+        File db = new File(dbDir, "app.db");
+        Python python = Python.getInstance();
+        PyObject module = python.getModule("android_entry");
+        PyObject port = module.callAttr(
+                "start", webroot.getAbsolutePath(), db.getAbsolutePath(), BuildConfig.VERSION_NAME);
+        kaiModule = module;
+        return port.toInt();
+    }
+
+    private synchronized void stopPython() {
+        PyObject module = kaiModule;
+        kaiModule = null;
+        if (module != null) {
+            try {
+                module.callAttr("stop");
+            } catch (Throwable t) {
+                Log.w(TAG, "Cannot stop Python server", t);
+            }
+        }
+    }
+
+    private void showLoadingError(String title, String detail) {
+        if (destroyed) {
+            return;
+        }
+        webView.setVisibility(View.GONE);
+        loadingPanel.setVisibility(View.VISIBLE);
+        loadingTitle.setText(title);
+        loadingDetail.setText(detail);
+        loadingBar.setVisibility(View.GONE);
+        retryButton.setVisibility(View.VISIBLE);
+    }
+
+    private void showStartupError(Throwable t) {
+        String message = t.getMessage();
+        if (message == null || message.trim().isEmpty()) {
+            message = t.getClass().getSimpleName();
+        }
+        showLoadingError(getString(R.string.error_title), getString(R.string.error_detail, message));
+    }
+
+    private void showLoadError(String reason) {
+        String suffix = reason == null || reason.trim().isEmpty() ? "" : " (" + reason + ")";
+        showLoadingError(getString(R.string.error_title), getString(R.string.error_webview, suffix));
+    }
+
+    private boolean isLocalUri(Uri uri) {
+        if (uri == null) {
             return false;
         }
-        String normalized = host.toLowerCase(Locale.ROOT);
-        if (normalized.startsWith("www.")) {
-            normalized = normalized.substring(4);
-        }
-        return normalized.equals(APP_HOST) || normalized.equals(APP_HOST_UNICODE);
+        String scheme = uri.getScheme();
+        return scheme != null
+                && scheme.equalsIgnoreCase("http")
+                && "127.0.0.1".equals(uri.getHost())
+                && uri.getPort() == serverPort;
     }
 
-    private boolean isAppUrl(String url) {
-        Uri uri = Uri.parse(url);
-        String scheme = uri.getScheme();
-        return scheme != null && scheme.equalsIgnoreCase("https") && isAppHost(uri.getHost());
+    private boolean isLocalUrl(String url) {
+        try {
+            return isLocalUri(Uri.parse(url));
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private boolean handleNavigation(WebView view, Uri uri) {
@@ -206,28 +388,14 @@ public class MainActivity extends Activity {
             return false;
         }
         scheme = scheme.toLowerCase(Locale.ROOT);
-        if (scheme.equals("kai")) {
-            // Offline page «Повторить» button.
-            if ("retry".equals(uri.getHost())) {
-                showingOffline = false;
-                view.loadUrl(APP_URL);
-            }
-            return true;
+        if (scheme.equals("about") || scheme.equals("javascript")
+                || scheme.equals("data") || scheme.equals("blob")) {
+            return false;
         }
-        if (scheme.equals("about") || scheme.equals("javascript") || scheme.equals("data") || scheme.equals("blob")) {
+        if (isLocalUri(uri)) {
             return false;
         }
         if (scheme.equals("http") || scheme.equals("https")) {
-            String host = uri.getHost();
-            if (isAppHost(host)) {
-                if (scheme.equals("http")) {
-                    Uri httpsUri = uri.buildUpon().scheme("https").encodedAuthority(APP_HOST).build();
-                    view.loadUrl(httpsUri.toString());
-                    return true;
-                }
-                showingOffline = false;
-                return false;
-            }
             openExternal(uri);
             return true;
         }
@@ -244,54 +412,27 @@ public class MainActivity extends Activity {
             intent.addCategory(Intent.CATEGORY_BROWSABLE);
             startActivity(intent);
         } catch (ActivityNotFoundException e) {
-            String scheme = uri.getScheme();
-            if (webView != null && scheme != null
-                    && (scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))) {
-                webView.loadUrl(uri.toString());
-            }
+            Toast.makeText(this, R.string.no_handler, Toast.LENGTH_SHORT).show();
         }
     }
 
-    private void showOffline(final WebView view) {
-        if (view == null || showingOffline) {
-            return;
-        }
-        showingOffline = true;
-        // Replace any error response after the current WebView callback returns.
-        view.post(new Runnable() {
-            @Override
-            public void run() {
-                if (webView != null && webView == view) {
-                    view.loadDataWithBaseURL(null, readOfflineHtml(), "text/html", "UTF-8", null);
-                }
-            }
-        });
-    }
-
-    private String readOfflineHtml() {
-        try (InputStream in = getResources().openRawResource(R.raw.offline);
-             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[4096];
-            int read;
-            while ((read = in.read(buffer)) != -1) {
-                out.write(buffer, 0, read);
-            }
-            return out.toString("UTF-8");
-        } catch (Exception e) {
-            return "<!DOCTYPE html><html lang=\"ru\"><head><meta charset=\"utf-8\">"
-                    + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"></head>"
-                    + "<body style=\"margin:0;padding:24px;background:#1e1e1e;color:#dadada;font-family:sans-serif\">"
-                    + "<h2>Нет связи с Kai</h2><p>Не удалось открыть https://каи.site. "
-                    + "Запустите start_demo.cmd на ПК.</p>"
-                    + "<p><a style=\"color:#b9a9ff\" href=\"kai://retry\">Повторить</a></p>"
-                    + "</body></html>";
-        }
-    }
-
-    private void startDownload(String url, String userAgent, String contentDisposition, String mimetype) {
+    private void requestDownload(String url, String userAgent, String contentDisposition, String mimetype) {
         if (url == null) {
             return;
         }
+        if (Build.VERSION.SDK_INT <= 28
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            pendingDownloadUrl = url;
+            pendingDownloadUserAgent = userAgent;
+            pendingDownloadContentDisposition = contentDisposition;
+            pendingDownloadMime = mimetype;
+            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_STORAGE);
+            return;
+        }
+        startDownload(url, userAgent, contentDisposition, mimetype);
+    }
+
+    private void startDownload(String url, String userAgent, String contentDisposition, String mimetype) {
         Uri uri = Uri.parse(url);
         String scheme = uri.getScheme();
         if (scheme == null || (!scheme.equalsIgnoreCase("http") && !scheme.equalsIgnoreCase("https"))) {
@@ -321,8 +462,8 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, getString(R.string.download_started, fileName), Toast.LENGTH_LONG).show();
                 return;
             }
-        } catch (Exception ignored) {
-            // Fall through to the browser download.
+        } catch (Exception e) {
+            Log.w(TAG, "DownloadManager failed; opening in browser", e);
         }
         openExternal(uri);
     }
@@ -366,6 +507,30 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_STORAGE) {
+            return;
+        }
+        String url = pendingDownloadUrl;
+        String ua = pendingDownloadUserAgent;
+        String disposition = pendingDownloadContentDisposition;
+        String mime = pendingDownloadMime;
+        pendingDownloadUrl = null;
+        pendingDownloadUserAgent = null;
+        pendingDownloadContentDisposition = null;
+        pendingDownloadMime = null;
+        if (url == null) {
+            return;
+        }
+        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            startDownload(url, ua, disposition, mime);
+        } else {
+            Toast.makeText(this, R.string.storage_permission, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         if (requestCode != REQ_FILE_CHOOSER) {
             super.onActivityResult(requestCode, resultCode, data);
@@ -398,7 +563,7 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (webView != null && !showingOffline && webView.canGoBack()) {
+        if (webView != null && webView.getVisibility() == View.VISIBLE && webView.canGoBack()) {
             webView.goBack();
         } else {
             super.onBackPressed();
@@ -421,12 +586,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override
-    protected void onDestroy() {
-        if (filePathCallback != null) {
-            filePathCallback.onReceiveValue(null);
-            filePathCallback = null;
-        }
+    private void destroyWebView() {
         if (webView != null) {
             ViewGroup parent = (ViewGroup) webView.getParent();
             if (parent != null) {
@@ -438,6 +598,18 @@ public class MainActivity extends Activity {
             webView.destroy();
             webView = null;
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        destroyed = true;
+        stopPython();
+        executor.shutdownNow();
+        if (filePathCallback != null) {
+            filePathCallback.onReceiveValue(null);
+            filePathCallback = null;
+        }
+        destroyWebView();
         super.onDestroy();
     }
 }

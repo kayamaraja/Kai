@@ -2200,6 +2200,8 @@ def run_flow(page, state):
     log("[4] Settings: 14 fonts, theme color, sentence speed, order select, preview, defaults, four hotkeys (conflicts/reserved), save blue + Georgia + 0.5x + forward + A/D/G/Y")
     nav(page, "settings")
     wait_visible(page, "#settings-form")
+    check(page.locator('meta[name="kai-version"]').get_attribute("content") == "1.1.0", "page meta carries app version 1.1.0", page.locator('meta[name="kai-version"]').get_attribute("content"))
+    check(text(page, "#settings-version") == "Kai · версия 1.1.0", "settings shows app version", text(page, "#settings-version"))
     check(page.locator("#set-font option").count() == 14, "font select lists 14 fonts")
     font_values = page.eval_on_selector_all("#set-font option", "els => els.map(e => e.value)")
     check(font_values == FONT_KEYS, "font select keys match the whitelist", font_values)

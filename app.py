@@ -48,11 +48,17 @@ from srs import AGAIN, GOOD, RATINGS, apply_review, preview as srs_preview
 # Kai.exe on E: (and can be edited/updated without rebuilding the exe).
 # The bundled HSKStory decks and Russian translations are packed into
 # kai_seed_data.py, so no seed/translation files are needed on disk.
+_ENV_BASE_DIR = (os.environ.get("KAI_BASE_DIR") or "").strip()
 BASE_DIR = (
-    Path(sys.executable).resolve().parent
-    if getattr(sys, "frozen", False)
-    else Path(__file__).resolve().parent
+    Path(_ENV_BASE_DIR).resolve()
+    if _ENV_BASE_DIR
+    else (
+        Path(sys.executable).resolve().parent
+        if getattr(sys, "frozen", False)
+        else Path(__file__).resolve().parent
+    )
 )
+APP_VERSION = (os.environ.get("KAI_VERSION") or "1.1.0").strip()
 DATA_DIR = BASE_DIR / "data"
 DEFAULT_DB = DATA_DIR / "app.db"
 VENDOR_DIR = BASE_DIR / "static" / "vendor"
@@ -2178,7 +2184,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
     # ------------------------------------------------------------------ pages
     @app.get("/")
     def index():
-        return render_template("index.html")
+        return render_template("index.html", app_version=APP_VERSION)
 
     # ------------------------------------------------------------------- api
     @app.get("/api/overview")
@@ -3102,6 +3108,9 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                 return jsonify(json.loads(cache_file.read_text(encoding="utf-8")))
             except Exception:
                 pass
+        if os.environ.get("KAI_OFFLINE") == "1":
+            # Offline builds (Android APK) must never wait on a CDN request.
+            return jsonify({"error": "Нет данных о порядке черт для этого иероглифа."}), 404
         url = HW_CDN.format(urllib.parse.quote(char))
         req = urllib.request.Request(url, headers={"User-Agent": "Kai/1.0"})
         try:

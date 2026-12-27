@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="app_name">Kai</string>
-    <string name="choose_file">Выбрать файл</string>
-    <string name="download_started">Скачивание: %1$s</string>
-</resources>

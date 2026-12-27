@@ -1,0 +1,94 @@
+plugins {
+    id 'com.android.application'
+    id 'com.chaquo.python'
+}
+
+def propOr = { String name, Object fallback -> project.findProperty(name) ?: fallback }
+def kaiVersionName = propOr("kaiVersionName", "dev").toString()
+def kaiVersionCode = propOr("kaiVersionCode", "1").toString().toInteger()
+def kaiWebrootId = propOr("kaiWebrootId", "dev").toString()
+def kaiBuildPython = propOr("kaiBuildPython", "python").toString()
+def kaiKeystore = project.findProperty("kaiKeystore")?.toString()
+def kaiWebrootAssets = propOr("kaiWebrootAssets", "${rootDir}/../../data/android/webroot").toString()
+def kaiPythonSrc = project.findProperty("kaiPythonSrc")?.toString()
+
+android {
+    namespace 'site.kai.app'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "site.kai.app"
+        minSdk 24
+        targetSdk 34
+        versionCode kaiVersionCode
+        versionName kaiVersionName
+        buildConfigField "String", "KAI_WEBROOT_ID", "\"${kaiWebrootId}\""
+        ndk {
+            // Python 3.12 in Chaquopy supports 64-bit ABIs: phones (arm64) and emulators (x86_64).
+            abiFilters "arm64-v8a", "x86_64"
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+
+    sourceSets {
+        main {
+            assets.srcDirs += [kaiWebrootAssets]
+        }
+    }
+
+    signingConfigs {
+        release {
+            if (kaiKeystore) {
+                storeFile file(kaiKeystore)
+                storePassword propOr("kaiKeystorePassword", "").toString()
+                keyAlias propOr("kaiKeyAlias", "kai").toString()
+                keyPassword propOr("kaiKeyPassword", "").toString()
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (kaiKeystore) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
+    androidResources {
+        noCompress += "webroot.zip"
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging false
+        }
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.12"
+        buildPython kaiBuildPython
+        pip {
+            install "flask==3.1.3"
+        }
+    }
+    sourceSets {
+        getByName("main") {
+            srcDir("src/main/python")
+            if (kaiPythonSrc) {
+                srcDir(kaiPythonSrc)
+            }
+        }
+    }
+}
