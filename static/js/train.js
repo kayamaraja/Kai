@@ -124,17 +124,28 @@
     return '<kbd class="say-key">' + esc(hotkeyOf(name, fallback).toUpperCase()) + "</kbd>";
   }
 
+  const ZHONGA_SEARCH = "https://zhonga.ru/search?q=";
+  const SEARCH_ICON =
+    '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+      '<circle cx="10.5" cy="10.5" r="6.5"/>' +
+      '<path d="m15.5 15.5 5 5"/>' +
+    "</svg>";
+
   function exampleBlockHtml(answer) {
     const ex = answer && answer.example;
     if (!ex || !ex.hanzi) return "";
     const meaning = ex.ru || ex.en || "";
+    const zhongaUrl = ZHONGA_SEARCH + encodeURIComponent(ex.hanzi);
     return (
       '<div class="context-block" id="context-block">' +
         '<div class="context-head">' +
           '<span class="context-label">Контекст</span>' +
-          (ex.audio
-            ? '<button type="button" class="say-btn say-btn-sm" id="example-say-btn" title="Прослушать предложение" aria-label="Прослушать предложение">' + HD.SAY_ICON + "<span>Прослушать предложение</span>" + sayKeyHtml("hotkey_sentence", "t") + "</button>"
-            : "") +
+          '<div class="context-actions">' +
+            (ex.audio
+              ? '<button type="button" class="say-btn say-btn-sm" id="example-say-btn" title="Прослушать предложение" aria-label="Прослушать предложение">' + HD.SAY_ICON + "<span>Прослушать предложение</span>" + sayKeyHtml("hotkey_sentence", "t") + "</button>"
+              : "") +
+            '<a class="say-btn say-btn-sm context-zhonga" id="example-zhonga-link" href="' + esc(zhongaUrl) + '" target="_blank" rel="noopener noreferrer" title="Найти это предложение на zhonga.ru" aria-label="Найти это предложение на zhonga.ru">' + SEARCH_ICON + "<span>Найти на zhonga.ru</span></a>" +
+          "</div>" +
         "</div>" +
         '<div class="context-hanzi" lang="zh">' + HD.hanziHtml(ex.hanzi, { target: answer.hanzi }) + "</div>" +
         (ex.pinyin ? '<div class="context-pinyin">' + esc(ex.pinyin) + "</div>" : "") +

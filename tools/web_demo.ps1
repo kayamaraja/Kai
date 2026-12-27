@@ -9,7 +9,7 @@
 param(
     [ValidateSet("auto", "quick", "tunnel")]
     [string]$Mode = "auto",
-    [int]$Port = 8765,
+    [int]$Port = 8766,
     [string]$Db = "",
     [int]$Threads = 8,
     [switch]$Fresh,

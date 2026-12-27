@@ -2,9 +2,10 @@
 
 Unlike the desktop launcher (``Kai.exe`` / ``launcher.py``), this entry point
 only starts the Flask application under the Waitress WSGI server and does not
-open a native window.  It listens on ``127.0.0.1:8765`` by default so the app
-can be published through a reverse proxy or ``cloudflared`` without exposing
-the port directly to the network.
+open a native window.  It listens on ``127.0.0.1:8766`` by default (separate
+from the desktop launcher on 8765, so both can run at once) so the app can be
+published through a reverse proxy or ``cloudflared`` without exposing the port
+directly to the network.
 
 By default a separate demo database ``data/web-demo/app.db`` is used, so the
 personal database ``data/app.db`` is never touched.  Pass ``--fresh`` to
@@ -29,7 +30,7 @@ if str(ROOT) not in sys.path:
 
 DEMO_DB = ROOT / "data" / "web-demo" / "app.db"
 PERSONAL_DB = (ROOT / "data" / "app.db").resolve()
-DEFAULT_PORT = 8765
+DEFAULT_PORT = 8766
 # Multipart overhead on top of app.MAX_IMPORT_BYTES (150 MB).
 MAX_REQUEST_BODY = 170 * 1024 * 1024
 
@@ -41,7 +42,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--port",
         type=int,
         default=int(os.environ.get("KAI_WEB_PORT") or os.environ.get("KAI_PORT") or DEFAULT_PORT),
-        help="port (default: 8765 or KAI_WEB_PORT / KAI_PORT)",
+        help="port (default: 8766 or KAI_WEB_PORT / KAI_PORT)",
     )
     parser.add_argument(
         "--db",

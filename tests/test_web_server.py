@@ -60,7 +60,7 @@ class ServeWebTests(unittest.TestCase):
             os.environ.pop("KAI_PORT", None)
             args = serve_web.build_parser().parse_args([])
             self.assertEqual(args.host, "127.0.0.1")
-            self.assertEqual(args.port, 8765)
+            self.assertEqual(args.port, 8766)
             self.assertEqual(args.threads, 8)
             self.assertIsNone(args.db)
             self.assertFalse(args.fresh)

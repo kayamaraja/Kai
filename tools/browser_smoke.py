@@ -71,6 +71,7 @@ import sys
 import time
 import traceback
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -1082,6 +1083,31 @@ def run_flow(page, state):
         "example sentence has its own audio button with the default T key shown on it",
         norm(exbtn.inner_text()),
     )
+    zhonga = page.evaluate(
+        """() => {
+          const link = document.querySelector('#example-zhonga-link');
+          if (!link) return null;
+          const url = new URL(link.getAttribute('href'));
+          return {
+            href: link.getAttribute('href'),
+            q: url.searchParams.get('q'),
+            target: link.getAttribute('target'),
+            rel: link.getAttribute('rel') || '',
+            text: ((link.querySelector('span') || {}).textContent || '').trim(),
+            svg: link.querySelectorAll('svg').length,
+          };
+        }"""
+    )
+    check(
+        zhonga is not None
+        and zhonga["href"] == "https://zhonga.ru/search?q=" + urllib.parse.quote("我买了一个苹果。", safe="-_.!~*'()")
+        and zhonga["q"] == "我买了一个苹果。"
+        and zhonga["target"] == "_blank"
+        and "noopener" in zhonga["rel"] and "noreferrer" in zhonga["rel"]
+        and zhonga["text"] == "Найти на zhonga.ru" and zhonga["svg"] == 1,
+        "context sentence has a zhonga.ru search button with the whole sentence as q",
+        zhonga,
+    )
 
     # Rating buttons: labels, keys, no interval hints.
     check(text(page, '.rate-btn[data-rating="again"] .rate-title') == "Снова" and text(page, '.rate-btn[data-rating="good"] .rate-title') == "Хорошо", "rating button titles")
@@ -1779,6 +1805,21 @@ def run_flow(page, state):
         and norm(text(page, "#example-say-btn span")) == "Прослушать предложение"
         and text(page, "#example-say-btn kbd.say-key") == "T",
         "Writing example sentence audio button shows «Прослушать предложение» with the default T keycap",
+    )
+    zhonga4 = page.evaluate(
+        """() => {
+          const link = document.querySelector('#example-zhonga-link');
+          if (!link) return null;
+          const url = new URL(link.getAttribute('href'));
+          return { href: link.getAttribute('href'), q: url.searchParams.get('q'), target: link.getAttribute('target') };
+        }"""
+    )
+    check(
+        zhonga4 is not None
+        and zhonga4["href"] == "https://zhonga.ru/search?q=" + urllib.parse.quote("我吃了一半的面包。", safe="-_.!~*'()")
+        and zhonga4["q"] == "我吃了一半的面包。" and zhonga4["target"] == "_blank",
+        "Writing context sentence has a zhonga.ru search button with the whole sentence as q",
+        zhonga4,
     )
     check(text(page, '.rate-btn[data-rating="again"] kbd') == "Q" and text(page, '.rate-btn[data-rating="good"] kbd') == "E", "default rating hotkeys Q/E in Writing")
 

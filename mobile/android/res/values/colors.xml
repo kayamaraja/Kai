@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="kai_bg">#161616</color>
+    <color name="kai_surface">#1E1E1E</color>
+    <color name="kai_accent">#8B73F0</color>
+</resources>
