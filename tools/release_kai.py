@@ -722,6 +722,7 @@ def upload_asset(ctx: dict, release_id: int, path: Path, proxy: str | None) -> N
     else:
         # Direct upload: make sure no proxy environment variable leaks into curl.
         cmd.extend(["--noproxy", "*"])
+    cmd.append(url)
     upload_env = os.environ.copy()
     for key in PROXY_ENV_KEYS:
         upload_env.pop(key, None)
