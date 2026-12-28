@@ -1070,12 +1070,17 @@ class ApiTests(unittest.TestCase):
         self.assertNotIn("overview", data)
         self.assertEqual(
             set(data.keys()),
-            {"card_id", "review_id", "rating", "requeue", "progress", "next_good_label", "leech", "suspended"},
+            {
+                "card_id", "review_id", "rating", "requeue", "due_in_ms",
+                "progress", "next_good_label", "leech", "suspended",
+            },
         )
         self.assertFalse(data["leech"])
         self.assertFalse(data["suspended"])
         self.assertIsInstance(data["review_id"], int)
         self.assertTrue(data["requeue"])
+        self.assertGreaterEqual(data["due_in_ms"], MIN_MS)
+        self.assertLessEqual(data["due_in_ms"], 2 * MIN_MS)
         self.assertEqual(data["rating"], AGAIN)
         prog = data["progress"]
         self.assertEqual(prog["state"], "learning")
@@ -1102,7 +1107,8 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(queue[0]["kind"], "review")
         self.assertEqual(queue[1]["kind"], "new")
 
-        # Good on the first learning step advances to the 10-minute second step.
+        # Good on the first learning step advances to the 10-minute second step;
+        # the card is still not graduated, so it stays scheduled to return.
         res = self.client.post(
             f"/api/cards/{card['id']}/review",
             json={"rating": GOOD, "pinyin": card["pinyin"], "candidates": self._top_candidates_for(card)},
@@ -1110,7 +1116,9 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         data = res.get_json()
         self.assertNotIn("overview", data)
-        self.assertFalse(data["requeue"])
+        self.assertTrue(data["requeue"])
+        self.assertGreaterEqual(data["due_in_ms"], 9 * MIN_MS)
+        self.assertLessEqual(data["due_in_ms"], 11 * MIN_MS)
         prog = data["progress"]
         self.assertEqual(prog["state"], "learning")
         self.assertEqual(prog["remaining_steps"], 1)
@@ -1135,6 +1143,8 @@ class ApiTests(unittest.TestCase):
         data = res.get_json()
         self.assertNotIn("overview", data)
         self.assertFalse(data["requeue"])
+        self.assertGreaterEqual(data["due_in_ms"], DAY_MS)
+        self.assertLess(data["due_in_ms"], DAY_MS + 5000)
         prog = data["progress"]
         self.assertEqual(prog["state"], "review")
         self.assertEqual(prog["remaining_steps"], 0)
@@ -1166,6 +1176,51 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(set(ov.keys()), OVERVIEW_KEYS)
         self.assertEqual(ov["deck"]["review_count"], 1)
         self.assertEqual(ov["deck"]["learning_count"], 0)
+
+    def test_queue_plan_learning_card_returns_at_due_time(self):
+        card = self._card()
+        res = self.client.post(f"/api/cards/{card['id']}/review", json={"rating": AGAIN})
+        self.assertEqual(res.status_code, 200)
+        body = res.get_json()
+        self.assertTrue(body["requeue"])
+        self.assertEqual(body["due_in_ms"], MIN_MS)
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        try:
+            prog = conn.execute(
+                "SELECT state, due_at, remaining_steps FROM progress WHERE card_id = ? AND mode = 'writing'",
+                (card["id"],),
+            ).fetchone()
+            self.assertEqual((prog["state"], prog["remaining_steps"]), ("learning", 2))
+            self.assertEqual(prog["due_at"], body["progress"]["due_at"])
+            # One millisecond before the step ends the card is still waiting.
+            before, info_before = app_module.build_queue_plan(
+                conn, timestamp_ms=prog["due_at"] - 1, order="forward", deck_id=1, mode="writing",
+            )
+            self.assertNotIn(card["id"], [item["id"] for item in before])
+            self.assertEqual(len(before), 299)
+            self.assertEqual(info_before["learning_available"], 0)
+            # At the due time it is back in front of the new cards.
+            due, info_due = app_module.build_queue_plan(
+                conn, timestamp_ms=prog["due_at"], order="forward", deck_id=1, mode="writing",
+            )
+            self.assertEqual((due[0]["id"], due[0]["kind"]), (card["id"], "review"))
+            self.assertEqual(len(due), 300)
+            self.assertEqual(info_due["learning_available"], 1)
+            # Good on the first step again waits for its 10-minute step.
+            conn.close()
+            conn = sqlite3.connect(self.db_path)
+            res = self.client.post(
+                f"/api/cards/{card['id']}/review",
+                json={"rating": GOOD, "pinyin": card["pinyin"], "candidates": self._top_candidates_for(card)},
+            )
+            data = res.get_json()
+            self.assertTrue(data["requeue"])
+            self.assertEqual(data["progress"]["state"], "learning")
+            self.assertEqual(data["progress"]["remaining_steps"], 1)
+            self.assertEqual(data["due_in_ms"], 10 * MIN_MS)
+        finally:
+            conn.close()
 
     def test_review_revealed_stores_null_checks(self):
         card = self._card()
@@ -1301,6 +1356,8 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         data = res.get_json()
         self.assertTrue(data["requeue"])
+        self.assertGreaterEqual(data["due_in_ms"], 9 * MIN_MS)
+        self.assertLessEqual(data["due_in_ms"], 11 * MIN_MS)
         prog = data["progress"]
         self.assertEqual(prog["state"], "relearning")
         self.assertEqual(prog["remaining_steps"], 1)
@@ -1342,6 +1399,8 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         data = res.get_json()
         self.assertFalse(data["requeue"])
+        self.assertGreaterEqual(data["due_in_ms"], DAY_MS)
+        self.assertLess(data["due_in_ms"], DAY_MS + 5000)
         prog = data["progress"]
         self.assertEqual((prog["state"], prog["remaining_steps"]), ("review", 0))
         self.assertEqual(prog["interval_days"], 1.0)

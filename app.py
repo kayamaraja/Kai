@@ -41,7 +41,15 @@ from pinyin_utils import (
     numeric_pinyin_to_marks,
     pinyin_plain,
 )
-from srs import AGAIN, GOOD, RATINGS, apply_review, preview as srs_preview
+from srs import (
+    AGAIN,
+    GOOD,
+    RATINGS,
+    STATE_LEARNING,
+    STATE_RELEARNING,
+    apply_review,
+    preview as srs_preview,
+)
 
 # In a PyInstaller one-file build only code and libraries live inside the
 # bundle; templates, static files, audio and the database stay next to
@@ -58,7 +66,7 @@ BASE_DIR = (
         else Path(__file__).resolve().parent
     )
 )
-APP_VERSION = (os.environ.get("KAI_VERSION") or "1.1.0").strip()
+APP_VERSION = (os.environ.get("KAI_VERSION") or "1.1.1").strip()
 DATA_DIR = BASE_DIR / "data"
 DEFAULT_DB = DATA_DIR / "app.db"
 VENDOR_DIR = BASE_DIR / "static" / "vendor"
@@ -2777,14 +2785,22 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             )
             review_id = int(cur.lastrowid)
         next_preview = srs_preview(updated, now)
+        # Learning and relearning steps («Снова» 1m/10m, «Хорошо» 10m) come
+        # back to the session when their due time arrives. A card suspended by
+        # this rating (difficult card) is never requeued.
+        scheduled_for_return = (
+            updated["state"] in (STATE_LEARNING, STATE_RELEARNING)
+            and not updated["suspended"]
+        )
         return jsonify(
             {
                 "card_id": card_id,
                 "review_id": review_id,
                 "rating": rating,
-                # A card suspended by this rating (difficult card) is not
-                # returned to the current session queue.
-                "requeue": rating == AGAIN and not updated["suspended"],
+                "requeue": scheduled_for_return,
+                # Delay relative to the server's grading time, so the browser
+                # does not depend on its clock matching the server clock.
+                "due_in_ms": max(0, int(updated["due_at"]) - now),
                 "progress": public_progress_payload(updated),
                 "leech": leech,
                 "suspended": bool(updated["suspended"]),

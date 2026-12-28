@@ -46,6 +46,10 @@
       deckTitle: data.deck ? data.deck.title : "",
       planned: (data.queue || []).length,
       queue,
+      // Cards on Anki learning/relearning steps, sorted by due time.  They
+      // stay in the session and come back automatically when due instead of
+      // waiting for the whole regular queue to finish.
+      learning: [],
       current: first ? makeCurrent(first, type) : null,
       emptyAtStart: !first,
       goodCount: 0,
@@ -54,7 +58,41 @@
       undoBusy: false,
       limits: data.limits || null,
       error: null,
+      waiting: false,
+      waitTimer: null,
     };
+  }
+
+  // How often the waiting screen checks the clock and refreshes the countdown.
+  const WAIT_TICK_MS = 250;
+
+  function stopWaitTimer(s) {
+    if (s && s.waitTimer) {
+      clearInterval(s.waitTimer);
+      s.waitTimer = null;
+    }
+  }
+
+  function scheduleLearning(s, card, dueAt) {
+    s.learning = s.learning || [];
+    s.learning.push({ card, dueAt });
+    s.learning.sort((a, b) => a.dueAt - b.dueAt);
+  }
+
+  function remainingCount(s) {
+    return (s.current ? 1 : 0) + s.queue.length + (s.learning ? s.learning.length : 0);
+  }
+
+  function advanceSession(s) {
+    const now = Date.now();
+    const learning = s.learning || (s.learning = []);
+    // A learning/relearning card that reached its step is shown before any
+    // review or new card from the regular queue (Anki learning priority).
+    if (learning.length && learning[0].dueAt <= now) {
+      return learning.shift().card;
+    }
+    if (s.queue.length) return s.queue.shift();
+    return null;
   }
 
   function sessionUrl(params) {
@@ -67,6 +105,7 @@
   }
 
   async function loadSession(params, seq) {
+    stopWaitTimer(HD.state.session);
     HD.stopAudio();
     const view = HD.els.view;
     view.classList.remove("is-home");
@@ -99,6 +138,7 @@
       HD.openTraining(normalized);
       return;
     }
+    stopWaitTimer(HD.state.session);
     HD.state.session = null;
     HD.pendingTrain = normalized;
     HD.lastTrain = normalized;
@@ -184,7 +224,7 @@
       '<div class="train-bar">' +
         '<div class="train-meta">' +
           '<span class="type-badge ' + typeClass + '">' + typeLabel + "</span>" +
-          '<span class="train-count">Осталось: <b>' + (s.queue.length + 1) + "</b></span>" +
+          '<span class="train-count">Осталось: <b>' + remainingCount(s) + "</b></span>" +
           (s.deckTitle
             ? '<span class="train-deck" title="Колода: ' + esc(s.deckTitle) + '">' + esc(s.deckTitle) + "</span>"
             : "") +
@@ -204,7 +244,20 @@
     HD.stopAudio();
     const s = HD.state.session;
     if (!s) return;
+    stopWaitTimer(s);
+    s.waiting = false;
     if (!s.current) {
+      const next = advanceSession(s);
+      if (next) s.current = makeCurrent(next, s.type);
+    }
+    if (!s.current) {
+      // Daily limits end the session right away; cards that are still on a
+      // learning step are left for the next session instead of keeping the
+      // user waiting past the limit.
+      if (!limitsReached(s) && s.learning && s.learning.length) {
+        renderWaiting(s);
+        return;
+      }
       renderSummary();
       return;
     }
@@ -363,6 +416,7 @@
 
   function exitSession() {
     const s = HD.state.session;
+    stopWaitTimer(s);
     if (s && s.current) hideHint(s.current);
     HD.state.session = null;
     HD.navigate("home");
@@ -1181,6 +1235,7 @@
     s.undoStack.push({
       cur,
       queue: s.queue.slice(),
+      learning: (s.learning || []).map((item) => ({ card: item.card, dueAt: item.dueAt })),
       goodCount: s.goodCount,
       againCount: s.againCount,
       reviewId,
@@ -1189,21 +1244,33 @@
     });
     if (s.undoStack.length > 50) s.undoStack.shift();
 
-    if (rating === "again") {
-      s.againCount += 1;
-      if (reviewRes && reviewRes.suspended && reviewRes.leech) {
-        // Difficult card reached the lapse threshold and was suspended in
-        // this mode on the server: do not requeue it in the current session.
-        HD.showToast("Трудная карточка отложена — вернуть её можно в разделе «Карточки».", "info");
-      } else {
-        s.queue.push(cur.card);
+    if (rating === "again") s.againCount += 1;
+    else s.goodCount += 1;
+
+    if (reviewRes && reviewRes.progress) {
+      const prog = reviewRes.progress;
+      const suspended = !!(reviewRes.suspended || prog.suspended);
+      if (suspended) {
+        if (reviewRes.leech) {
+          // Difficult card reached the lapse threshold and was suspended in
+          // this mode on the server: do not requeue it in the current session.
+          HD.showToast("Трудная карточка отложена — вернуть её можно в разделе «Карточки».", "info");
+        }
+      } else if (reviewRes.requeue && (prog.state === "learning" || prog.state === "relearning")) {
+        // Both «Снова» and a non-graduating «Хорошо» schedule a timed learning
+        // step.  The server sends the delay relative to grading time; fall back
+        // to its due timestamp when an older server response has no delay.
+        const delay = Number(reviewRes.due_in_ms);
+        const dueAt = Number.isFinite(delay) && delay >= 0
+          ? Date.now() + delay
+          : (Number(prog.due_at) || Date.now());
+        scheduleLearning(s, cur.card, dueAt);
       }
-    } else {
-      s.goodCount += 1;
+    } else if (rating === "again") {
+      // Free practice has no scheduler and keeps the end-of-queue repeat.
+      s.queue.push(cur.card);
     }
     s.current = null;
-    const nextToken = s.queue.shift();
-    if (nextToken) s.current = makeCurrent(nextToken, s.type);
     if (HD.state.view === "train") renderTrain();
   }
 
@@ -1214,6 +1281,7 @@
     const entry = stack[stack.length - 1];
     if (!entry) return;
     s.undoBusy = true;
+    stopWaitTimer(s);
     const undoBtn = $("#undo-rating", HD.els.view);
     if (undoBtn) undoBtn.disabled = true;
     try {
@@ -1232,6 +1300,8 @@
       }
       stack.pop();
       s.queue = entry.queue.slice();
+      s.learning = (entry.learning || []).map((item) => ({ card: item.card, dueAt: item.dueAt }));
+      s.waiting = false;
       s.goodCount = entry.goodCount;
       s.againCount = entry.againCount;
       s.current = entry.cur;
@@ -1258,8 +1328,71 @@
     return "Дневной лимит выполнен. На сегодня осталось: " + parts.join(", ") + ".";
   }
 
+  function formatWaitClock(ms) {
+    const total = Math.max(0, Math.ceil(ms / 1000));
+    const minutes = Math.floor(total / 60);
+    const seconds = total % 60;
+    return minutes + ":" + String(seconds).padStart(2, "0");
+  }
+
+  function waitRemainingMs(s) {
+    if (!s.learning || !s.learning.length) return 0;
+    return Math.max(0, s.learning[0].dueAt - Date.now());
+  }
+
+  function syncWaitCountdown(s) {
+    if (HD.state.view !== "train" || HD.state.session !== s || !s.waiting) return;
+    const el = $("#wait-countdown", HD.els.view);
+    if (el) el.textContent = formatWaitClock(waitRemainingMs(s));
+  }
+
+  function startWaitTimer(s) {
+    stopWaitTimer(s);
+    const tick = () => {
+      if (HD.state.view !== "train" || HD.state.session !== s || !s.waiting) {
+        stopWaitTimer(s);
+        return;
+      }
+      if (waitRemainingMs(s) <= 0) {
+        renderTrain();
+        return;
+      }
+      syncWaitCountdown(s);
+    };
+    s.waitTimer = setInterval(tick, WAIT_TICK_MS);
+    syncWaitCountdown(s);
+  }
+
+  // Shown when the regular queue is finished but cards on a learning or
+  // relearning step are still scheduled for later in this session.  The next
+  // card opens automatically as soon as its due time arrives.
+  function renderWaiting(s) {
+    s.waiting = true;
+    const view = HD.els.view;
+    view.innerHTML =
+      '<div class="train train-wait">' +
+        trainBarHtml(s) +
+        '<section class="waiting" id="waiting" aria-live="polite">' +
+          '<div class="waiting-icon" aria-hidden="true">' +
+            '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>' +
+          "</div>" +
+          '<h1 class="waiting-title">Следующая карточка скоро вернётся</h1>' +
+          '<p class="waiting-text">Карточка на шаге изучения вернётся через <b class="wait-countdown" id="wait-countdown">' +
+            esc(formatWaitClock(waitRemainingMs(s))) + "</b>.</p>" +
+          '<p class="waiting-note">Она появится автоматически, когда подойдёт время шага. Можно отменить последнюю оценку (Ctrl+Z) или завершить тренировку.</p>' +
+        "</section>" +
+      "</div>";
+    const exit = $("#exit-session", view);
+    if (exit) exit.addEventListener("click", exitSession);
+    const undoBtn = $("#undo-rating", view);
+    if (undoBtn) undoBtn.addEventListener("click", () => undoLastRating());
+    startWaitTimer(s);
+  }
+
   function renderSummary() {
     const s = HD.state.session;
+    stopWaitTimer(s);
+    s.waiting = false;
     const limitScreen = limitsReached(s);
     const title = limitScreen ? "На сегодня всё" : s.emptyAtStart ? "Нечего повторять" : "Готово";
     const canUndo = !s.emptyAtStart && !!(s.undoStack && s.undoStack.length);
@@ -1429,6 +1562,7 @@
       await loadSession(params, seq);
     },
     leave() {
+      stopWaitTimer(HD.state.session);
       HD.stopAudio();
     },
     handleKeydown,

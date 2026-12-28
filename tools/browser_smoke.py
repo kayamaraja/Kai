@@ -329,6 +329,14 @@ def set_progress(card_id: int, mode: str, **fields) -> None:
     )
 
 
+def freeze_kai_clock(page) -> None:
+    page.evaluate("() => window.__kaiClock.freeze()")
+
+
+def advance_kai_clock(page, ms: int) -> None:
+    page.evaluate("(ms) => window.__kaiClock.advance(ms)", ms)
+
+
 def extend_learning_deadlines(deck_id: int, minutes: int = 30) -> None:
     """Push learning/relearning deadlines into the future on the test DB.
 
@@ -781,6 +789,9 @@ def run_flow(page, state):
 
     # ------------------------------------------- 2. Anki SRS: cards 1-3
     log("[2] Anki/Quizlet: hanzi front, lock toggle, compact pinyin + Space/Enter, reveal verdict, Russian translation, context word block, audio rates, Q/E")
+    # Freeze Date.now() so learning steps scheduled below do not become due
+    # just because the smoke run takes longer than 1 or 10 minutes.
+    freeze_kai_clock(page)
     page.keyboard.press("1")
     wait_visible(page, "#flashcard")
     cards_builtin = {c["idx"]: c for c in api("/api/cards?deck_id=1")["cards"]}
@@ -1268,7 +1279,7 @@ def run_flow(page, state):
     check(text(page, ".context-pinyin") == c2["example"]["pinyin"] and text(page, ".context-ru") == c2["example"]["ru"], "card 2 context pinyin and translation")
     page.keyboard.press("e")
     wait_exact(page, ".flash-hanzi-front", c3["hanzi"])
-    check(norm(text(page, ".train-count")) == "Осталось: 299", "counter decreases to 299 after Good", text(page, ".train-count"))
+    check(norm(text(page, ".train-count")) == "Осталось: 300", "Good keeps card 2 on its learning step (counter stays 300)", text(page, ".train-count"))
     c2_db = {c["idx"]: c for c in api("/api/cards?deck_id=1")["cards"]}[2]
     c2_w, c2_a = c2_db["modes"]["writing"], c2_db["modes"]["anki"]
     check(
@@ -1387,7 +1398,7 @@ def run_flow(page, state):
     check(page.locator("#flash-back").is_visible() and text(page, ".flash-hanzi-front") == "一些", "closing the drill-down modal keeps the flashcard")
     page.keyboard.press("e")
     wait_exact(page, ".flash-hanzi-front", cards_builtin[4]["hanzi"])
-    check(norm(text(page, ".train-count")) == "Осталось: 298", "counter decreases to 298 after Good", text(page, ".train-count"))
+    check(norm(text(page, ".train-count")) == "Осталось: 300", "Good keeps card 3 on its learning step (counter stays 300)", text(page, ".train-count"))
     c3_db = {c["idx"]: c for c in api("/api/cards?deck_id=1")["cards"]}[3]
     check(
         c3_db["modes"]["anki"]["state"] == "learning" and c3_db["modes"]["anki"]["reps"] == 1
@@ -1417,14 +1428,14 @@ def run_flow(page, state):
         "undoEnabled": page.locator("#undo-rating").is_enabled(),
     }
     check(
-        anki_btn_undo["count"] == "Осталось: 299" and anki_btn_undo["pinyin"] == "yī xiē"
+        anki_btn_undo["count"] == "Осталось: 300" and anki_btn_undo["pinyin"] == "yī xiē"
         and anki_btn_undo["reviews"] == 2 and anki_btn_undo["undoEnabled"],
         "clicking the visible undo button in Anki/Quizlet brings card 3 back revealed, deletes its review and keeps earlier undo entries",
         anki_btn_undo,
     )
     page.keyboard.press("e")
     wait_exact(page, ".flash-hanzi-front", cards_builtin[4]["hanzi"])
-    check(norm(text(page, ".train-count")) == "Осталось: 298", "Good on the restored Anki card returns to card 4", text(page, ".train-count"))
+    check(norm(text(page, ".train-count")) == "Осталось: 300", "Good on the restored Anki card returns to card 4 (counter 300)", text(page, ".train-count"))
     revs_again = db_query("SELECT * FROM reviews ORDER BY id")
     check(
         len(revs_again) == 3 and revs_again[2]["card_id"] == c3["id"] and revs_again[2]["mode"] == "anki"
@@ -1484,7 +1495,7 @@ def run_flow(page, state):
     check(not r_state["paused"] and r_state["cls"], "R shortcut plays the revealed word recording", r_state)
     page.keyboard.press("e")
     wait_exact(page, ".prompt-text", c2["ru"])
-    check(norm(text(page, ".train-count")) == "Осталось: 299", "Writing queue counter is 299 after card 1 Good", text(page, ".train-count"))
+    check(norm(text(page, ".train-count")) == "Осталось: 300", "Writing counter stays 300 after card 1 Good (card 1 on learning step)", text(page, ".train-count"))
     check(r_state["src"].endswith("/static/audio/zhonga-001.mp3") and page.locator("#say-btn").count() == 0, "rating with E stops the R playback and moves to the next card")
     check(
         page.locator("#undo-rating").is_enabled() and text(page, "#undo-rating kbd.undo-key") == "Ctrl+Z",
@@ -1530,7 +1541,7 @@ def run_flow(page, state):
     )
     page.keyboard.press("e")
     wait_exact(page, ".prompt-text", c2["ru"])
-    check(norm(text(page, ".train-count")) == "Осталось: 299", "Good again advances to card 2 with the counter at 299", text(page, ".train-count"))
+    check(norm(text(page, ".train-count")) == "Осталось: 300", "Good again advances to card 2 with the counter at 300", text(page, ".train-count"))
     # The visible undo button does the same: card 1 comes back revealed and the
     # button disables itself while the undo stack is empty; Good repeats the rating.
     check(page.locator("#undo-rating").is_enabled(), "undo button is enabled again after re-rating card 1")
@@ -1550,31 +1561,31 @@ def run_flow(page, state):
     )
     page.keyboard.press("e")
     wait_exact(page, ".prompt-text", c2["ru"])
-    check(norm(text(page, ".train-count")) == "Осталось: 299", "Good after the button undo returns to card 2", text(page, ".train-count"))
+    check(norm(text(page, ".train-count")) == "Осталось: 300", "Good after the button undo returns to card 2 (counter 300)", text(page, ".train-count"))
     page.click("#reveal-btn")
     wait_visible(page, "#answer-panel")
     page.keyboard.press("e")
     wait_exact(page, ".prompt-text", c3["ru"])
-    check(norm(text(page, ".train-count")) == "Осталось: 298", "Writing queue counter is 298 after card 2 Good", text(page, ".train-count"))
+    check(norm(text(page, ".train-count")) == "Осталось: 300", "Writing counter stays 300 after card 2 Good (card 2 on learning step)", text(page, ".train-count"))
     # Ctrl+Z also undoes: card 2 returns revealed, then Good repeats the same path.
     page.keyboard.press("Control+z")
     wait_exact(page, ".prompt-text", c2["ru"])
     wait_visible(page, "#answer-panel")
     writing_after_ctrl_z = db_query("SELECT COUNT(*) AS n FROM reviews WHERE mode = 'writing'")[0]["n"]
     check(
-        norm(text(page, ".train-count")) == "Осталось: 299" and writing_after_ctrl_z == 1,
-        "Ctrl+Z undoes card 2 Good and brings card 2 back revealed",
+        norm(text(page, ".train-count")) == "Осталось: 300" and writing_after_ctrl_z == 1,
+        "Ctrl+Z undoes card 2 Good and brings card 2 back revealed (counter 300)",
         (norm(text(page, ".train-count")), writing_after_ctrl_z),
     )
     page.keyboard.press("e")
     wait_exact(page, ".prompt-text", c3["ru"])
-    check(norm(text(page, ".train-count")) == "Осталось: 298", "Good on the restored card 2 returns to card 3", text(page, ".train-count"))
+    check(norm(text(page, ".train-count")) == "Осталось: 300", "Good on the restored card 2 returns to card 3 (counter 300)", text(page, ".train-count"))
     page.click("#reveal-btn")
     wait_visible(page, "#answer-panel")
     page.keyboard.press("e")
     wait_exact(page, ".prompt-text", c4["ru"])
     check(page.locator(".mode-badge").count() == 0, "no mode badge in Writing card 4")
-    check(norm(text(page, ".train-count")) == "Осталось: 297", "Writing queue reaches card 4 with 297 cards left", text(page, ".train-count"))
+    check(norm(text(page, ".train-count")) == "Осталось: 300", "Writing queue reaches card 4 with cards 1-3 on learning steps (300 left)", text(page, ".train-count"))
     revs = db_query("SELECT * FROM reviews ORDER BY id")
     check(
         len(revs) == 6
@@ -1843,7 +1854,7 @@ def run_flow(page, state):
     page.keyboard.press("q")
     wait_exact(page, ".prompt-text", c5["ru"])
     check(page.locator("#answer-panel").count() == 0, "answer panel removed after rating")
-    check(norm(text(page, ".train-count")) == "Осталось: 297", "Again requeues card 4 (still 297)", text(page, ".train-count"))
+    check(norm(text(page, ".train-count")) == "Осталось: 300", "Again keeps card 4 on its 1-minute learning step (counter stays 300)", text(page, ".train-count"))
     check(page.locator(".cell-canvas").count() == 3, "card 5 一点儿 has three cells")
     check(page.locator("#pinyin-input").input_value() == "", "pinyin input reset for next card")
     c4_db = {c["idx"]: c for c in api("/api/cards?deck_id=1")["cards"]}[4]
@@ -1894,7 +1905,7 @@ def run_flow(page, state):
         [n2],
     )
     check(stopped["paused"] and not stopped["ended"] and stopped["say"] == 0, "rating stops the pronunciation mid-playback", stopped)
-    check(norm(text(page, ".train-count")) == "Осталось: 296", "counter decreases to 296 after Good", text(page, ".train-count"))
+    check(norm(text(page, ".train-count")) == "Осталось: 300", "counter stays 300 after Good on card 5 (learning step)", text(page, ".train-count"))
     c5_db = {c["idx"]: c for c in api("/api/cards?deck_id=1")["cards"]}[5]
     c5_w, c5_a = c5_db["modes"]["writing"], c5_db["modes"]["anki"]
     check(
@@ -1963,7 +1974,7 @@ def run_flow(page, state):
 
     page.keyboard.press("e")
     wait_exact(page, ".prompt-text", cards_builtin[7]["ru"])
-    check(norm(text(page, ".train-count")) == "Осталось: 295", "counter decreases to 295 after Good on card 6", text(page, ".train-count"))
+    check(norm(text(page, ".train-count")) == "Осталось: 300", "counter stays 300 after Good on card 6 (learning step)", text(page, ".train-count"))
     c6_db = {c["idx"]: c for c in api("/api/cards?deck_id=1")["cards"]}[6]
     check(
         c6_db["modes"]["writing"]["state"] == "learning" and c6_db["modes"]["writing"]["reps"] == 1
@@ -1991,6 +2002,10 @@ def run_flow(page, state):
 
     # ------------------------------------- 3b. tabs keep the current training
     log("[3b] Tab switching keeps the same card, phase, typed pinyin, strokes and hint (Anki + Writing)")
+    # Cards 2-3 (Anki) and 1-6 (Writing) now sit on 10-minute learning steps;
+    # push their server-side deadlines out so fresh sessions below do not pick
+    # them up depending on how long the smoke run has taken so far.
+    extend_learning_deadlines(1)
     # Anki: card 4 一半 is the next new Anki card (Anki cards 1-3 are done, Writing does not leak).
     page.keyboard.press("Escape")
     wait_visible(page, "#home-type-writing")
@@ -2104,6 +2119,7 @@ def run_flow(page, state):
     wait_home(page)
 
     # Writing: card 7 三 is first in the forward Writing queue; strokes, pinyin and hint survive tab switches.
+    extend_learning_deadlines(1)
     page.keyboard.press("Escape")
     wait_visible(page, "#home-type-writing")
     page.keyboard.press("2")
@@ -2200,8 +2216,8 @@ def run_flow(page, state):
     log("[4] Settings: 14 fonts, theme color, sentence speed, order select, preview, defaults, four hotkeys (conflicts/reserved), save blue + Georgia + 0.5x + forward + A/D/G/Y")
     nav(page, "settings")
     wait_visible(page, "#settings-form")
-    check(page.locator('meta[name="kai-version"]').get_attribute("content") == "1.1.0", "page meta carries app version 1.1.0", page.locator('meta[name="kai-version"]').get_attribute("content"))
-    check(text(page, "#settings-version") == "Kai · версия 1.1.0", "settings shows app version", text(page, "#settings-version"))
+    check(page.locator('meta[name="kai-version"]').get_attribute("content") == "1.1.1", "page meta carries app version 1.1.1", page.locator('meta[name="kai-version"]').get_attribute("content"))
+    check(text(page, "#settings-version") == "Kai · версия 1.1.1", "settings shows app version", text(page, "#settings-version"))
     check(page.locator("#set-font option").count() == 14, "font select lists 14 fonts")
     font_values = page.eval_on_selector_all("#set-font option", "els => els.map(e => e.value)")
     check(font_values == FONT_KEYS, "font select keys match the whitelist", font_values)
@@ -4657,7 +4673,7 @@ def run_flow(page, state):
         "() => { const f = document.querySelector('.flash-hanzi-front'); return !!f && !!document.querySelector('#anki-answer-form') && f.textContent.trim() !== '一'; }"
     )
     check(page.locator(".flash-back").count() == 0, "Good on the imported deck returns to the question side")
-    check(norm(text(page, ".train-count")) == "Осталось: 299", "Good on the imported deck advances to the next card (299 left)", text(page, ".train-count"))
+    check(norm(text(page, ".train-count")) == "Осталось: 300", "Good keeps the imported card on its learning step (counter stays 300)", text(page, ".train-count"))
     imp_card1 = [c for c in api(f"/api/cards?deck_id={imported2['id']}")["cards"] if c["idx"] == 1][0]
     imp1_w, imp1_a = imp_card1["modes"]["writing"], imp_card1["modes"]["anki"]
     check(
@@ -5120,7 +5136,7 @@ def run_flow(page, state):
     check(page.locator("#answer-panel").is_visible() and text(page, ".answer-hanzi") == "好", "closing the modal keeps the revealed card 301")
     page.keyboard.press("d")
     wait_exact(page, ".prompt-text", c300["ru"])
-    check(norm(text(page, ".train-count")) == "Осталось: 293", "Good on card 301 advances to card 300 (counter 293)", text(page, ".train-count"))
+    check(norm(text(page, ".train-count")) == "Осталось: 294", "Good on card 301 advances to card 300 (counter stays 294 on its learning step)", text(page, ".train-count"))
     c301_db = {c["idx"]: c for c in api("/api/cards?deck_id=1")["cards"]}[301]
     c301_w, c301_a = c301_db["modes"]["writing"], c301_db["modes"]["anki"]
     check(
@@ -5925,7 +5941,7 @@ def run_flow(page, state):
     check(text(page, ".answer-hanzi") == "好" and text(page, ".answer-pinyin") == "hào", "new card 301 answer 好 / hào")
     page.keyboard.press("d")
     wait_exact(page, ".prompt-text", deck1[300]["ru"])
-    check(norm(text(page, ".train-count")) == "Осталось: 1" and page.locator("#answer-panel").count() == 0, "after Good on 301 card 300 (new) is next; 1 left", text(page, ".train-count"))
+    check(norm(text(page, ".train-count")) == "Осталось: 2" and page.locator("#answer-panel").count() == 0, "after Good on 301 card 300 (new) is next; 2 left (300 + 301 on learning step)", text(page, ".train-count"))
     page.click("#reveal-btn")
     wait_visible(page, "#answer-panel")
     page.keyboard.press("d")
@@ -5995,10 +6011,10 @@ def run_flow(page, state):
     wait_exact(page, ".prompt-text", deck1[300]["ru"])
     wait_visible(page, "#answer-panel")
     check(
-        norm(text(page, ".train-count")) == "Осталось: 1"
+        norm(text(page, ".train-count")) == "Осталось: 2"
         and text(page, ".answer-hanzi") == deck1[300]["hanzi"]
         and text(page, ".answer-pinyin") == deck1[300]["pinyin"],
-        "Z on the limit summary brings card 300 back with its revealed answer (1 left)",
+        "Z on the limit summary brings card 300 back with its revealed answer (2 left: 300 + learning 301)",
         (text(page, ".train-count"), text(page, ".answer-hanzi")),
     )
     undo_limits = w_limits_at(new_done=1, new_remaining=1, new_available=297, queue_new=1, hidden_new=296)
@@ -6030,9 +6046,9 @@ def run_flow(page, state):
     wait_exact(page, ".prompt-text", deck1[300]["ru"])
     wait_visible(page, "#answer-panel")
     check(
-        norm(text(page, ".train-count")) == "Осталось: 1" and text(page, ".answer-hanzi") == deck1[300]["hanzi"]
+        norm(text(page, ".train-count")) == "Осталось: 2" and text(page, ".answer-hanzi") == deck1[300]["hanzi"]
         and page.locator("#sum-undo").count() == 0,
-        "clicking the summary undo button brings card 300 back with its answer (1 left)",
+        "clicking the summary undo button brings card 300 back with its answer (2 left: 300 + learning 301)",
         (text(page, ".train-count"), text(page, ".answer-hanzi")),
     )
     page.keyboard.press("d")
@@ -6083,6 +6099,10 @@ def run_flow(page, state):
         "home Anki/Quizlet deck stays all new (independent of Writing progress)",
         text(page, "#home-deck-1 .home-option-desc"),
     )
+
+    # Cards 300/301 left on 10-minute learning steps in the limit run above:
+    # keep them out of later fresh sessions regardless of elapsed smoke time.
+    extend_learning_deadlines(1)
 
     # --- Cards tab: suspend / resume card 201 in Writing only.
     nav(page, "cards")
@@ -7097,6 +7117,273 @@ def run_flow(page, state):
         "11d teardown: settings, overview, cards, progress and review history are unchanged after data tests",
     )
 
+    # ------------- 11e. Anki learning steps: timed returns, wait screen, undo
+    log("[11e] Anki steps: Again returns after 1 minute ahead of the queue; Good waits 10 minutes on the countdown screen; tab switch and undo keep steps")
+    # Clean slate after the data tests: deck 1 all new in both modes, deck 2
+    # Writing has a single available card (all other HSK 2 cards suspended), so
+    # the regular queue drains after one rating and the wait screen is shown.
+    api("/api/decks/1/reset", "POST", {"mode": "anki"})
+    api("/api/decks/1/reset", "POST", {"mode": "writing"})
+    api("/api/settings", "PUT", {"card_order": "forward"})
+    api("/api/decks/2/reset", "POST", {"mode": "writing"})
+    db_exec(
+        "UPDATE progress SET suspended = 1 WHERE mode = 'writing' "
+        "AND card_id IN (SELECT id FROM cards WHERE deck_id = 2 AND idx > 1)"
+    )
+    hsk2_first = api("/api/cards?deck_id=2")["cards"][0]
+    q_learn_deck2 = api("/api/session?deck_id=2")
+    check(
+        [item["id"] for item in q_learn_deck2["queue"]] == [hsk2_first["id"]]
+        and q_learn_deck2["limits"]["learning_available"] == 0
+        and q_learn_deck2["limits"]["hidden_total"] == 0,
+        "11e setup: HSK 2 Writing has one available card and no hidden limit cards",
+        q_learn_deck2["limits"],
+    )
+    freeze_kai_clock(page)
+
+    # --- Anki: Again schedules the 1-minute step; the card returns before the queue continues.
+    nav(page, "home")
+    wait_home(page)
+    if page.locator("#home-type-anki").count():
+        page.keyboard.press("1")
+    elif norm(text(page, ".home-crumbs")) != "Anki/Quizlet":
+        page.keyboard.press("Escape")
+        wait_visible(page, "#home-type-anki")
+        page.keyboard.press("1")
+    wait_visible(page, "#home-deck-1")
+    page.keyboard.press("1")
+    wait_visible(page, "#flashcard")
+    wait_exact(page, ".flash-hanzi-front", "一")
+    check(
+        norm(text(page, ".train-count")) == "Осталось: 301",
+        "fresh Anki deck 1 session has 301 cards",
+        text(page, ".train-count"),
+    )
+    page.click("#show-answer")
+    wait_visible(page, "#flash-back")
+    page.keyboard.press("a")
+    wait_exact(page, ".flash-hanzi-front", "一下")
+    c1_learn = {c["idx"]: c for c in api("/api/cards?deck_id=1")["cards"]}[1]["modes"]["anki"]
+    check(
+        norm(text(page, ".train-count")) == "Осталось: 301"
+        and page.locator("#flash-back").count() == 0 and page.locator("#anki-answer-form").count() == 1
+        and c1_learn["state"] == "learning" and c1_learn["remaining_steps"] == 2,
+        "Again on Anki card 1 puts it on the 1-minute learning step and moves to card 2 (counter 301)",
+        c1_learn,
+    )
+    advance_kai_clock(page, 61_000)
+    page.click("#show-answer")
+    wait_visible(page, "#flash-back")
+    page.keyboard.press("d")
+    wait_exact(page, ".flash-hanzi-front", "一")
+    page.wait_for_function("() => !document.querySelector('#flash-back') && !!document.querySelector('#anki-answer-form')", timeout=5000)
+    check(
+        norm(text(page, ".train-count")) == "Осталось: 301",
+        "61s later the Again card returns as the very next card ahead of card 3 (counter 301)",
+        text(page, ".train-count"),
+    )
+    page.click("#show-answer")
+    wait_visible(page, "#flash-back")
+    page.keyboard.press("d")
+    wait_exact(page, ".flash-hanzi-front", "一些")
+    check(
+        norm(text(page, ".train-count")) == "Осталось: 301",
+        "Good on the returned card moves it to the 10-minute step and continues to card 3 (counter 301)",
+        text(page, ".train-count"),
+    )
+    page.click("#exit-session")
+    wait_home(page)
+    wait_visible(page, "#home-deck-1")
+
+    # --- Writing HSK 2 with one card: Again -> 1:00 wait; Good on step 1 -> 10:00 wait.
+    if page.locator("#home-type-writing").count():
+        page.keyboard.press("2")
+    elif norm(text(page, ".home-crumbs")) != "Writing":
+        page.keyboard.press("Escape")
+        wait_visible(page, "#home-type-writing")
+        page.keyboard.press("2")
+    wait_visible(page, "#home-deck-2")
+    page.keyboard.press("2")
+    wait_exact(page, ".prompt-text", hsk2_first["ru"])
+    check(
+        norm(text(page, ".train-count")) == "Осталось: 1" and page.locator(".type-badge.is-writing").count() == 1,
+        "Writing deck 2 session with the single available card shows «Осталось: 1»",
+        text(page, ".train-count"),
+    )
+    page.click("#reveal-btn")
+    wait_visible(page, "#answer-panel")
+    page.keyboard.press("a")
+    wait_visible(page, "#waiting")
+    wait_screen = {
+        "title": text(page, ".waiting-title"),
+        "count": norm(text(page, ".train-count")),
+        "clock": text(page, "#wait-countdown"),
+        "text": norm(text(page, ".waiting-text")),
+        "note": norm(text(page, ".waiting-note")),
+        "undoEnabled": page.locator("#undo-rating").is_enabled(),
+        "exit": page.locator("#exit-session").count(),
+        "answer": page.locator("#answer-panel").count(),
+    }
+    check(
+        wait_screen["title"] == "Следующая карточка скоро вернётся"
+        and wait_screen["count"] == "Осталось: 1"
+        and wait_screen["clock"] == "1:00"
+        and "1:00" in wait_screen["text"] and "Ctrl+Z" in wait_screen["note"]
+        and wait_screen["undoEnabled"] and wait_screen["exit"] == 1 and wait_screen["answer"] == 0,
+        "Again on the only card opens the wait screen with a 1:00 countdown instead of the summary",
+        wait_screen,
+    )
+    p_again = db_query(
+        "SELECT state, remaining_steps, due_at FROM progress WHERE mode = 'writing' AND card_id = ?",
+        (hsk2_first["id"],),
+    )[0]
+    again_delta = p_again["due_at"] - int(time.time() * 1000)
+    check(
+        p_again["state"] == "learning" and p_again["remaining_steps"] == 2
+        and 0 < again_delta <= 60 * 1000,
+        "DB: Writing card is on the 1-minute learning step after Again",
+        (p_again["state"], p_again["remaining_steps"], again_delta),
+    )
+    advance_kai_clock(page, 30_000)
+    page.wait_for_function(
+        "() => { const el = document.querySelector('#wait-countdown'); return !!el && el.textContent.trim() === '0:30'; }",
+        timeout=5000,
+    )
+    check(
+        text(page, "#wait-countdown") == "0:30" and page.locator("#waiting").count() == 1
+        and norm(text(page, ".train-count")) == "Осталось: 1",
+        "30s later the wait screen counts down 0:30 and still shows «Осталось: 1»",
+        text(page, "#wait-countdown"),
+    )
+    advance_kai_clock(page, 31_000)
+    wait_exact(page, ".prompt-text", hsk2_first["ru"], timeout=5000)
+    page.wait_for_function("() => !document.querySelector('#waiting')", timeout=5000)
+    check(
+        page.locator("#answer-panel").count() == 0 and norm(text(page, ".train-count")) == "Осталось: 1",
+        "at 61s the Again card returns automatically on its question side",
+        text(page, ".train-count"),
+    )
+    page.click("#reveal-btn")
+    wait_visible(page, "#answer-panel")
+    page.keyboard.press("d")
+    wait_visible(page, "#waiting")
+    check(
+        text(page, "#wait-countdown") == "10:00" and norm(text(page, ".train-count")) == "Осталось: 1",
+        "Good on the returned card opens the wait screen with the 10-minute step countdown",
+        text(page, "#wait-countdown"),
+    )
+    p_step2 = db_query(
+        "SELECT state, remaining_steps, due_at FROM progress WHERE mode = 'writing' AND card_id = ?",
+        (hsk2_first["id"],),
+    )[0]
+    step2_delta = p_step2["due_at"] - int(time.time() * 1000)
+    check(
+        p_step2["state"] == "learning" and p_step2["remaining_steps"] == 1
+        and 8 * 60 * 1000 < step2_delta <= 10 * 60 * 1000,
+        "DB: Good moves the card to the 10-minute learning step (remaining_steps 1)",
+        (p_step2["state"], p_step2["remaining_steps"], step2_delta),
+    )
+    # Undo right on the wait screen: the Good step is removed, the card is back revealed.
+    page.click("#undo-rating")
+    wait_exact(page, ".prompt-text", hsk2_first["ru"])
+    wait_visible(page, "#answer-panel")
+    page.wait_for_function("() => !document.querySelector('#waiting')", timeout=5000)
+    p_undo_wait = db_query(
+        "SELECT state, remaining_steps FROM progress WHERE mode = 'writing' AND card_id = ?",
+        (hsk2_first["id"],),
+    )[0]
+    check(
+        norm(text(page, ".train-count")) == "Осталось: 1"
+        and page.locator("#waiting").count() == 0 and page.locator("#answer-panel").count() == 1
+        and page.locator("#undo-rating").is_enabled()
+        and p_undo_wait["state"] == "learning" and p_undo_wait["remaining_steps"] == 2,
+        "undo on the wait screen restores the 1-minute step with the card revealed (counter 1)",
+        p_undo_wait,
+    )
+    advance_kai_clock(page, 700_000)
+    page.wait_for_timeout(450)
+    check(
+        page.locator("#waiting").count() == 0 and page.locator("#answer-panel").count() == 1
+        and norm(text(page, ".prompt-text")) == hsk2_first["ru"] and norm(text(page, ".train-count")) == "Осталось: 1",
+        "after undo the wait timer is stopped: +700s does not replace the revealed card or reopen the wait screen",
+    )
+    # Good again -> 10:00 wait; switching tabs keeps the countdown; it returns at zero.
+    page.keyboard.press("d")
+    wait_visible(page, "#waiting")
+    check(
+        text(page, "#wait-countdown") == "10:00",
+        "Good after the wait-screen undo opens the 10:00 countdown again",
+        text(page, "#wait-countdown"),
+    )
+    advance_kai_clock(page, 20_000)
+    page.wait_for_function(
+        "() => { const el = document.querySelector('#wait-countdown'); return !!el && el.textContent.trim() === '9:40'; }",
+        timeout=5000,
+    )
+    nav(page, "cards")
+    wait_visible(page, "#cards-deck")
+    nav(page, "train")
+    wait_visible(page, "#waiting")
+    check(
+        text(page, "#wait-countdown") == "9:40" and norm(text(page, ".train-count")) == "Осталось: 1"
+        and text(page, ".waiting-title") == "Следующая карточка скоро вернётся",
+        "switching tabs while waiting restores the same countdown (9:40) and counter",
+        text(page, "#wait-countdown"),
+    )
+    advance_kai_clock(page, 581_000)
+    wait_exact(page, ".prompt-text", hsk2_first["ru"], timeout=5000)
+    page.wait_for_function("() => !document.querySelector('#waiting')", timeout=5000)
+    check(
+        page.locator("#answer-panel").count() == 0 and norm(text(page, ".train-count")) == "Осталось: 1",
+        "the 10-minute step returns automatically once the countdown expires",
+        text(page, ".train-count"),
+    )
+    page.click("#reveal-btn")
+    wait_visible(page, "#answer-panel")
+    page.keyboard.press("d")
+    wait_visible(page, ".summary")
+    p_grad = db_query(
+        "SELECT state, remaining_steps, interval_days, due_at FROM progress WHERE mode = 'writing' AND card_id = ?",
+        (hsk2_first["id"],),
+    )[0]
+    check(
+        text(page, ".summary h1") == "Готово"
+        and text(page, ".summary-type") == "Writing · HSK 2 · HSKStory"
+        and page.locator("#waiting").count() == 0 and page.locator("#sum-undo").count() == 1
+        and p_grad["state"] == "review" and p_grad["remaining_steps"] == 0 and p_grad["interval_days"] == 1.0,
+        "Good on the 10-minute step graduates the card to review and shows the «Готово» summary",
+        (text(page, ".summary h1"), p_grad),
+    )
+    page.click("#sum-undo")
+    wait_exact(page, ".prompt-text", hsk2_first["ru"])
+    wait_visible(page, "#answer-panel")
+    p_undo_sum = db_query(
+        "SELECT state, remaining_steps FROM progress WHERE mode = 'writing' AND card_id = ?",
+        (hsk2_first["id"],),
+    )[0]
+    page.wait_for_timeout(350)
+    check(
+        norm(text(page, ".train-count")) == "Осталось: 1" and page.locator("#waiting").count() == 0
+        and page.locator("#answer-panel").count() == 1
+        and p_undo_sum["state"] == "learning" and p_undo_sum["remaining_steps"] == 1,
+        "undo on the summary returns the graduated card revealed on its 10-minute step (no wait screen)",
+        p_undo_sum,
+    )
+    page.keyboard.press("d")
+    wait_visible(page, ".summary")
+    p_grad2 = db_query(
+        "SELECT state, interval_days FROM progress WHERE mode = 'writing' AND card_id = ?",
+        (hsk2_first["id"],),
+    )[0]
+    check(
+        text(page, ".summary h1") == "Готово" and page.locator("#sum-undo").count() == 1
+        and p_grad2["state"] == "review" and p_grad2["interval_days"] == 1.0,
+        "Good after the summary undo graduates the card again and returns to the summary",
+        p_grad2,
+    )
+    page.click("#sum-home")
+    wait_home(page)
+
     # --------------------------------------------- 12. final error checks
     log("[12] Final checks: no page errors and no unexpected console errors")
     check(not state["page_errors"], "no uncaught page errors", state["page_errors"])
@@ -7171,6 +7458,25 @@ def main() -> int:
         page = context.new_page()
         page.set_default_timeout(15000)
         page.set_default_navigation_timeout(30000)
+        # Controllable Date.now() for deterministic learning steps: freeze it
+        # while rating cards so 1/10-minute steps do not expire just because
+        # the smoke run takes minutes, then advance it explicitly to verify
+        # timed returns.  Timers and performance.now() stay real.
+        page.add_init_script(
+            """
+            (() => {
+                const realNow = Date.now.bind(Date);
+                const clock = window.__kaiClock = {
+                    frozen: false,
+                    now: 0,
+                    freeze() { this.now = realNow(); this.frozen = true; return this.now; },
+                    advance(ms) { this.now += ms; return this.now; },
+                    unfreeze() { this.frozen = false; },
+                };
+                Date.now = () => (clock.frozen ? clock.now : realNow());
+            })();
+            """
+        )
         page.on("pageerror", lambda err: state["page_errors"].append(str(err)))
         page.on(
             "console",
