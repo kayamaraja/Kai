@@ -10,6 +10,9 @@ source/
 # Built launcher (release asset only)
 /Kai.exe
 
+# Generated icon preview (kai.ico is tracked)
+/static/icon/kai-256.png
+
 # Local Android/Gradle build outputs
 mobile/android/.gradle/
 mobile/android/build/

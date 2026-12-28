@@ -29,6 +29,35 @@ def norm(value: str) -> str:
     return re.sub(r"\s+", " ", text.replace("\xa0", " ")).strip()
 
 
+def dedupe_meaning(value: str) -> str:
+    """Drop repeated Russian glosses while keeping the original groups.
+
+    Machine translations often repeat a word inside one group or across the
+    semicolon-separated groups ("человек, человек; люди").  Compare tokens
+    case-insensitively and with ё/е unified, keep the first spelling and the
+    original comma/semicolon layout of the remaining senses.
+    """
+    text = norm(str(value or ""))
+    if not text:
+        return ""
+    groups: list[str] = []
+    seen: set[str] = set()
+    for group in text.split(";"):
+        items: list[str] = []
+        for item in group.split(","):
+            item = norm(item)
+            if not item:
+                continue
+            key = item.casefold().replace("ё", "е")
+            if key in seen:
+                continue
+            seen.add(key)
+            items.append(item)
+        if items:
+            groups.append(", ".join(items))
+    return "; ".join(groups)
+
+
 def main() -> int:
     if not DICT_PATH.is_file():
         raise SystemExit(f"Нет файла словаря: {DICT_PATH}")
@@ -51,7 +80,7 @@ def main() -> int:
         if not ch:
             continue
         definition = norm(row.get("definition") or "")
-        ru = norm(translations.get(definition, "")) if definition else ""
+        ru = dedupe_meaning(translations.get(definition, "")) if definition else ""
         if definition and not ru:
             missing_ru += 1
         decomposition = (row.get("decomposition") or "").strip()

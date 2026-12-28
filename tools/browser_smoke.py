@@ -22,16 +22,20 @@ Drives the real UI in headless Microsoft Edge through Playwright:
     (fetched on demand, exactly one next stroke per click, no auto-play timer,
     button inactive after the last stroke, layers cleared after checking),
     continuous live pinyin tones with spaces blocked, Space reveals the answer,
-    strict checking, Q/E ratings, reveal, stroke orders, context sentence, audio,
-  * rating undo: Z / Ctrl+Z and the always-visible «Отменить оценку» button with
-    Ctrl+Z in the train bar (disabled while there is nothing to undo), plus the
-    «Отменить последнюю оценку» Ctrl+Z button on the summary screens,
+    strict checking, Q/E ratings, reveal, stroke orders and the balanced answer
+    panel (identity + verdicts beside the stroke-order card, full-width context
+    and ratings, stacked on mobile), context sentence, audio,
+  * rating undo: Ctrl+Z (and the legacy plain Z while it stays the default and
+    unassigned), the always-visible «Отменить оценку» button with Ctrl+Z in the
+    train bar (disabled while there is nothing to undo), plus the «Отменить
+    последнюю оценку» Ctrl+Z button on the summary screens,
   * icon-only audio buttons (speaker icon + keycap, no text) with configurable
     word / sentence hotkeys (defaults R and T) replayed on the revealed card
     (sentence at the saved example_rate), and an icon-only zhonga.ru button,
-  * Writing Backspace undo of the last drawn stroke (outside the pinyin field
-    or while it is empty; a non-empty pinyin field keeps text editing) and the
-    Backspace keycap on the «Отменить» button,
+  * Writing hotkeys for hint (H), undo of the last drawn stroke (Backspace,
+    outside the pinyin field or while it is empty; a non-empty field keeps text
+    editing), clear all cells (Delete) and replay stroke order (P), each shown
+    as a keycap on its button,
   * context translation spoiler setting: hidden until clicked in Anki and
     Writing, toggles back, auto-saved,
   * plain Writing reveal has no verdict row and no «Ответ показан» label,
@@ -42,9 +46,12 @@ Drives the real UI in headless Microsoft Edge through Playwright:
     only explicitly opening another variant/deck starts a new session,
   * settings: auto-save on every change (no manual Save button), immediate
     theme/font application, theme colour, sentence speed, font switching
-    (Georgia), spoiler switch, four hotkey fields (Снова / Хорошо / Прослушать
-    слово / Прослушать предложение) with duplicate and pinned H/Z validation,
-    card order, defaults that save themselves, limits validation,
+    (Georgia), spoiler switch, nine hotkey fields for every training button
+    action (Снова, Хорошо, Прослушать слово, Прослушать предложение, Отменить
+    оценку, Подсказка Writing, Отменить последний штрих Writing, Очистить все
+    клетки Writing, Повторить порядок черт Writing) with duplicate validation,
+    named keys, modifiers and key capture, card order, defaults that save
+    themselves, limits validation,
   * help modal with all reference sections,
   * cards page: deck selector (including «Все колоды» with its deck column),
     meta line with only the right-aligned counter (no duplicate deck title or
@@ -175,6 +182,11 @@ DEFAULT_SETTINGS = {
     "hotkey_good": "e",
     "hotkey_word": "r",
     "hotkey_sentence": "t",
+    "hotkey_undo_rating": "ctrl+z",
+    "hotkey_hint": "h",
+    "hotkey_undo_stroke": "backspace",
+    "hotkey_clear_strokes": "delete",
+    "hotkey_replay_strokes": "p",
     "card_order": "random",
     "example_rate": 0.75,
     "context_spoiler": False,
@@ -763,7 +775,7 @@ def run_flow(page, state):
     # Default settings include the random card order, violet theme and 0.75x sentence audio.
     check(
         api("/api/settings") == DEFAULT_SETTINGS,
-        "default settings: violet, Bahnschrift, Q/E, random order, 0.75x audio, spoiler off, limits 0/0, leech threshold 8",
+        "default settings: violet, Bahnschrift, nine default training hotkeys, random order, 0.75x audio, spoiler off, limits 0/0, leech threshold 8",
         api("/api/settings"),
     )
     all_card_ids = sorted(c["id"] for c in api("/api/cards?deck_id=1")["cards"])
@@ -1690,6 +1702,45 @@ def run_flow(page, state):
     check(text(page, ".train-deck") == "HSK 1 · HSKStory", "Writing train bar shows the deck title")
     check(page.locator("#undo-rating").is_disabled(), "a fresh Writing session starts with the undo button disabled")
     check(page.locator(".cell-canvas").count() == 1, "Writing card 1 一 has one cell")
+    # Spy on HanziWriter.animateCharacter so the P replay hotkey can be
+    # verified by an actual animation call later.
+    page.evaluate(
+        """() => {
+            if (!window.HanziWriter || window.__kaiReplaySpy) return;
+            const orig = window.HanziWriter.create;
+            window.__kaiReplayCalls = 0;
+            window.HanziWriter.create = function () {
+                const writer = orig.apply(this, arguments);
+                if (writer && typeof writer.animateCharacter === 'function') {
+                    const animate = writer.animateCharacter.bind(writer);
+                    writer.animateCharacter = function () {
+                        window.__kaiReplayCalls += 1;
+                        return animate.apply(null, arguments);
+                    };
+                }
+                return writer;
+            };
+            window.__kaiReplaySpy = true;
+        }"""
+    )
+    check(
+        text(page, "#hint-btn .tool-key") == "H"
+        and page.locator("#hint-btn").get_attribute("title") == "Показать подсказку по штрихам (H)"
+        and text(page, "#undo-stroke .tool-key") == "Backspace"
+        and page.locator("#undo-stroke").get_attribute("title") == "Отменить последний штрих (Backspace)"
+        and text(page, "#clear-all .tool-key") == "Delete"
+        and page.locator("#clear-all").get_attribute("title") == "Очистить все клетки (Delete)",
+        "Writing tool buttons show their default hotkey keycaps and tooltips H / Backspace / Delete",
+    )
+    # The Delete hotkey clears every drawn cell during the answer step.
+    draw_char(page, 0, "一")
+    check(page.locator('.cell-box[data-cell="0"].has-strokes').count() == 1 and page.locator("#clear-all").is_enabled(), "stroke drawn before testing the Delete hotkey")
+    page.keyboard.press("Delete")
+    check(
+        page.locator(".cell-box.has-strokes").count() == 0
+        and page.locator("#undo-stroke").is_disabled() and page.locator("#clear-all").is_disabled(),
+        "Delete hotkey clears all drawn cells in Writing",
+    )
 
     # Writing: Space in the focused pinyin field does not insert a space and reveals the answer.
     pin = page.locator("#pinyin-input")
@@ -1783,7 +1834,9 @@ def run_flow(page, state):
     page.keyboard.press("e")
     wait_exact(page, ".prompt-text", c3["ru"])
     check(norm(text(page, ".train-count")) == "Осталось: 300", "Writing counter stays 300 after card 2 Good (card 2 on learning step)", text(page, ".train-count"))
-    # Ctrl+Z also undoes: card 2 returns revealed, then Good repeats the same path.
+    # Ctrl+Z also undoes while the auto-focused pinyin field is empty:
+    # card 2 returns revealed, then Good repeats the same path.
+    page.wait_for_function("() => document.activeElement && document.activeElement.id === 'pinyin-input'", timeout=3000)
     page.keyboard.press("Control+z")
     wait_exact(page, ".prompt-text", c2["ru"])
     wait_visible(page, "#answer-panel")
@@ -1840,11 +1893,12 @@ def run_flow(page, state):
     # ink, fetched on demand on the first click.
     hint_btn = page.locator("#hint-btn")
     check(
-        hint_btn.count() == 1 and text(page, "#hint-btn") == "Подсказка"
+        hint_btn.count() == 1 and norm(text(page, "#hint-btn")).startswith("Подсказка")
+        and text(page, "#hint-btn .tool-key") == "H"
         and hint_btn.is_enabled() and hint_btn.get_attribute("aria-pressed") is None
         and not hint_btn.evaluate("el => el.classList.contains('is-active')")
-        and hint_btn.get_attribute("title") == "Показать подсказку по штрихам",
-        "Writing has a hint action button (not a toggle), ready by default",
+        and hint_btn.get_attribute("title") == "Показать подсказку по штрихам (H)",
+        "Writing has a hint action button (not a toggle), ready by default with its H keycap",
     )
     hint_initial = page.evaluate(
         """() => ({
@@ -1894,7 +1948,7 @@ def run_flow(page, state):
     check(hint_first["svgs"] == [1, 1] and hint_first["texts"] == ["", ""], "both cells hold empty stroke layers (no full-glyph text)", hint_first)
     check(
         hint_first["display"] == "flex" and hint_first["disabled"] is False and hint_first["pressed"] is None
-        and hint_first["active"] is False and hint_first["title"] == "Показать следующую черту",
+        and hint_first["active"] is False and hint_first["title"] == "Показать следующую черту (H)",
         "hint layers become visible, while the button stays an enabled action offering the next stroke",
         hint_first,
     )
@@ -2038,7 +2092,7 @@ def run_flow(page, state):
     check(
         hint_after_check == {
             "hasHint": False, "locked": True, "display": "none", "disabled": True,
-            "title": "Показать подсказку по штрихам", "paths": 0, "svgs": 0,
+            "title": "Показать подсказку по штрихам (H)", "paths": 0, "svgs": 0,
         },
         "hint hides, clears and locks its button after checking",
         hint_after_check,
@@ -2055,6 +2109,52 @@ def run_flow(page, state):
     page.wait_for_selector(".writer-box svg", timeout=15000)
     check(page.locator(".writer-box svg").count() == 2, "two Hanzi Writer stroke-order animations mounted")
     check(page.locator(".cell-badge .cell-sub").count() == 0, "no candidate list text in badge")
+    # The answer panel uses the available width: the identity block and
+    # verdicts sit beside the stroke-order card, while context and ratings
+    # span the full panel underneath.
+    panel_layout = page.evaluate(
+        """() => {
+            const panel = document.querySelector('#answer-panel');
+            const rect = (el) => {
+                const b = el.getBoundingClientRect();
+                return {x: b.x, y: b.y, w: b.width, h: b.height, right: b.right, bottom: b.bottom};
+            };
+            const top = panel.querySelector('.answer-top');
+            const main = panel.querySelector('.answer-main');
+            const anim = panel.querySelector('.answer-anim');
+            const ctx = panel.querySelector(':scope > .context-block');
+            const rating = panel.querySelector(':scope > .rating-row');
+            const identity = panel.querySelector('.answer-identity');
+            return {
+                display: getComputedStyle(top).display,
+                columns: getComputedStyle(top).gridTemplateColumns,
+                top: rect(top), main: rect(main), anim: rect(anim),
+                context: rect(ctx), rating: rect(rating), identity: rect(identity),
+                verdictInMain: !!panel.querySelector('.answer-main .verdict-row'),
+                pinyinInIdentity: !!identity.querySelector('.answer-pinyin'),
+                sayInIdentity: !!identity.querySelector('#say-btn'),
+                replayKey: panel.querySelector('#replay-strokes .tool-key') ? panel.querySelector('#replay-strokes .tool-key').textContent.trim() : null,
+                replayTitle: panel.querySelector('#replay-strokes') ? panel.querySelector('#replay-strokes').title : null,
+                animBg: getComputedStyle(anim).backgroundColor,
+            };
+        }"""
+    )
+    check(
+        panel_layout["display"] == "grid" and len(panel_layout["columns"].split()) == 2
+        and panel_layout["anim"]["x"] >= panel_layout["main"]["right"] - 1
+        and abs(panel_layout["anim"]["y"] - panel_layout["main"]["y"]) <= 1
+        and abs(panel_layout["anim"]["h"] - panel_layout["main"]["h"]) <= 1
+        and panel_layout["verdictInMain"] and panel_layout["pinyinInIdentity"] and panel_layout["sayInIdentity"]
+        and abs(panel_layout["context"]["x"] - panel_layout["top"]["x"]) <= 1
+        and abs(panel_layout["context"]["w"] - panel_layout["top"]["w"]) <= 1
+        and panel_layout["context"]["y"] >= panel_layout["top"]["bottom"] - 1
+        and abs(panel_layout["rating"]["w"] - panel_layout["top"]["w"]) <= 1
+        and panel_layout["rating"]["y"] >= panel_layout["context"]["bottom"] - 1
+        and panel_layout["replayKey"] == "P"
+        and panel_layout["replayTitle"] == "Повторить порядок черт (P)",
+        "Writing answer panel: identity + verdicts beside the stroke-order card, full-width context and ratings, replay keycap P",
+        panel_layout,
+    )
 
     # Context block, word audio and example audio in Writing.
     check(page.locator("#context-block").count() == 1, "Writing answer shows the context block")
@@ -2196,6 +2296,18 @@ def run_flow(page, state):
     check(page.locator(".writer-box").count() == 1, "one stroke-order writer for 七")
     check(page.locator("#say-btn").count() == 1, "revealed answer also has the pronunciation button")
     check(text(page, ".context-hanzi") == c6["example"]["hanzi"] and text(page, ".context-ru") == c6["example"]["ru"], "card 6 context in Writing")
+    # P replays the stroke-order animation via HanziWriter.animateCharacter.
+    page.wait_for_timeout(650)
+    replay_before = page.evaluate("() => window.__kaiReplayCalls || 0")
+    page.keyboard.press("p")
+    page.wait_for_timeout(200)
+    replay_after = page.evaluate("() => window.__kaiReplayCalls || 0")
+    check(
+        page.evaluate("() => !!window.__kaiReplaySpy") and replay_after == replay_before + 1
+        and page.locator("#answer-panel").is_visible() and norm(text(page, ".prompt-text")) == c6["ru"],
+        "P hotkey replays the stroke-order animation on the revealed Writing card",
+        (replay_before, replay_after),
+    )
 
     n3 = audio_count(page)
     replay = page.evaluate(
@@ -2407,7 +2519,7 @@ def run_flow(page, state):
     page.click("#hint-btn")
     hint_before = page.locator(".cell-hint svg.hint-svg path").count()
     check(
-        hint_before == 2 and page.locator("#hint-btn").get_attribute("title") == "Показать следующую черту",
+        hint_before == 2 and page.locator("#hint-btn").get_attribute("title") == "Показать следующую черту (H)",
         "second hint click shows the second stroke of 三 before switching tabs",
         hint_before,
     )
@@ -2457,7 +2569,7 @@ def run_flow(page, state):
         restored_writing["prompt"] == cards_builtin[7]["ru"] and restored_writing["input"] == "sān"
         and restored_writing["hasStrokes"] and restored_writing["ink"] > 0
         and restored_writing["hasHintClass"] and restored_writing["hintPaths"] == 2
-        and restored_writing["hintTitle"] == "Показать следующую черту" and restored_writing["hintDisabled"] is False
+        and restored_writing["hintTitle"] == "Показать следующую черту (H)" and restored_writing["hintDisabled"] is False
         and restored_writing["hasCheck"] and not restored_writing["answerPanel"]
         and restored_writing["count"] == "Осталось: 294",
         "returning to Тренировка restores the same Writing card, drawn strokes, pinyin and two revealed hint strokes",
@@ -2475,11 +2587,11 @@ def run_flow(page, state):
     check(norm(text(page, ".home-crumbs")) == "Writing", "Завершить after Writing keeps home on Writing")
 
     # ------------------------------------------------------- 4. settings
-    log("[4] Settings: auto-save on every change, 14 fonts, theme, speed, order, spoiler switch, defaults, limits validation, four hotkeys (conflicts/reserved) -> blue + Georgia + 0.5x + forward + A/D/G/Y")
+    log("[4] Settings: auto-save on every change, 14 fonts, theme, speed, order, spoiler switch, defaults, limits validation, nine hotkeys (conflicts, special keys, combos) -> blue + Georgia + 0.5x + forward + A/D/G/Y")
     nav(page, "settings")
     wait_visible(page, "#settings-form")
-    check(page.locator('meta[name="kai-version"]').get_attribute("content") == "1.2.1", "page meta carries app version 1.2.1", page.locator('meta[name="kai-version"]').get_attribute("content"))
-    check(text(page, "#settings-version") == "Kai · версия 1.2.1", "settings shows app version", text(page, "#settings-version"))
+    check(page.locator('meta[name="kai-version"]').get_attribute("content") == "1.2.2", "page meta carries app version 1.2.2", page.locator('meta[name="kai-version"]').get_attribute("content"))
+    check(text(page, "#settings-version") == "Kai · версия 1.2.2", "settings shows app version", text(page, "#settings-version"))
     check(
         page.locator("#settings-save").count() == 0
         and page.locator("#settings-defaults").count() == 1
@@ -2537,10 +2649,22 @@ def run_flow(page, state):
         "pinyin spoiler switch label and hint explain what is hidden and how to reveal it",
         pinyin_spoiler_label,
     )
-    check(text(page, '[data-capture="hotkey_again"]') == "Q", "settings default Again = Q")
-    check(text(page, '[data-capture="hotkey_good"]') == "E", "settings default Good = E")
-    check(text(page, '[data-capture="hotkey_word"]') == "R", "settings default word audio = R")
-    check(text(page, '[data-capture="hotkey_sentence"]') == "T", "settings default sentence audio = T")
+    hk_defaults = {
+        "hotkey_again": "Q",
+        "hotkey_good": "E",
+        "hotkey_word": "R",
+        "hotkey_sentence": "T",
+        "hotkey_undo_rating": "Ctrl+Z",
+        "hotkey_hint": "H",
+        "hotkey_undo_stroke": "Backspace",
+        "hotkey_clear_strokes": "Delete",
+        "hotkey_replay_strokes": "P",
+    }
+    check(
+        all(text(page, f'[data-capture="{key}"]') == label for key, label in hk_defaults.items()),
+        "settings shows all nine default hotkeys: Q / E / R / T / Ctrl+Z / H / Backspace / Delete / P",
+        {key: text(page, f'[data-capture="{key}"]') for key in hk_defaults},
+    )
     hk_fields = page.evaluate(
         """() => Array.from(document.querySelectorAll('.hotkey-field')).map(f => ({
             key: f.dataset.key,
@@ -2554,9 +2678,14 @@ def run_flow(page, state):
             {"key": "hotkey_good", "label": "Хорошо", "aria": "Клавиша оценки «Хорошо»: E. Нажмите, чтобы изменить"},
             {"key": "hotkey_word", "label": "Прослушать слово", "aria": "Клавиша «Прослушать слово»: R. Нажмите, чтобы изменить"},
             {"key": "hotkey_sentence", "label": "Прослушать предложение", "aria": "Клавиша «Прослушать предложение»: T. Нажмите, чтобы изменить"},
+            {"key": "hotkey_undo_rating", "label": "Отменить оценку", "aria": "Клавиша «Отменить оценку»: Ctrl+Z. Нажмите, чтобы изменить"},
+            {"key": "hotkey_hint", "label": "Подсказка Writing", "aria": "Клавиша «Подсказка Writing»: H. Нажмите, чтобы изменить"},
+            {"key": "hotkey_undo_stroke", "label": "Отменить последний штрих Writing", "aria": "Клавиша «Отменить последний штрих Writing»: Backspace. Нажмите, чтобы изменить"},
+            {"key": "hotkey_clear_strokes", "label": "Очистить все клетки Writing", "aria": "Клавиша «Очистить все клетки Writing»: Delete. Нажмите, чтобы изменить"},
+            {"key": "hotkey_replay_strokes", "label": "Повторить порядок черт Writing", "aria": "Клавиша «Повторить порядок черт Writing»: P. Нажмите, чтобы изменить"},
         ]
         and page.locator(".hotkey-field.is-conflict").count() == 0,
-        "settings lists four configurable hotkeys: Снова, Хорошо, Прослушать слово, Прослушать предложение",
+        "settings lists nine configurable hotkeys for every training button action",
         hk_fields,
     )
     check(page.locator("#set-order").count() == 1, "settings has the card order select")
@@ -2723,10 +2852,10 @@ def run_flow(page, state):
         ),
     )
     check(
-        text(page, '[data-capture="hotkey_again"]') == "Q" and text(page, '[data-capture="hotkey_good"]') == "E"
-        and text(page, '[data-capture="hotkey_word"]') == "R" and text(page, '[data-capture="hotkey_sentence"]') == "T"
+        all(text(page, f'[data-capture="{key}"]') == label for key, label in hk_defaults.items())
         and page.locator(".hotkey-field.is-conflict").count() == 0,
-        "defaults button resets all four hotkeys to Q/E/R/T",
+        "defaults button resets all nine hotkeys to Q / E / R / T / Ctrl+Z / H / Backspace / Delete / P",
+        {key: text(page, f'[data-capture="{key}"]') for key in hk_defaults},
     )
 
     # Numeric validation runs before saving and keeps the stored settings.
@@ -2795,80 +2924,168 @@ def run_flow(page, state):
         "conflicting hotkeys are not saved automatically",
         api("/api/settings"),
     )
-    # Restore Again = Q before testing the pinned keys, so the pending set has no duplicates.
+    # Restore Again = Q before the next checks, so the pending set has no duplicates.
     page.click('[data-capture="hotkey_again"]')
     wait_exact(page, '[data-capture="hotkey_again"]', "Нажмите клавишу…")
     page.keyboard.press("q")
     wait_exact(page, '[data-capture="hotkey_again"]', "Q")
     page.wait_for_function("() => document.querySelector('#settings-error').hidden", timeout=5000)
 
-    # Pinned training keys: H (Writing hint) and Z (rating undo) are highlighted and rejected.
-    # Put Good on H: the note explains which fixed shortcut occupies the key.
+    # H is no longer pinned: it belongs to the Writing hint, so assigning it to
+    # Good now highlights both fields as a duplicate pair.
     page.click('[data-capture="hotkey_good"]')
     wait_exact(page, '[data-capture="hotkey_good"]', "Нажмите клавишу…")
     page.keyboard.press("h")
     wait_exact(page, '[data-capture="hotkey_good"]', "H")
-    reserved_note = norm(text(page, '.hotkey-field[data-key="hotkey_good"] .conflict-note'))
+    conflict_state = page.evaluate(
+        """() => ({
+            fields: Array.from(document.querySelectorAll('.hotkey-field.is-conflict')).map(f => f.dataset.key),
+            notes: Array.from(document.querySelectorAll('.hotkey-field.is-conflict .conflict-note')).map(n => n.textContent.trim()),
+        })"""
+    )
     check(
-        page.locator('.hotkey-field[data-key="hotkey_good"].is-conflict').count() == 1
-        and reserved_note == "— клавиша занята: подсказка Writing",
-        "reserved H on Good is highlighted with the «занята: подсказка Writing» note",
-        reserved_note,
+        conflict_state["fields"] == ["hotkey_good", "hotkey_hint"]
+        and conflict_state["notes"] == ["— клавиши совпадают", "— клавиши совпадают"],
+        "H on Good highlights Good and Writing hint as a duplicate pair (H is no longer reserved)",
+        conflict_state,
     )
     wait_visible(page, "#settings-error")
     check(
-        text(page, "#settings-error") == "Клавиша оценки «Хорошо»: клавиша H уже используется (подсказка Writing).",
-        "reserved H is rejected automatically with an error naming the Good button, H and the Writing hint",
+        text(page, "#settings-error") == "Клавиши «Хорошо» и «Подсказка Writing» не должны совпадать.",
+        "duplicate H with Writing hint is rejected automatically with an error naming both actions",
         text(page, "#settings-error"),
     )
-    check(
-        api("/api/settings") == DEFAULT_SETTINGS,
-        "reserved H is not saved automatically",
-        api("/api/settings"),
-    )
-    # Restore Good = E before testing the next pinned key.
+    check(api("/api/settings") == DEFAULT_SETTINGS, "duplicate H with Writing hint is not saved", api("/api/settings"))
     page.click('[data-capture="hotkey_good"]')
     wait_exact(page, '[data-capture="hotkey_good"]', "Нажмите клавишу…")
     page.keyboard.press("e")
     wait_exact(page, '[data-capture="hotkey_good"]', "E")
     page.wait_for_function("() => document.querySelector('#settings-error').hidden", timeout=5000)
-    # Z is pinned for rating undo: it is rejected on the sentence-audio hotkey.
+
+    # Z is not pinned either: plain Z can be assigned and saved like any other key.
     page.click('[data-capture="hotkey_sentence"]')
     wait_exact(page, '[data-capture="hotkey_sentence"]', "Нажмите клавишу…")
     page.keyboard.press("z")
     wait_exact(page, '[data-capture="hotkey_sentence"]', "Z")
-    reserved_note = norm(text(page, '.hotkey-field[data-key="hotkey_sentence"] .conflict-note'))
+    expected_z = settings_with(hotkey_sentence="z")
     check(
-        page.locator('.hotkey-field[data-key="hotkey_sentence"].is-conflict').count() == 1
-        and reserved_note == "— клавиша занята: отмена оценки",
-        "reserved Z on the sentence hotkey is highlighted with the «занята: отмена оценки» note",
-        reserved_note,
-    )
-    wait_visible(page, "#settings-error")
-    check(
-        text(page, "#settings-error") == "Клавиша «Прослушать предложение»: клавиша Z уже используется (отмена оценки).",
-        "reserved Z is rejected automatically with an error naming the sentence-audio hotkey, Z and rating undo",
-        text(page, "#settings-error"),
-    )
-    check(
-        api("/api/settings") == DEFAULT_SETTINGS,
-        "reserved Z is not saved automatically",
+        page.locator(".hotkey-field.is-conflict").count() == 0
+        and wait_settings(expected_z) == expected_z,
+        "Z is not reserved: sentence audio can be assigned to plain Z and saved",
         api("/api/settings"),
     )
-    # Restore the sentence key to T so the checks below start from the default Q/E/R/T.
     page.click('[data-capture="hotkey_sentence"]')
     wait_exact(page, '[data-capture="hotkey_sentence"]', "Нажмите клавишу…")
     page.keyboard.press("t")
     wait_exact(page, '[data-capture="hotkey_sentence"]', "T")
-    page.wait_for_function("() => document.querySelector('#settings-error').hidden", timeout=5000)
+    check(wait_settings(DEFAULT_SETTINGS) == DEFAULT_SETTINGS, "sentence hotkey restored to T", api("/api/settings"))
+
+    # Duplicate validation covers the new Writing/undo actions too: Backspace
+    # (undo stroke), Ctrl+Z (rating undo) and Delete (clear cells) on Good are
+    # rejected with an error naming the colliding pair.
+    for key_name, shown, other_key, other_label, error_text in (
+        ("Backspace", "Backspace", "hotkey_undo_stroke", "Отменить последний штрих Writing",
+         "Клавиши «Хорошо» и «Отменить последний штрих Writing» не должны совпадать."),
+        ("Control+z", "Ctrl+Z", "hotkey_undo_rating", "Отменить оценку",
+         "Клавиши «Хорошо» и «Отменить оценку» не должны совпадать."),
+        ("Delete", "Delete", "hotkey_clear_strokes", "Очистить все клетки Writing",
+         "Клавиши «Хорошо» и «Очистить все клетки Writing» не должны совпадать."),
+    ):
+        page.click('[data-capture="hotkey_good"]')
+        wait_exact(page, '[data-capture="hotkey_good"]', "Нажмите клавишу…")
+        page.keyboard.press(key_name)
+        wait_exact(page, '[data-capture="hotkey_good"]', shown)
+        conflict_state = page.evaluate(
+            """() => ({
+                fields: Array.from(document.querySelectorAll('.hotkey-field.is-conflict')).map(f => f.dataset.key),
+                notes: Array.from(document.querySelectorAll('.hotkey-field.is-conflict .conflict-note')).map(n => n.textContent.trim()),
+            })"""
+        )
+        check(
+            conflict_state["fields"] == ["hotkey_good", other_key]
+            and conflict_state["notes"] == ["— клавиши совпадают", "— клавиши совпадают"],
+            shown + " on Good highlights Good and «" + other_label + "» as a duplicate pair",
+            conflict_state,
+        )
+        wait_visible(page, "#settings-error")
+        check(
+            text(page, "#settings-error") == error_text,
+            "duplicate " + shown + " is rejected automatically with an error naming «Хорошо» and «" + other_label + "»",
+            text(page, "#settings-error"),
+        )
+        check(api("/api/settings") == DEFAULT_SETTINGS, "duplicate " + shown + " is not saved", api("/api/settings"))
+        page.click('[data-capture="hotkey_good"]')
+        wait_exact(page, '[data-capture="hotkey_good"]', "Нажмите клавишу…")
+        page.keyboard.press("e")
+        wait_exact(page, '[data-capture="hotkey_good"]', "E")
+        page.wait_for_function("() => document.querySelector('#settings-error').hidden", timeout=5000)
     check(
         page.locator(".hotkey-field.is-conflict").count() == 0
-        and text(page, '[data-capture="hotkey_again"]') == "Q" and text(page, '[data-capture="hotkey_good"]') == "E"
-        and text(page, '[data-capture="hotkey_word"]') == "R" and text(page, '[data-capture="hotkey_sentence"]') == "T",
-        "no conflict after restoring the defaults Q/E/R/T in the UI",
+        and text(page, '[data-capture="hotkey_good"]') == "E",
+        "no conflict after restoring Good = E in the UI",
     )
 
-    # Escape cancels capture.
+    # Capture accepts named keys, function keys and modifier combos (canonical
+    # modifier order Ctrl, Alt, Shift), including the new Writing/undo actions.
+    combo_cases = [
+        ("hotkey_hint", "F2", "f2", "F2"),
+        ("hotkey_undo_rating", "Control+Shift+u", "ctrl+shift+u", "Ctrl+Shift+U"),
+        ("hotkey_undo_stroke", "Control+Backspace", "ctrl+backspace", "Ctrl+Backspace"),
+        ("hotkey_clear_strokes", "Alt+Delete", "alt+delete", "Alt+Delete"),
+        ("hotkey_replay_strokes", "Shift+Control+z", "ctrl+shift+z", "Ctrl+Shift+Z"),
+    ]
+    expected_combos = {}
+    for field, press, stored, shown in combo_cases:
+        page.click(f'[data-capture="{field}"]')
+        wait_exact(page, f'[data-capture="{field}"]', "Нажмите клавишу…")
+        page.keyboard.press(press)
+        wait_exact(page, f'[data-capture="{field}"]', shown)
+        expected_combos[field] = stored
+        expected_now = settings_with(**expected_combos)
+        check(
+            page.locator(".hotkey-field.is-conflict").count() == 0 and wait_settings(expected_now) == expected_now,
+            f"{field} captures {press} as {stored} and auto-saves it",
+            api("/api/settings"),
+        )
+    check(
+        page.locator("#settings-success").is_visible() and text(page, "#settings-success") == "Сохранено.",
+        "combo hotkeys show the saved status",
+    )
+    page.click("#settings-defaults")
+    check(
+        wait_settings(DEFAULT_SETTINGS) == DEFAULT_SETTINGS
+        and all(text(page, f'[data-capture="{key}"]') == label for key, label in hk_defaults.items())
+        and page.locator(".hotkey-field.is-conflict").count() == 0,
+        "defaults resets the named keys and combos back to Q/E/R/T/Ctrl+Z/H/Backspace/Delete/P",
+        api("/api/settings"),
+    )
+
+    # Capture UX: a bare modifier keeps listening, Escape cancels even with
+    # modifiers, Tab cancels without modifiers, and the error clears on edit.
+    page.click('[data-capture="hotkey_good"]')
+    wait_exact(page, '[data-capture="hotkey_good"]', "Нажмите клавишу…")
+    page.keyboard.press("Shift")
+    check(
+        page.evaluate("() => document.querySelector('[data-capture=\"hotkey_good\"]').classList.contains('is-listening')")
+        and text(page, '[data-capture="hotkey_good"]') == "Нажмите клавишу…",
+        "a bare Shift keeps the key capture listening",
+    )
+    page.keyboard.press("Control+Escape")
+    wait_exact(page, '[data-capture="hotkey_good"]', "E")
+    check(
+        page.evaluate("() => !document.querySelector('[data-capture=\"hotkey_good\"]').classList.contains('is-listening')")
+        and api("/api/settings") == DEFAULT_SETTINGS,
+        "Escape cancels capture even when pressed with Control and keeps E",
+    )
+    page.click('[data-capture="hotkey_good"]')
+    wait_exact(page, '[data-capture="hotkey_good"]', "Нажмите клавишу…")
+    page.keyboard.press("Tab")
+    wait_exact(page, '[data-capture="hotkey_good"]', "E")
+    check(
+        page.evaluate("() => !document.querySelector('[data-capture=\"hotkey_good\"]').classList.contains('is-listening')")
+        and api("/api/settings") == DEFAULT_SETTINGS,
+        "Tab cancels capture without modifiers and keeps E",
+    )
     page.click('[data-capture="hotkey_good"]')
     wait_exact(page, '[data-capture="hotkey_good"]', "Нажмите клавишу…")
     page.keyboard.press("Escape")
@@ -3149,7 +3366,7 @@ def run_flow(page, state):
     )
 
     # ---------------------------------------------------------- 4b. help
-    log("[4b] Help modal with all reference sections (stats, undo button, icon-only audio/zhonga buttons, spoilers, Backspace undo, auto-save)")
+    log("[4b] Help modal with all reference sections (stats, undo button + legacy Z, icon-only audio/zhonga buttons, spoilers, nine configurable hotkeys, Backspace undo, auto-save)")
     page.click("#help-btn")
     wait_visible(page, ".help-modal")
     check(text(page, ".help-modal .modal-head h2") == "Справка", "help modal title")
@@ -3219,8 +3436,11 @@ def run_flow(page, state):
         "ctrl+z" in help_text and "отменить" in help_text and "удаляется из истории" in help_text
         and "на экране «готово»" in help_text
         and "видимая кнопка «отменить оценку» в верхней панели тренировки" in help_text
-        and "отменить последнюю оценку" in help_text,
-        "help explains rating undo with the visible train-bar button, Z / Ctrl+Z and the summary button",
+        and "отменить последнюю оценку" in help_text
+        and "пока отмена оценки не переназначена, также работает z, если клавиша z не назначена другому действию" in help_text
+        and "в пустом поле пиньиня ctrl+z (или другая назначенная клавиша или сочетание отмены оценки, кроме обычной буквы)" in help_text
+        and "обычные буквы в поле просто вводятся" in help_text,
+        "help explains rating undo with the visible train-bar button, legacy Z alias, empty-field rule and the summary button",
     )
     check(
         "по умолчанию r — слово, t — предложение" in help_text
@@ -3261,14 +3481,23 @@ def run_flow(page, state):
         "help explains automatic settings saving and that «По умолчанию» saves defaults immediately",
     )
     check(
-        "для горячих клавиш оценок и прослушивания" in help_text
-        and "«снова», «хорошо», «прослушать слово», «прослушать предложение»" in help_text
-        and "все четыре клавиши не должны совпадать" in help_text
-        and "клавиши h (подсказка writing), z (отмена оценки) и backspace (отмена последней черты writing) закреплены за тренировкой и не переназначаются" in help_text
+        "переназначаются все действия тренировки" in help_text
+        and "«отменить оценку» (по умолчанию ctrl+z)" in help_text
+        and "«подсказка writing» (h)" in help_text
+        and "«отменить последний штрих writing» (backspace)" in help_text
+        and "«очистить все клетки writing» (delete)" in help_text
+        and "«повторить порядок черт writing» (p)" in help_text
+        and "сочетание с ctrl, alt, shift" in help_text
+        and "учитывается физическая клавиша, поэтому русская раскладка не мешает" in help_text
+        and "две настройки не могут совпадать" in help_text
         and "назначенные клавиши показываются прямо на кнопках тренировки" in help_text,
-        "help explains the four configurable hotkeys, their uniqueness, the pinned H/Z/Backspace keys and key labels on buttons",
+        "help explains all nine configurable training hotkeys, combos, physical-key matching, uniqueness and key labels on buttons",
     )
-    check("клавиши r (звук)" not in help_text, "help no longer lists R as a reserved training key")
+    check(
+        "закреплены за тренировкой" not in help_text and "все четыре клавиши не должны совпадать" not in help_text
+        and "для горячих клавиш оценок и прослушивания" not in help_text,
+        "help no longer describes pinned H/Z/Backspace keys or only four configurable hotkeys",
+    )
     check(
         "new_per_day" not in help_text
         and "дневные лимиты" in help_text
@@ -8190,6 +8419,218 @@ def focus_writing(page, state):
         text(page, "#say-btn"),
     )
 
+    # --- Every Writing/undo action bound to a custom key; old keys go inactive ---
+    custom_keys = {
+        "hotkey_undo_rating": "alt+z",
+        "hotkey_hint": "f2",
+        "hotkey_undo_stroke": "ctrl+backspace",
+        "hotkey_clear_strokes": "alt+delete",
+        "hotkey_replay_strokes": "f4",
+    }
+    saved_custom = api("/api/settings", "PUT", custom_keys)
+    check(
+        all(saved_custom.get(key) == value for key, value in custom_keys.items()),
+        "focus[writing]: custom Writing/undo hotkeys save via PUT /api/settings",
+        {key: saved_custom.get(key) for key in custom_keys},
+    )
+    focus_start(page)
+    page.evaluate(
+        """() => {
+            if (!window.HanziWriter || window.__kaiReplaySpy) return;
+            const orig = window.HanziWriter.create;
+            window.__kaiReplayCalls = 0;
+            window.HanziWriter.create = function () {
+                const writer = orig.apply(this, arguments);
+                if (writer && typeof writer.animateCharacter === 'function') {
+                    const animate = writer.animateCharacter.bind(writer);
+                    writer.animateCharacter = function () {
+                        window.__kaiReplayCalls += 1;
+                        return animate.apply(null, arguments);
+                    };
+                }
+                return writer;
+            };
+            window.__kaiReplaySpy = true;
+        }"""
+    )
+    focus_open_deck(page, "writing")
+    wait_visible(page, ".prompt-text")
+    check(
+        text(page, "#hint-btn .tool-key") == "F2"
+        and page.locator("#hint-btn").get_attribute("title") == "Показать подсказку по штрихам (F2)"
+        and text(page, "#undo-stroke .tool-key") == "Ctrl+Backspace"
+        and page.locator("#undo-stroke").get_attribute("title") == "Отменить последний штрих (Ctrl+Backspace)"
+        and text(page, "#clear-all .tool-key") == "Alt+Delete"
+        and page.locator("#clear-all").get_attribute("title") == "Очистить все клетки (Alt+Delete)"
+        and text(page, "#undo-rating kbd.undo-key") == "Alt+Z",
+        "focus[writing]: Writing tool buttons and train-bar undo show the configured keycaps and tooltips",
+        (
+            text(page, "#hint-btn"), page.locator("#undo-stroke").get_attribute("title"),
+            page.locator("#clear-all").get_attribute("title"), text(page, "#undo-rating kbd.undo-key"),
+        ),
+    )
+    pin = page.locator("#pinyin-input")
+    pin.click()
+    page.keyboard.type("y")
+    pin.fill("")
+    # Drawing on a canvas blurs the pinyin input, so the custom hotkey works
+    # immediately after drawing without clicking outside the field.
+    draw_char(page, 0, card["hanzi"][0])
+    blurred_id = page.evaluate("() => (document.activeElement ? document.activeElement.id : '')")
+    check(
+        blurred_id != "pinyin-input"
+        and page.locator('.cell-box[data-cell="0"].has-strokes').count() == 1,
+        "focus[writing]: drawing on a canvas blurs the pinyin field so custom hotkeys apply at once",
+        blurred_id,
+    )
+    page.keyboard.press("h")
+    page.wait_for_timeout(150)
+    check(
+        page.locator("#cells.has-hint").count() == 0
+        and page.locator(".cell-hint svg.hint-svg path").count() == 0,
+        "focus[writing]: the old H hint key is inactive after hint was rebound to F2",
+    )
+    page.keyboard.press("F2")
+    page.wait_for_selector("#cells.has-hint", timeout=5000)
+    page.wait_for_function("() => document.querySelectorAll('.cell-hint svg.hint-svg path').length === 1", timeout=3000)
+    check(
+        page.locator(".cell-hint svg.hint-svg path").count() == 1
+        and page.locator('.cell-box[data-cell="0"].has-strokes').count() == 1
+        and page.locator("#hint-btn").get_attribute("title") == "Все черты подсказки показаны",
+        "focus[writing]: F2 opens the next hint stroke while the drawn stroke stays",
+    )
+    page.keyboard.press("Backspace")
+    page.wait_for_timeout(150)
+    check(
+        page.locator('.cell-box[data-cell="0"].has-strokes').count() == 1
+        and page.locator("#undo-stroke").is_enabled(),
+        "focus[writing]: plain Backspace is inactive after stroke undo was rebound to Ctrl+Backspace",
+    )
+    page.keyboard.press("Control+Backspace")
+    check(
+        page.locator('.cell-box[data-cell="0"].has-strokes').count() == 0
+        and page.locator("#undo-stroke").is_disabled()
+        and page.locator("#cells.has-hint").count() == 1,
+        "focus[writing]: Ctrl+Backspace undoes the last drawn stroke and keeps the hint",
+    )
+    draw_char(page, 0, card["hanzi"][0])
+    page.keyboard.press("Delete")
+    page.wait_for_timeout(150)
+    check(
+        page.locator('.cell-box[data-cell="0"].has-strokes').count() == 1,
+        "focus[writing]: plain Delete is inactive after clear was rebound to Alt+Delete",
+    )
+    page.keyboard.press("Alt+Delete")
+    check(
+        page.locator(".cell-box.has-strokes").count() == 0
+        and page.locator("#clear-all").is_disabled()
+        and page.locator("#cells.has-hint").count() == 1,
+        "focus[writing]: Alt+Delete clears drawn ink and keeps the hint",
+    )
+    page.click("#reveal-btn")
+    wait_visible(page, "#answer-panel")
+    page.wait_for_selector(".writer-box svg", timeout=15000)
+    page.wait_for_timeout(900)
+    replay_before = page.evaluate("() => window.__kaiReplayCalls || 0")
+    page.keyboard.press("p")
+    page.wait_for_timeout(200)
+    replay_old = page.evaluate("() => window.__kaiReplayCalls || 0")
+    page.keyboard.press("F4")
+    page.wait_for_timeout(200)
+    replay_new = page.evaluate("() => window.__kaiReplayCalls || 0")
+    check(
+        replay_old == replay_before and replay_new == replay_before + 1,
+        "focus[writing]: old P no longer replays strokes; custom F4 replays the stroke order",
+        (replay_before, replay_old, replay_new),
+    )
+    # Good is still E; Alt+Z in the auto-focused empty pinyin field undoes it.
+    cards_focus = api("/api/cards?deck_id=1")["cards"]
+    page.keyboard.press("e")
+    wait_exact(page, ".prompt-text", cards_focus[1]["ru"])
+    page.wait_for_function("() => document.activeElement && document.activeElement.id === 'pinyin-input'", timeout=3000)
+    check(
+        page.locator("#undo-rating").is_enabled() and text(page, "#undo-rating kbd.undo-key") == "Alt+Z",
+        "focus[writing]: after Good the train-bar undo is enabled and shows the custom Alt+Z keycap",
+    )
+    page.keyboard.press("Alt+z")
+    wait_exact(page, ".prompt-text", card["ru"])
+    wait_visible(page, "#answer-panel")
+    reviews_custom = db_query("SELECT COUNT(*) AS n FROM reviews WHERE mode = 'writing'")[0]["n"]
+    check(
+        page.locator("#undo-rating").is_disabled() and reviews_custom == 0,
+        "focus[writing]: Alt+Z works inside the empty auto-focused pinyin field and removes the review",
+        reviews_custom,
+    )
+    page.keyboard.press("e")
+    wait_exact(page, ".prompt-text", cards_focus[1]["ru"])
+    # The next card focuses its pinyin field after a short delay; wait for it,
+    # then click the prompt to move focus outside any text field.
+    page.wait_for_function("() => document.activeElement && document.activeElement.id === 'pinyin-input'", timeout=3000)
+    page.locator(".prompt-text").click()
+    page.wait_for_function("() => !document.activeElement || document.activeElement.id !== 'pinyin-input'", timeout=3000)
+    page.keyboard.press("Control+z")
+    page.wait_for_timeout(150)
+    page.keyboard.press("z")
+    page.wait_for_timeout(150)
+    check(
+        norm(text(page, ".prompt-text")) == cards_focus[1]["ru"]
+        and page.locator("#pinyin-input").input_value() == ""
+        and page.locator("#undo-rating").is_enabled()
+        and db_query("SELECT COUNT(*) AS n FROM reviews WHERE mode = 'writing'")[0]["n"] == 1,
+        "focus[writing]: old Ctrl+Z and legacy plain Z do nothing after rating undo was rebound to Alt+Z",
+        (norm(text(page, ".prompt-text")), page.locator("#pinyin-input").input_value()),
+    )
+    page.keyboard.press("Alt+z")
+    wait_exact(page, ".prompt-text", card["ru"])
+    wait_visible(page, "#answer-panel")
+    check(
+        page.locator("#undo-rating").is_disabled()
+        and db_query("SELECT COUNT(*) AS n FROM reviews WHERE mode = 'writing'")[0]["n"] == 0,
+        "focus[writing]: Alt+Z outside the field undoes the rating back to a clean card",
+    )
+
+    # --- Legacy plain Z alias is off while another action owns Z ---
+    claimed_z = api("/api/settings", "PUT", {
+        "hotkey_undo_rating": "ctrl+z",
+        "hotkey_hint": "h",
+        "hotkey_undo_stroke": "backspace",
+        "hotkey_clear_strokes": "delete",
+        "hotkey_replay_strokes": "p",
+        "hotkey_sentence": "z",
+    })
+    check(
+        claimed_z.get("hotkey_sentence") == "z" and claimed_z.get("hotkey_undo_rating") == "ctrl+z"
+        and claimed_z.get("hotkey_hint") == "h" and claimed_z.get("hotkey_undo_stroke") == "backspace",
+        "focus[writing]: Z can be assigned to sentence audio while undo stays on Ctrl+Z",
+        {key: claimed_z.get(key) for key in ("hotkey_sentence", "hotkey_undo_rating")},
+    )
+    focus_start(page)
+    focus_open_deck(page, "writing")
+    wait_exact(page, ".prompt-text", card["ru"])
+    page.click("#reveal-btn")
+    wait_visible(page, "#answer-panel")
+    page.keyboard.press("e")
+    wait_exact(page, ".prompt-text", cards_focus[1]["ru"])
+    page.wait_for_function("() => document.activeElement && document.activeElement.id === 'pinyin-input'", timeout=3000)
+    page.locator(".prompt-text").click()
+    page.wait_for_function("() => !document.activeElement || document.activeElement.id !== 'pinyin-input'", timeout=3000)
+    page.keyboard.press("z")
+    page.wait_for_timeout(150)
+    check(
+        norm(text(page, ".prompt-text")) == cards_focus[1]["ru"]
+        and page.locator("#pinyin-input").input_value() == ""
+        and page.locator("#undo-rating").is_enabled(),
+        "focus[writing]: plain Z no longer undoes a rating when Z is assigned to sentence audio",
+        (norm(text(page, ".prompt-text")), page.locator("#pinyin-input").input_value()),
+    )
+    page.keyboard.press("Control+z")
+    wait_exact(page, ".prompt-text", card["ru"])
+    wait_visible(page, "#answer-panel")
+    check(
+        db_query("SELECT COUNT(*) AS n FROM reviews WHERE mode = 'writing'")[0]["n"] == 0,
+        "focus[writing]: Ctrl+Z still undoes the rating while sentence audio owns plain Z",
+    )
+
 
 def focus_settings(page, state):
     log("  focus[settings] -> " + BASE)
@@ -8197,9 +8638,9 @@ def focus_settings(page, state):
     nav(page, "settings")
     wait_visible(page, "#settings-form")
     check(
-        page.locator('meta[name="kai-version"]').get_attribute("content") == "1.2.1"
-        and text(page, "#settings-version") == "Kai · версия 1.2.1",
-        "focus[settings]: app version 1.2.1 is shown",
+        page.locator('meta[name="kai-version"]').get_attribute("content") == "1.2.2"
+        and text(page, "#settings-version") == "Kai · версия 1.2.2",
+        "focus[settings]: app version 1.2.2 is shown",
     )
     check(
         page.locator("#settings-save").count() == 0
@@ -8398,6 +8839,13 @@ def focus_help(page, state):
         ("после показа правильного ответа замочек открывается автоматически", "lock auto-unlock after reveal"),
         ("на следующей карточке иероглифы снова заблокированы", "lock resets on the next card"),
         ("клавишей backspace", "Backspace stroke undo"),
+        ("переназначаются все действия тренировки", "all training actions are rebindable"),
+        ("«подсказка writing» (h)", "Writing hint hotkey"),
+        ("«отменить последний штрих writing» (backspace)", "Writing stroke undo hotkey"),
+        ("«очистить все клетки writing» (delete)", "Writing clear hotkey"),
+        ("«повторить порядок черт writing» (p)", "Writing replay hotkey"),
+        ("«отменить оценку» (по умолчанию ctrl+z)", "rating undo hotkey"),
+        ("пока отмена оценки не переназначена, также работает z", "legacy plain Z alias"),
         ("все изменения сохраняются автоматически сразу после изменения настройки", "automatic settings saving"),
         ("маленькая кнопка с иконкой zhonga.ru", "zhonga.ru icon button"),
     ):

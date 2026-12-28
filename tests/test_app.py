@@ -59,6 +59,11 @@ DEFAULT_SETTINGS = {
     "hotkey_good": "e",
     "hotkey_word": "r",
     "hotkey_sentence": "t",
+    "hotkey_undo_rating": "ctrl+z",
+    "hotkey_hint": "h",
+    "hotkey_undo_stroke": "backspace",
+    "hotkey_clear_strokes": "delete",
+    "hotkey_replay_strokes": "p",
     "card_order": "random",
     "example_rate": 0.75,
     "context_spoiler": False,
@@ -1999,20 +2004,56 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(len(self.client.get("/api/stats?days=999").get_json()["daily"]), 365)
         self.assertEqual(len(self.client.get("/api/stats?days=abc").get_json()["daily"]), 30)
 
-    def test_reserved_training_hotkeys_cannot_be_assigned(self):
-        fields = ("hotkey_again", "hotkey_good", "hotkey_word", "hotkey_sentence")
-        for key in ("h", "z", "H", "Z"):
-            for field in fields:
-                res = self.client.put("/api/settings", json={field: key})
-                self.assertEqual(res.status_code, 400, (field, key))
-                message = res.get_json()["error"]
-                self.assertIn("уже используется", message)
-                self.assertIn("подсказка Writing" if key.lower() == "h" else "отмена оценки", message)
-        saved = self.client.get("/api/settings").get_json()
+    def test_all_training_hotkeys_are_configurable(self):
+        defaults = self.client.get("/api/settings").get_json()
         self.assertEqual(
-            (saved["hotkey_again"], saved["hotkey_good"], saved["hotkey_word"], saved["hotkey_sentence"]),
-            ("q", "e", "r", "t"),
+            {key: defaults[key] for key in (
+                "hotkey_again", "hotkey_good", "hotkey_word", "hotkey_sentence",
+                "hotkey_undo_rating", "hotkey_hint", "hotkey_undo_stroke",
+                "hotkey_clear_strokes", "hotkey_replay_strokes",
+            )},
+            {
+                "hotkey_again": "q",
+                "hotkey_good": "e",
+                "hotkey_word": "r",
+                "hotkey_sentence": "t",
+                "hotkey_undo_rating": "ctrl+z",
+                "hotkey_hint": "h",
+                "hotkey_undo_stroke": "backspace",
+                "hotkey_clear_strokes": "delete",
+                "hotkey_replay_strokes": "p",
+            },
         )
+        # Previously fixed keys (H and Z) now belong to configurable actions,
+        # so assigning them elsewhere is an ordinary duplicate-key error.
+        for payload, expected in (
+            (
+                {"hotkey_good": "H"},
+                "Клавиши «Хорошо» и «Подсказка Writing» не должны совпадать.",
+            ),
+            (
+                {"hotkey_sentence": "Backspace"},
+                "Клавиши «Прослушать предложение» и «Отменить последний штрих Writing» не должны совпадать.",
+            ),
+            (
+                {"hotkey_word": "Delete"},
+                "Клавиши «Прослушать слово» и «Очистить все клетки Writing» не должны совпадать.",
+            ),
+            (
+                {"hotkey_again": "P"},
+                "Клавиши «Снова» и «Повторить порядок черт Writing» не должны совпадать.",
+            ),
+            (
+                {"hotkey_hint": "Ctrl+Z"},
+                "Клавиши «Отменить оценку» и «Подсказка Writing» не должны совпадать.",
+            ),
+        ):
+            with self.subTest(payload=payload):
+                res = self.client.put("/api/settings", json=payload)
+                self.assertEqual(res.status_code, 400)
+                self.assertEqual(res.get_json(), {"error": expected})
+        saved = self.client.get("/api/settings").get_json()
+        self.assertEqual(saved, defaults)
         # R is no longer fixed: it can move to a rating button once the word
         # audio key gets another free key in the same update.
         res = self.client.put("/api/settings", json={"hotkey_again": "r"})
@@ -2020,16 +2061,84 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(
             res.get_json(), {"error": "Клавиши «Снова» и «Прослушать слово» не должны совпадать."}
         )
+        # Plain Z is free now that rating undo defaults to Ctrl+Z.
+        ok = self.client.put("/api/settings", json={"hotkey_word": "z"})
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(ok.get_json()["hotkey_word"], "z")
         ok = self.client.put(
             "/api/settings",
-            json={"hotkey_again": "r", "hotkey_good": "k", "hotkey_word": "f", "hotkey_sentence": "g"},
+            json={
+                "hotkey_again": "r",
+                "hotkey_good": "k",
+                "hotkey_word": "f",
+                "hotkey_sentence": "g",
+                "hotkey_undo_rating": "Ctrl + Shift + Z",
+                "hotkey_hint": "F2",
+                "hotkey_undo_stroke": "Ctrl+Backspace",
+                "hotkey_clear_strokes": "Alt+Delete",
+                "hotkey_replay_strokes": "Space",
+            },
+        )
+        # Space/Enter cannot be captured as custom hotkeys; everything else
+        # canonicalizes to the stored form.
+        self.assertEqual(ok.status_code, 400)
+        self.assertEqual(
+            ok.get_json(),
+            {"error": "Клавиша «Повторить порядок черт Writing»: назначьте клавишу или сочетание клавиш (например, Q, Backspace или Ctrl+Z)."},
+        )
+        ok = self.client.put(
+            "/api/settings",
+            json={
+                "hotkey_again": "r",
+                "hotkey_good": "k",
+                "hotkey_word": "f",
+                "hotkey_sentence": "g",
+                "hotkey_undo_rating": "Ctrl + Shift + Z",
+                "hotkey_hint": "F2",
+                "hotkey_undo_stroke": "Ctrl+Backspace",
+                "hotkey_clear_strokes": "Alt+Delete",
+                "hotkey_replay_strokes": "Shift+Alt+P",
+            },
         )
         self.assertEqual(ok.status_code, 200)
         body = ok.get_json()
         self.assertEqual(
-            (body["hotkey_again"], body["hotkey_good"], body["hotkey_word"], body["hotkey_sentence"]),
-            ("r", "k", "f", "g"),
+            {key: body[key] for key in (
+                "hotkey_again", "hotkey_good", "hotkey_word", "hotkey_sentence",
+                "hotkey_undo_rating", "hotkey_hint", "hotkey_undo_stroke",
+                "hotkey_clear_strokes", "hotkey_replay_strokes",
+            )},
+            {
+                "hotkey_again": "r",
+                "hotkey_good": "k",
+                "hotkey_word": "f",
+                "hotkey_sentence": "g",
+                "hotkey_undo_rating": "ctrl+shift+z",
+                "hotkey_hint": "f2",
+                "hotkey_undo_stroke": "ctrl+backspace",
+                "hotkey_clear_strokes": "alt+delete",
+                "hotkey_replay_strokes": "alt+shift+p",
+            },
         )
+        # Canonical duplicates are rejected even when written differently.
+        dup = self.client.put("/api/settings", json={"hotkey_hint": "ALT+DELETE"})
+        self.assertEqual(dup.status_code, 400)
+        self.assertEqual(
+            dup.get_json(),
+            {"error": "Клавиши «Подсказка Writing» и «Очистить все клетки Writing» не должны совпадать."},
+        )
+        for payload in (
+            {"hotkey_hint": "ctrl+"},
+            {"hotkey_hint": "ctrl+ctrl+z"},
+            {"hotkey_hint": "meta+z"},
+            {"hotkey_hint": "ctrl+escape"},
+            {"hotkey_hint": "f13"},
+            {"hotkey_hint": "enter"},
+            {"hotkey_replay_strokes": "+"},
+        ):
+            with self.subTest(payload=payload):
+                self.assertEqual(self.client.put("/api/settings", json=payload).status_code, 400)
+        self.assertEqual(self.client.get("/api/settings").get_json()["hotkey_undo_stroke"], "ctrl+backspace")
 
     # ---- daily limits, suspended cards and leeches
     def test_daily_limits_queue_and_metadata(self):
@@ -2761,6 +2870,11 @@ class ApiTests(unittest.TestCase):
             "hotkey_good": "d",
             "hotkey_word": "r",
             "hotkey_sentence": "t",
+            "hotkey_undo_rating": "ctrl+z",
+            "hotkey_hint": "h",
+            "hotkey_undo_stroke": "backspace",
+            "hotkey_clear_strokes": "delete",
+            "hotkey_replay_strokes": "p",
             "card_order": "reverse",
             "example_rate": 0.5,
             "context_spoiler": False,
@@ -2794,6 +2908,21 @@ class ApiTests(unittest.TestCase):
             {"hotkey_word": 7},
             {"hotkey_sentence": None},
             {"hotkey_sentence": "tt"},
+            {"hotkey_undo_rating": ""},
+            {"hotkey_undo_rating": "ctrl+"},
+            {"hotkey_undo_rating": "ctrl+ctrl+z"},
+            {"hotkey_undo_rating": "meta+z"},
+            {"hotkey_undo_rating": "enter"},
+            {"hotkey_hint": 5},
+            {"hotkey_hint": "f13"},
+            {"hotkey_undo_stroke": None},
+            {"hotkey_undo_stroke": "shift+"},
+            {"hotkey_undo_stroke": "ctrl+ctrl+backspace"},
+            {"hotkey_clear_strokes": []},
+            {"hotkey_clear_strokes": "delete+delete"},
+            {"hotkey_replay_strokes": 0},
+            {"hotkey_replay_strokes": " "},
+            {"hotkey_replay_strokes": "pp"},
             {"font": "comic sans"},
             {"font": "Cambria"},
             {"font": ""},
@@ -2867,11 +2996,19 @@ class ApiTests(unittest.TestCase):
             ),
             (
                 {"hotkey_word": "H"},
-                "Клавиша «Прослушать слово»: клавиша H уже используется (подсказка Writing).",
+                "Клавиши «Прослушать слово» и «Подсказка Writing» не должны совпадать.",
             ),
             (
-                {"hotkey_sentence": "z"},
-                "Клавиша «Прослушать предложение»: клавиша Z уже используется (отмена оценки).",
+                {"hotkey_sentence": "Backspace"},
+                "Клавиши «Прослушать предложение» и «Отменить последний штрих Writing» не должны совпадать.",
+            ),
+            (
+                {"hotkey_undo_rating": "h"},
+                "Клавиши «Отменить оценку» и «Подсказка Writing» не должны совпадать.",
+            ),
+            (
+                {"hotkey_clear_strokes": "p"},
+                "Клавиши «Очистить все клетки Writing» и «Повторить порядок черт Writing» не должны совпадать.",
             ),
             ({"example_rate": 0.9}, "Выберите скорость озвучки предложений из списка."),
             (
@@ -3035,6 +3172,11 @@ class ApiTests(unittest.TestCase):
                 "hotkey_good": "e",
                 "hotkey_word": "r",
                 "hotkey_sentence": "t",
+                "hotkey_undo_rating": "ctrl+z",
+                "hotkey_hint": "h",
+                "hotkey_undo_stroke": "backspace",
+                "hotkey_clear_strokes": "delete",
+                "hotkey_replay_strokes": "p",
                 "card_order": "random",
                 "example_rate": 0.75,
                 "context_spoiler": False,
@@ -3052,6 +3194,8 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(
             keys,
             {"theme", "font", "hotkey_again", "hotkey_good", "hotkey_word", "hotkey_sentence",
+             "hotkey_undo_rating", "hotkey_hint", "hotkey_undo_stroke",
+             "hotkey_clear_strokes", "hotkey_replay_strokes",
              "card_order", "example_rate", "context_spoiler", "context_spoiler_pinyin",
              "new_limit", "review_limit", "leech_threshold"},
         )
@@ -3123,6 +3267,47 @@ class ApiTests(unittest.TestCase):
             (ok.get_json()["hotkey_again"], ok.get_json()["hotkey_good"], ok.get_json()["hotkey_word"], ok.get_json()["hotkey_sentence"]),
             ("t", "s", "u", "i"),
         )
+
+    def test_legacy_new_hotkeys_get_free_defaults_when_occupied(self):
+        # Upgrading from 1.2.1 adds five new hotkey rows.  A legacy binding may
+        # occupy one of their defaults (e.g. H on Good or P on word audio), so
+        # the new actions receive the next free key without duplicates.
+        conn = sqlite3.connect(self.db_path)
+        with conn:
+            conn.execute(
+                "DELETE FROM settings WHERE key IN ('hotkey_undo_rating', 'hotkey_hint', "
+                "'hotkey_undo_stroke', 'hotkey_clear_strokes', 'hotkey_replay_strokes')"
+            )
+            conn.execute("UPDATE settings SET value = 'h' WHERE key = 'hotkey_good'")
+            conn.execute("UPDATE settings SET value = 'p' WHERE key = 'hotkey_word'")
+        conn.close()
+        app2 = create_app(db_path=self.db_path)
+        client2 = app2.test_client()
+        settings = client2.get("/api/settings").get_json()
+        self.assertEqual(settings["hotkey_good"], "h")
+        self.assertEqual(settings["hotkey_word"], "p")
+        self.assertEqual(settings["hotkey_sentence"], "t")
+        self.assertEqual(settings["hotkey_undo_rating"], "ctrl+z")
+        self.assertEqual(settings["hotkey_hint"], "s")
+        self.assertEqual(settings["hotkey_undo_stroke"], "backspace")
+        self.assertEqual(settings["hotkey_clear_strokes"], "delete")
+        self.assertEqual(settings["hotkey_replay_strokes"], "g")
+        values = [settings[key] for key, _label in app_module.HOTKEY_LABELS]
+        self.assertEqual(len(values), len(set(values)))
+        # Garbled stored values for new hotkeys fall back to valid defaults.
+        conn = sqlite3.connect(self.db_path)
+        with conn:
+            conn.execute("UPDATE settings SET value = 'ctrl+ctrl+z' WHERE key = 'hotkey_undo_rating'")
+            conn.execute("UPDATE settings SET value = 'enter' WHERE key = 'hotkey_undo_stroke'")
+        conn.close()
+        app3 = create_app(db_path=self.db_path)
+        settings3 = app3.test_client().get("/api/settings").get_json()
+        self.assertEqual(settings3["hotkey_undo_rating"], "ctrl+z")
+        self.assertEqual(settings3["hotkey_undo_stroke"], "backspace")
+        saved = app3.test_client().put("/api/settings", json={"theme": "teal"}).get_json()
+        self.assertEqual(saved["hotkey_hint"], "s")
+        self.assertEqual(saved["hotkey_replay_strokes"], "g")
+        self.assertEqual(app3.test_client().get("/api/settings").get_json(), saved)
 
     # ---- statistics tab
     def test_stats_endpoint_and_asset_exist(self):
@@ -3230,6 +3415,13 @@ class ApiTests(unittest.TestCase):
             for key in ("p", "d", "r", "dec"):
                 if key in entry:
                     self.assertTrue(isinstance(entry[key], str) and entry[key], (ch, key))
+            meaning = entry.get("d", "")
+            tokens = [
+                token.strip().casefold().replace("ё", "е")
+                for token in re.split(r"[;,]", meaning)
+                if token.strip()
+            ]
+            self.assertEqual(len(tokens), len(set(tokens)), (ch, meaning))
         # A few dozen rare glyphs have no meaning/reading in the source dictionary.
         self.assertGreater(sum(1 for entry in comps.values() if entry.get("p")), 9500)
         self.assertGreater(sum(1 for entry in comps.values() if entry.get("d")), 9500)
@@ -3361,7 +3553,20 @@ class ApiTests(unittest.TestCase):
         nested_parent = self.client.get("/api/components/" + urllib.parse.quote("你")).get_json()
         self.assertEqual([c["char"] for c in nested_parent["components"]], ["亻", "尔"])
         self.assertTrue(nested_parent["components"][0]["meaning"])
+        self.assertEqual(nested_parent["components"][0]["meaning"], "человек; люди")
         self.assertTrue(nested_parent["components"][1]["decomposable"])
+        # Duplicate gloss tokens from machine translation are removed while the
+        # original sense groups are kept.
+        ren = self.client.get("/api/components/" + urllib.parse.quote("亻")).get_json()
+        self.assertEqual(ren["meaning"], "человек; люди")
+        gu = self.client.get("/api/components/" + urllib.parse.quote("故")).get_json()
+        self.assertEqual(gu["meaning"], "причина; событие, пример")
+        zuo = self.client.get("/api/components/" + urllib.parse.quote("做")).get_json()
+        self.assertEqual(zuo["meaning"], "работать, делать; действовать")
+        self.assertEqual([c["char"] for c in zuo["components"]], ["亻", "故"])
+        self.assertEqual([c["meaning"] for c in zuo["components"]], ["человек; люди", "причина; событие, пример"])
+        self.assertEqual(app_module.dedupe_meaning("  Человек, человек;  ЛЮДИ; человек; ёлка, елка  "), "Человек; ЛЮДИ; ёлка")
+        self.assertEqual(app_module.dedupe_meaning(" , ; "), "")
         nested = self.client.get("/api/components/" + urllib.parse.quote("尔")).get_json()
         self.assertEqual([c["char"] for c in nested["components"]], ["⺈", "小"])
         self.assertEqual(nested["operator_label"], "сверху и снизу")
@@ -4417,6 +4622,11 @@ class ApiTests(unittest.TestCase):
                 "hotkey_good": "s",
                 "hotkey_word": "j",
                 "hotkey_sentence": "y",
+                "hotkey_undo_rating": "ctrl+z",
+                "hotkey_hint": "h",
+                "hotkey_undo_stroke": "backspace",
+                "hotkey_clear_strokes": "delete",
+                "hotkey_replay_strokes": "p",
                 "card_order": "reverse",
                 "example_rate": 0.5,
                 "context_spoiler": False,
@@ -4496,6 +4706,11 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(settings["hotkey_good"], "s")
             self.assertEqual(settings["hotkey_word"], "r")
             self.assertEqual(settings["hotkey_sentence"], "t")
+            self.assertEqual(settings["hotkey_undo_rating"], "ctrl+z")
+            self.assertEqual(settings["hotkey_hint"], "h")
+            self.assertEqual(settings["hotkey_undo_stroke"], "backspace")
+            self.assertEqual(settings["hotkey_clear_strokes"], "delete")
+            self.assertEqual(settings["hotkey_replay_strokes"], "p")
             self.assertEqual(settings["new_limit"], "5")
             self.assertEqual(settings["review_limit"], "40")
             self.assertEqual(settings["leech_threshold"], "3")
@@ -4680,7 +4895,8 @@ class ApiTests(unittest.TestCase):
         with conn:
             conn.execute(
                 "DELETE FROM settings WHERE key IN ('leech_threshold', 'new_limit', 'review_limit', "
-                "'hotkey_word', 'hotkey_sentence')"
+                "'hotkey_word', 'hotkey_sentence', 'hotkey_undo_rating', 'hotkey_hint', "
+                "'hotkey_undo_stroke', 'hotkey_clear_strokes', 'hotkey_replay_strokes')"
             )
         conn.close()
         res = self.client.post(f"/api/backups/{good['name']}/restore")
@@ -4692,6 +4908,11 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(settings["font"], "georgia")
         self.assertEqual(settings["hotkey_word"], "r")
         self.assertEqual(settings["hotkey_sentence"], "t")
+        self.assertEqual(settings["hotkey_undo_rating"], "ctrl+z")
+        self.assertEqual(settings["hotkey_hint"], "h")
+        self.assertEqual(settings["hotkey_undo_stroke"], "backspace")
+        self.assertEqual(settings["hotkey_clear_strokes"], "delete")
+        self.assertEqual(settings["hotkey_replay_strokes"], "p")
         self.assertEqual(settings["new_limit"], 0)
         self.assertEqual(settings["review_limit"], 0)
         self.assertEqual(settings["leech_threshold"], 8)

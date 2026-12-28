@@ -69,7 +69,7 @@ BASE_DIR = (
         else Path(__file__).resolve().parent
     )
 )
-APP_VERSION = (os.environ.get("KAI_VERSION") or "1.2.1").strip()
+APP_VERSION = (os.environ.get("KAI_VERSION") or "1.2.2").strip()
 DATA_DIR = BASE_DIR / "data"
 DEFAULT_DB = DATA_DIR / "app.db"
 VENDOR_DIR = BASE_DIR / "static" / "vendor"
@@ -100,18 +100,27 @@ ALLOWED_FONTS = (
 )
 ALLOWED_THEMES = ("violet", "blue", "teal", "green", "rose", "amber")
 ALLOWED_EXAMPLE_RATES = (0.5, 0.75, 1.0)
-# Fixed training shortcuts that cannot be reassigned to configurable hotkeys.
-RESERVED_HOTKEYS: dict[str, str] = {
-    "h": "подсказка Writing",
-    "z": "отмена оценки",
-}
+# Every training action with its own button has a rebindable keyboard shortcut.
+# Values are canonical strings such as "q", "backspace" or "ctrl+z".
 HOTKEY_LABELS: tuple[tuple[str, str], ...] = (
     ("hotkey_again", "Снова"),
     ("hotkey_good", "Хорошо"),
     ("hotkey_word", "Прослушать слово"),
     ("hotkey_sentence", "Прослушать предложение"),
+    ("hotkey_undo_rating", "Отменить оценку"),
+    ("hotkey_hint", "Подсказка Writing"),
+    ("hotkey_undo_stroke", "Отменить последний штрих Writing"),
+    ("hotkey_clear_strokes", "Очистить все клетки Writing"),
+    ("hotkey_replay_strokes", "Повторить порядок черт Writing"),
 )
-HOTKEY_FALLBACKS = ("t", "s", "g", "f", "k", "l", "y", "u", "i", "o", "p", "b", "v", "c", "n", "m", "x", "j", "w")
+HOTKEY_MODIFIERS = ("ctrl", "alt", "shift")
+HOTKEY_NAMED_KEYS = ("backspace", "delete", "insert", "home", "end", "pageup", "pagedown") + tuple(
+    f"f{i}" for i in range(1, 13)
+)
+HOTKEY_FALLBACKS = (
+    "t", "s", "g", "f", "k", "l", "y", "u", "i", "o", "p", "b", "v", "c",
+    "n", "m", "x", "j", "w", "a", "d", "h", "q", "e", "r", "z",
+)
 DEFAULT_SETTINGS: dict[str, Any] = {
     "theme": "violet",
     "font": "bahnschrift",
@@ -119,6 +128,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "hotkey_good": "e",
     "hotkey_word": "r",
     "hotkey_sentence": "t",
+    "hotkey_undo_rating": "ctrl+z",
+    "hotkey_hint": "h",
+    "hotkey_undo_stroke": "backspace",
+    "hotkey_clear_strokes": "delete",
+    "hotkey_replay_strokes": "p",
     "card_order": "random",
     "example_rate": 0.75,
     "context_spoiler": False,
@@ -138,6 +152,44 @@ CJK_ANY_RE = re.compile(r"[\u3400-\u9fff]")
 PINYIN_CHARS_RE = re.compile(
     r"^[A-Za-züÜāáǎàōóǒòēéěèīíǐìūúǔùǖǘǚǜńňǹḿ\s'’\-]+$"
 )
+
+
+def canonical_hotkey(value: Any) -> str | None:
+    """Return the canonical hotkey string or None if it cannot be bound.
+
+    A hotkey is either one printable non-space character, a named editing key
+    (Backspace, Delete, Insert, Home, End, PageUp, PageDown) or one of those
+    keys combined with Ctrl, Alt and/or Shift in that canonical order, e.g.
+    ``"ctrl+z"`` or ``"shift+backspace"``.
+    """
+    if not isinstance(value, str):
+        return None
+    raw = value.strip().lower()
+    if not raw:
+        return None
+    if raw in HOTKEY_NAMED_KEYS:
+        return raw
+    if len(raw) == 1:
+        if raw == "+" or raw.isspace() or ord(raw) < 33:
+            return None
+        return raw
+    if "+" not in raw:
+        return None
+    parts = [part.strip() for part in raw.split("+")]
+    if len(parts) < 2 or any(not part for part in parts):
+        return None
+    modifiers = parts[:-1]
+    key = parts[-1]
+    if any(mod not in HOTKEY_MODIFIERS for mod in modifiers):
+        return None
+    if len(set(modifiers)) != len(modifiers):
+        return None
+    if key not in HOTKEY_NAMED_KEYS:
+        if len(key) != 1 or key == "+" or key.isspace() or ord(key) < 33:
+            return None
+    ordered = [mod for mod in HOTKEY_MODIFIERS if mod in modifiers]
+    return "+".join(ordered + [key])
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -678,33 +730,37 @@ def load_settings(conn: sqlite3.Connection) -> dict[str, Any]:
         leech_threshold = DEFAULT_SETTINGS["leech_threshold"]
     if not LEECH_THRESHOLD_MIN <= leech_threshold <= LEECH_THRESHOLD_MAX:
         leech_threshold = DEFAULT_SETTINGS["leech_threshold"]
-    again_hotkey = str(raw.get("hotkey_again", DEFAULT_SETTINGS["hotkey_again"])).lower()
-    good_hotkey = str(raw.get("hotkey_good", DEFAULT_SETTINGS["hotkey_good"])).lower()
-    # Word/sentence audio hotkeys arrived later; older databases and backups
-    # have no rows for them (or an old rating key may occupy the default T).
-    taken = {again_hotkey, good_hotkey}
-    word_hotkey = str(raw.get("hotkey_word", DEFAULT_SETTINGS["hotkey_word"])).lower()
-    if len(word_hotkey) != 1 or word_hotkey.isspace() or word_hotkey in taken or word_hotkey in RESERVED_HOTKEYS:
-        word_hotkey = next(
-            (key for key in (DEFAULT_SETTINGS["hotkey_word"],) + HOTKEY_FALLBACKS
-             if key not in taken and key not in RESERVED_HOTKEYS),
-            DEFAULT_SETTINGS["hotkey_word"],
-        )
-    taken.add(word_hotkey)
-    sentence_hotkey = str(raw.get("hotkey_sentence", DEFAULT_SETTINGS["hotkey_sentence"])).lower()
-    if len(sentence_hotkey) != 1 or sentence_hotkey.isspace() or sentence_hotkey in taken or sentence_hotkey in RESERVED_HOTKEYS:
-        sentence_hotkey = next(
-            (key for key in (DEFAULT_SETTINGS["hotkey_sentence"],) + HOTKEY_FALLBACKS
-             if key not in taken and key not in RESERVED_HOTKEYS),
-            DEFAULT_SETTINGS["hotkey_sentence"],
-        )
+    hotkeys: dict[str, str] = {}
+    taken: set[str] = set()
+    # New hotkey settings arrived in later versions; older databases and
+    # backups have no rows for them (or old bindings may collide with a new
+    # default). Fill each missing/invalid slot with its default or a free key.
+    for setting_key, _label in HOTKEY_LABELS:
+        raw_value = raw.get(setting_key)
+        candidate = canonical_hotkey(raw_value) if raw_value is not None else None
+        if candidate is None or candidate in taken:
+            default = DEFAULT_SETTINGS[setting_key]
+            if default not in taken:
+                candidate = default
+            else:
+                candidate = next(
+                    (key for key in HOTKEY_FALLBACKS if key not in taken),
+                    default,
+                )
+        hotkeys[setting_key] = candidate
+        taken.add(candidate)
     return {
         "theme": theme,
         "font": font,
-        "hotkey_again": str(raw.get("hotkey_again", DEFAULT_SETTINGS["hotkey_again"])).lower(),
-        "hotkey_good": str(raw.get("hotkey_good", DEFAULT_SETTINGS["hotkey_good"])).lower(),
-        "hotkey_word": word_hotkey,
-        "hotkey_sentence": sentence_hotkey,
+        "hotkey_again": hotkeys["hotkey_again"],
+        "hotkey_good": hotkeys["hotkey_good"],
+        "hotkey_word": hotkeys["hotkey_word"],
+        "hotkey_sentence": hotkeys["hotkey_sentence"],
+        "hotkey_undo_rating": hotkeys["hotkey_undo_rating"],
+        "hotkey_hint": hotkeys["hotkey_hint"],
+        "hotkey_undo_stroke": hotkeys["hotkey_undo_stroke"],
+        "hotkey_clear_strokes": hotkeys["hotkey_clear_strokes"],
+        "hotkey_replay_strokes": hotkeys["hotkey_replay_strokes"],
         "card_order": card_order,
         "example_rate": example_rate,
         "context_spoiler": context_spoiler,
@@ -1674,12 +1730,10 @@ def parse_int_setting(value: Any, minimum: int, maximum: int) -> int | None:
 
 def validate_hotkey(value: Any, label: str) -> tuple[str | None, str | None]:
     if not isinstance(value, str):
-        return None, f"{label}: нужна одна клавиша."
-    key = value.strip().lower()
-    if len(key) != 1 or key.isspace() or ord(key) < 33:
-        return None, f"{label}: назначьте ровно одну печатную клавишу."
-    if key in RESERVED_HOTKEYS:
-        return None, f"{label}: клавиша {key.upper()} уже используется ({RESERVED_HOTKEYS[key]})."
+        return None, f"{label}: нужна одна клавиша или сочетание клавиш."
+    key = canonical_hotkey(value)
+    if key is None:
+        return None, f"{label}: назначьте клавишу или сочетание клавиш (например, Q, Backspace или Ctrl+Z)."
     return key, None
 
 
@@ -1687,13 +1741,48 @@ def validate_hotkey(value: Any, label: str) -> tuple[str | None, str | None]:
 # Character components (Make Me a Hanzi + cached Russian glosses)
 # --------------------------------------------------------------------------
 
+def dedupe_meaning(value: Any) -> str:
+    """Remove repeated Russian glosses from a component meaning string.
+
+    Glosses are separated by commas inside a sense group and by semicolons
+    between groups; the first spelling of each token wins.  Tokens are compared
+    case-insensitively with ё/е unified so "человек, человек; люди" becomes
+    "человек; люди" while the original grouping stays readable.
+    """
+    text = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", str(value or ""))
+    text = re.sub(r"\s+", " ", text.replace("\xa0", " ")).strip()
+    if not text:
+        return ""
+    groups: list[str] = []
+    seen: set[str] = set()
+    for group in text.split(";"):
+        items: list[str] = []
+        for item in group.split(","):
+            item = re.sub(r"\s+", " ", item).strip()
+            if not item:
+                continue
+            key = item.casefold().replace("ё", "е")
+            if key in seen:
+                continue
+            seen.add(key)
+            items.append(item)
+        if items:
+            groups.append(", ".join(items))
+    return "; ".join(groups)
+
+
 def load_components() -> dict[str, dict[str, Any]]:
     try:
         data = json.loads(COMPONENTS_PATH.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     chars = data.get("chars") if isinstance(data, dict) else None
-    return chars if isinstance(chars, dict) else {}
+    if not isinstance(chars, dict):
+        return {}
+    for entry in chars.values():
+        if isinstance(entry, dict) and "d" in entry:
+            entry["d"] = dedupe_meaning(entry.get("d"))
+    return chars
 
 
 def load_translations() -> dict[str, str]:
@@ -1747,7 +1836,7 @@ def describe_component(ch: str, components: dict[str, Any]) -> dict[str, Any]:
     return {
         "char": ch,
         "pinyin": str(entry.get("p") or ""),
-        "meaning": str(entry.get("d") or ""),
+        "meaning": dedupe_meaning(entry.get("d")),
         "radical": str(entry.get("r") or ""),
         "decomposable": bool(entry.get("dec")),
     }
@@ -1790,7 +1879,7 @@ def components_payload(ch: str, components: dict[str, Any]) -> dict[str, Any] | 
     return {
         "char": ch,
         "pinyin": str(entry.get("p") or ""),
-        "meaning": str(entry.get("d") or ""),
+        "meaning": dedupe_meaning(entry.get("d")),
         "radical": radical,
         "radical_info": describe_component(radical, components) if radical else None,
         "decomposition": effective_dec,
@@ -2698,32 +2787,13 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                 return jsonify({"error": "Выберите шрифт из списка."}), 400
             font = value.strip().lower()
 
-        hotkey_again = current["hotkey_again"]
-        hotkey_good = current["hotkey_good"]
-        hotkey_word = current["hotkey_word"]
-        hotkey_sentence = current["hotkey_sentence"]
-        if "hotkey_again" in data:
-            hotkey_again, error = validate_hotkey(data["hotkey_again"], "Клавиша «Снова»")
-            if error:
-                return jsonify({"error": error}), 400
-        if "hotkey_good" in data:
-            hotkey_good, error = validate_hotkey(data["hotkey_good"], "Клавиша «Хорошо»")
-            if error:
-                return jsonify({"error": error}), 400
-        if "hotkey_word" in data:
-            hotkey_word, error = validate_hotkey(data["hotkey_word"], "Клавиша «Прослушать слово»")
-            if error:
-                return jsonify({"error": error}), 400
-        if "hotkey_sentence" in data:
-            hotkey_sentence, error = validate_hotkey(data["hotkey_sentence"], "Клавиша «Прослушать предложение»")
-            if error:
-                return jsonify({"error": error}), 400
-        hotkeys = {
-            "hotkey_again": hotkey_again,
-            "hotkey_good": hotkey_good,
-            "hotkey_word": hotkey_word,
-            "hotkey_sentence": hotkey_sentence,
-        }
+        hotkeys = {key: current[key] for key, _label in HOTKEY_LABELS}
+        for key, label in HOTKEY_LABELS:
+            if key in data:
+                validated, error = validate_hotkey(data[key], f"Клавиша «{label}»")
+                if error:
+                    return jsonify({"error": error}), 400
+                hotkeys[key] = validated
         for index, (key_a, label_a) in enumerate(HOTKEY_LABELS):
             for key_b, label_b in HOTKEY_LABELS[index + 1:]:
                 if hotkeys[key_a] == hotkeys[key_b]:
@@ -2784,10 +2854,8 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         with conn:
             save_setting(conn, "theme", theme)
             save_setting(conn, "font", font)
-            save_setting(conn, "hotkey_again", hotkey_again)
-            save_setting(conn, "hotkey_good", hotkey_good)
-            save_setting(conn, "hotkey_word", hotkey_word)
-            save_setting(conn, "hotkey_sentence", hotkey_sentence)
+            for key, _label in HOTKEY_LABELS:
+                save_setting(conn, key, hotkeys[key])
             save_setting(conn, "card_order", card_order)
             save_setting(conn, "example_rate", example_rate)
             save_setting(conn, "context_spoiler", context_spoiler)

@@ -155,13 +155,15 @@
   }
 
   function hotkeyOf(name, fallback) {
-    const settings = HD.state.settings || {};
-    const raw = String(settings[name] || fallback || "").trim().toLowerCase();
-    return raw || fallback;
+    return HD.hotkeyFor(name, fallback);
+  }
+
+  function hotkeyLabel(name, fallback) {
+    return HD.formatHotkey(hotkeyOf(name, fallback));
   }
 
   function sayKeyHtml(name, fallback) {
-    return '<kbd class="say-key">' + esc(hotkeyOf(name, fallback).toUpperCase()) + "</kbd>";
+    return '<kbd class="say-key">' + esc(hotkeyLabel(name, fallback)) + "</kbd>";
   }
 
   const ZHONGA_SEARCH = "https://zhonga.ru/search?q=";
@@ -279,9 +281,8 @@
   }
 
   function ratingRowHtml() {
-    const settings = HD.state.settings || {};
-    const hkAgain = String(settings.hotkey_again || "q").toUpperCase();
-    const hkGood = String(settings.hotkey_good || "e").toUpperCase();
+    let hkAgain = hotkeyLabel("hotkey_again", "q");
+    let hkGood = hotkeyLabel("hotkey_good", "e");
     return (
       '<div class="rating-row">' +
         '<button type="button" class="rate-btn again" data-rating="again">' +
@@ -298,6 +299,7 @@
     const typeLabel = s.type === "anki" ? "Anki/Quizlet" : "Writing";
     const typeClass = s.type === "anki" ? "is-anki" : "is-writing";
     const canUndo = !!(s.undoStack && s.undoStack.length) && !s.undoBusy;
+    const undoKey = hotkeyLabel("hotkey_undo_rating", "ctrl+z");
     return (
       '<div class="train-bar">' +
         '<div class="train-meta">' +
@@ -309,8 +311,8 @@
         "</div>" +
         '<div class="train-bar-actions">' +
           '<button type="button" class="link-btn undo-btn" id="undo-rating"' + (canUndo ? "" : " disabled") +
-            ' title="' + (canUndo ? "Вернуть предыдущую карточку с показанным ответом (Ctrl+Z)" : "Пока нечего отменять") + '">' +
-            '<span class="undo-icon" aria-hidden="true">↶</span><span>Отменить оценку</span><kbd class="undo-key">Ctrl+Z</kbd>' +
+            ' title="' + (canUndo ? "Вернуть предыдущую карточку с показанным ответом (" + esc(undoKey) + ")" : "Пока нечего отменять") + '">' +
+            '<span class="undo-icon" aria-hidden="true">↶</span><span>Отменить оценку</span><kbd class="undo-key">' + esc(undoKey) + '</kbd>' +
           "</button>" +
           '<button type="button" class="link-btn" id="exit-session">Завершить</button>' +
         "</div>" +
@@ -598,6 +600,9 @@
         '<div class="cell-badge" data-badge="' + i + '"></div>' +
       "</div>"
     ).join("");
+    const hintKey = hotkeyLabel("hotkey_hint", "h");
+    const undoKey = hotkeyLabel("hotkey_undo_stroke", "backspace");
+    const clearKey = hotkeyLabel("hotkey_clear_strokes", "delete");
     return (
       '<div class="train">' +
         trainBarHtml(s) +
@@ -605,9 +610,9 @@
         '<div class="draw-area">' +
           '<div class="cells" id="cells">' + cellsHtml + "</div>" +
           '<div class="draw-tools">' +
-            '<button type="button" class="tool-btn" id="hint-btn" title="Показать подсказку по штрихам">Подсказка</button>' +
-            '<button type="button" class="tool-btn" id="undo-stroke" disabled title="Отменить последний штрих (Backspace)">↶ Отменить<kbd class="tool-key">Backspace</kbd></button>' +
-            '<button type="button" class="tool-btn" id="clear-all" disabled title="Очистить все клетки">Очистить</button>' +
+            '<button type="button" class="tool-btn" id="hint-btn" title="Показать подсказку по штрихам (' + esc(hintKey) + ')">Подсказка<kbd class="tool-key">' + esc(hintKey) + "</kbd></button>" +
+            '<button type="button" class="tool-btn" id="undo-stroke" disabled title="Отменить последний штрих (' + esc(undoKey) + ')">↶ Отменить<kbd class="tool-key">' + esc(undoKey) + "</kbd></button>" +
+            '<button type="button" class="tool-btn" id="clear-all" disabled title="Очистить все клетки (' + esc(clearKey) + ')">Очистить<kbd class="tool-key">' + esc(clearKey) + "</kbd></button>" +
           "</div>" +
         "</div>" +
         '<form class="answer-form" id="answer-form" autocomplete="off" novalidate>' +
@@ -651,14 +656,15 @@
     const hintDone = hintTotal > 0 && hintShown >= hintTotal;
     const hintBtn = $("#hint-btn", view);
     if (hintBtn) {
+      const hintKey = hotkeyLabel("hotkey_hint", "h");
       hintBtn.disabled = locked || cur.hintLoading || hintDone;
       hintBtn.title = cur.hintLoading
         ? "Загружаем подсказку…"
         : hintDone
           ? "Все черты подсказки показаны"
           : hintShown > 0
-            ? "Показать следующую черту"
-            : "Показать подсказку по штрихам";
+            ? "Показать следующую черту (" + hintKey + ")"
+            : "Показать подсказку по штрихам (" + hintKey + ")";
     }
     const form = $("#answer-form", view);
     if (form) form.classList.toggle("is-locked", cur.phase === "revealed");
@@ -922,6 +928,12 @@
       if (event.pointerType === "mouse" && event.button !== 0) return;
       if (active) return;
       event.preventDefault();
+      // Drawing is not text entry: leave the pinyin field so custom hotkeys
+      // (hint, undo stroke, clear) work right after drawing without clicking
+      // outside. Clicking the field again returns to typing pinyin.
+      if (document.activeElement && document.activeElement.id === "pinyin-input") {
+        try { document.activeElement.blur(); } catch (_err) { /* ignore */ }
+      }
       active = { pointerId: event.pointerId, points: [toPoint(event)] };
       try { canvas.setPointerCapture(event.pointerId); } catch (_err) { /* ignore */ }
       paint(active.points);
@@ -1126,24 +1138,27 @@
       if (ev.all_ok) verdicts += '<span class="verdict ok">Всё верно</span>';
     }
 
+    const replayKey = hotkeyLabel("hotkey_replay_strokes", "p");
     return (
       '<section class="answer-panel" id="answer-panel" aria-live="polite">' +
         '<div class="answer-top">' +
           '<div class="answer-main">' +
             '<div class="answer-label">Правильный ответ</div>' +
-            '<div class="answer-hanzi" lang="zh">' + HD.hanziHtml(answer.hanzi) + "</div>" +
-            '<div class="answer-say">' +
-              '<div class="answer-pinyin">' + esc(answer.pinyin) + "</div>" +
-              sayButtonHtml(answer.audio) +
+            '<div class="answer-identity">' +
+              '<div class="answer-hanzi" lang="zh">' + HD.hanziHtml(answer.hanzi) + "</div>" +
+              '<div class="answer-say">' +
+                '<div class="answer-pinyin">' + esc(answer.pinyin) + "</div>" +
+                sayButtonHtml(answer.audio) +
+              "</div>" +
             "</div>" +
-            exampleBlockHtml(answer) +
+            (verdicts ? '<div class="verdict-row">' + verdicts + "</div>" : "") +
           "</div>" +
           '<div class="answer-anim">' +
-            '<div class="answer-anim-head"><span>Порядок черт</span><button type="button" class="link-btn" id="replay-strokes">Повторить</button></div>' +
+            '<div class="answer-anim-head"><span>Порядок черт</span><button type="button" class="link-btn" id="replay-strokes" title="Повторить порядок черт (' + esc(replayKey) + ')">Повторить<kbd class="tool-key">' + esc(replayKey) + "</kbd></button></div>" +
             '<div class="writers" id="writers"></div>' +
           "</div>" +
         "</div>" +
-        (verdicts ? '<div class="verdict-row">' + verdicts + "</div>" : "") +
+        exampleBlockHtml(answer) +
         ratingRowHtml() +
       "</section>"
     );
@@ -1312,7 +1327,7 @@
       }
     }
 
-    // Remember everything needed to bring the graded card back (Z / Ctrl+Z).
+    // Remember everything needed to bring the graded card back (undo rating).
     s.undoStack = s.undoStack || [];
     s.undoStack.push({
       cur,
@@ -1451,6 +1466,7 @@
   function renderWaiting(s) {
     s.waiting = true;
     const view = HD.els.view;
+    const undoKey = hotkeyLabel("hotkey_undo_rating", "ctrl+z");
     view.innerHTML =
       '<div class="train train-wait">' +
         trainBarHtml(s) +
@@ -1461,7 +1477,7 @@
           '<h1 class="waiting-title">Следующая карточка скоро вернётся</h1>' +
           '<p class="waiting-text">Карточка на шаге изучения вернётся через <b class="wait-countdown" id="wait-countdown">' +
             esc(formatWaitClock(waitRemainingMs(s))) + "</b>.</p>" +
-          '<p class="waiting-note">Она появится автоматически, когда подойдёт время шага. Можно отменить последнюю оценку (Ctrl+Z) или завершить тренировку.</p>' +
+          '<p class="waiting-note">Она появится автоматически, когда подойдёт время шага. Можно отменить последнюю оценку (' + esc(undoKey) + ') или завершить тренировку.</p>' +
         "</section>" +
       "</div>";
     const exit = $("#exit-session", view);
@@ -1478,8 +1494,9 @@
     const limitScreen = limitsReached(s);
     const title = limitScreen ? "На сегодня всё" : s.emptyAtStart ? "Нечего повторять" : "Готово";
     const canUndo = !s.emptyAtStart && !!(s.undoStack && s.undoStack.length);
+    const undoKey = hotkeyLabel("hotkey_undo_rating", "ctrl+z");
     const undoBtn = canUndo
-      ? '<button type="button" class="btn btn-secondary btn-lg" id="sum-undo"><span>Отменить последнюю оценку</span> <kbd>Ctrl+Z</kbd></button>'
+      ? '<button type="button" class="btn btn-secondary btn-lg" id="sum-undo"><span>Отменить последнюю оценку</span> <kbd>' + esc(undoKey) + "</kbd></button>"
       : "";
     let buttons;
     let noteHtml = "";
@@ -1544,58 +1561,105 @@
     const editable = !!target && (
       target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable
     );
-    const key = HD.eventKeyChar(event);
-    const ctrlOnly = (event.ctrlKey || event.metaKey) && !event.altKey;
-    // Undo the last rating: Ctrl+Z anywhere outside a text field, or plain Z
-    // on the revealed card and on the session summary. Inside the pinyin input
-    // both keys keep their normal text-editing behaviour.
-    if (key === "z" && !event.altKey && !editable && (ctrlOnly || (!event.ctrlKey && !event.metaKey))) {
+    const combo = HD.eventHotkey(event);
+
+    // Undo the last rating: the configured key (Ctrl+Z by default) anywhere
+    // outside a text field. Plain Z stays a legacy alias while rating undo
+    // keeps its default Ctrl+Z and no other action is bound to plain Z.
+    // Inside an empty pinyin field a modified or named undo key also works,
+    // so rating undo is available on the freshly focused next card without
+    // swallowing ordinary letters typed into the pinyin field.
+    const undoKey = HD.hotkeyFor("hotkey_undo_rating", "ctrl+z");
+    const plainZClaimed = HD.HOTKEY_FIELDS.some((field) => HD.hotkeyFor(field) === "z");
+    const legacyUndo = undoKey === "ctrl+z" && !plainZClaimed;
+    const pinyinField = editable && target && (target.id === "pinyin-input" || target.id === "anki-pinyin");
+    const fieldEmpty = pinyinField && String(target.value || "").length === 0;
+    const undoWorksInField = fieldEmpty && (combo.indexOf("+") !== -1 || combo.length > 1);
+    if (
+      combo &&
+      ((!editable && (combo === undoKey || (combo === "z" && legacyUndo))) ||
+        (undoWorksInField && combo === undoKey))
+    ) {
       event.preventDefault();
       undoLastRating();
       return;
     }
-    if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (!cur) return;
+
+    const undoStrokeKey = HD.hotkeyFor("hotkey_undo_stroke", "backspace");
+    // Default Backspace still undoes the last drawn stroke while the pinyin
+    // field is empty; otherwise the field keeps its normal text editing.
+    if (
+      editable && s.type === "writing" && cur.phase === "answer" && combo === "backspace" &&
+      undoStrokeKey === "backspace" && target && target.id === "pinyin-input" &&
+      String(target.value || "").length === 0
+    ) {
+      event.preventDefault();
+      if (cur.strokeOrder && cur.strokeOrder.length) undoStroke(cur);
+      return;
+    }
+
+    if (!editable && combo) {
+      // Writing actions on the answer step: hint, undo last stroke, clear all.
+      if (s.type === "writing" && cur.phase === "answer") {
+        if (combo === HD.hotkeyFor("hotkey_hint", "h")) {
+          event.preventDefault();
+          showNextHint(cur);
+          return;
+        }
+        if (combo === undoStrokeKey) {
+          event.preventDefault();
+          if (cur.strokeOrder && cur.strokeOrder.length) undoStroke(cur);
+          return;
+        }
+        if (combo === HD.hotkeyFor("hotkey_clear_strokes", "delete")) {
+          event.preventDefault();
+          if (cur.strokeOrder && cur.strokeOrder.length) clearAllStrokes(cur);
+          return;
+        }
+      }
+      if (cur.phase === "revealed") {
+        if (s.type === "writing" && combo === HD.hotkeyFor("hotkey_replay_strokes", "p")) {
+          event.preventDefault();
+          replayWriters(cur);
+          return;
+        }
+        if (combo === HD.hotkeyFor("hotkey_word", "r")) {
+          const audioUrl = cur.answer && cur.answer.audio;
+          if (audioUrl) {
+            event.preventDefault();
+            playAudioUrl(cur, audioUrl, $("#say-btn", HD.els.view), "word");
+          }
+          return;
+        }
+        if (combo === HD.hotkeyFor("hotkey_sentence", "t")) {
+          const exampleAudio = cur.answer && cur.answer.example && cur.answer.example.audio;
+          if (exampleAudio) {
+            event.preventDefault();
+            playAudioUrl(cur, exampleAudio, $("#example-say-btn", HD.els.view), "example");
+          }
+          return;
+        }
+        if (combo === HD.hotkeyFor("hotkey_again", "q")) {
+          event.preventDefault();
+          rateCard("again");
+          return;
+        }
+        if (combo === HD.hotkeyFor("hotkey_good", "e")) {
+          event.preventDefault();
+          rateCard("good");
+          return;
+        }
+      }
+    }
+
+    // Modified keys not claimed by a configured training hotkey keep their
+    // native browser behaviour (for example Ctrl+Z inside a non-empty field).
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+
     const isSpace = event.key === " " || event.key === "Spacebar";
     const isEnter = event.key === "Enter";
     const control = target && target.closest ? target.closest("button, a") : null;
-
-    // Fixed Writing shortcuts: H — next hint stroke; Backspace — undo the last
-    // drawn stroke. Backspace still edits the pinyin field while it has text.
-    if (s.type === "writing" && cur.phase === "answer" && event.key === "Backspace") {
-      if (editable && !(target && target.id === "pinyin-input" && String(target.value || "").length === 0)) return;
-      if (cur.strokeOrder && cur.strokeOrder.length) {
-        event.preventDefault();
-        undoStroke(cur);
-      } else if (!editable) {
-        event.preventDefault();
-      }
-      return;
-    }
-    if (!editable && key === "h" && s.type === "writing" && cur.phase === "answer") {
-      event.preventDefault();
-      showNextHint(cur);
-      return;
-    }
-    const settings = state.settings || {};
-    const wordKey = String(settings.hotkey_word || "r").toLowerCase();
-    const sentenceKey = String(settings.hotkey_sentence || "t").toLowerCase();
-    if (!editable && key === wordKey && cur.phase === "revealed") {
-      const audioUrl = cur.answer && cur.answer.audio;
-      if (audioUrl) {
-        event.preventDefault();
-        playAudioUrl(cur, audioUrl, $("#say-btn", HD.els.view), "word");
-      }
-      return;
-    }
-    if (!editable && key === sentenceKey && cur.phase === "revealed") {
-      const exampleAudio = cur.answer && cur.answer.example && cur.answer.example.audio;
-      if (exampleAudio) {
-        event.preventDefault();
-        playAudioUrl(cur, exampleAudio, $("#example-say-btn", HD.els.view), "example");
-      }
-      return;
-    }
 
     if (s.type === "anki" && cur.phase === "question") {
       if (!isSpace && !isEnter) return;
@@ -1630,16 +1694,6 @@
       if (isEnter) submitCheck();
       else revealAnswer();
       return;
-    }
-    if (cur.phase !== "revealed" || editable || !key) return;
-    const againKey = String(settings.hotkey_again || "q").toLowerCase();
-    const goodKey = String(settings.hotkey_good || "e").toLowerCase();
-    if (key === againKey) {
-      event.preventDefault();
-      rateCard("again");
-    } else if (key === goodKey) {
-      event.preventDefault();
-      rateCard("good");
     }
   }
 

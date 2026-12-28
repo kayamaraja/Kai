@@ -274,7 +274,9 @@
                 "<tbody>" + recent.map(recentRowHtml).join("") + "</tbody></table></div>"
             : '<div class="stats-empty">Пока нет оценок — начните тренировку, и здесь появится история.</div>') +
         "</section>" +
-        '<p class="stats-footnote">Статистика считается по истории оценок. Отмена оценки (Z или Ctrl+Z) удаляет её из истории и пересчитывает сводку.</p>' +
+        '<p class="stats-footnote">Статистика считается по истории оценок. Отмена оценки (' +
+          esc(HD.formatHotkey(HD.hotkeyFor("hotkey_undo_rating", "ctrl+z"))) +
+          ') удаляет её из истории и пересчитывает сводку.</p>' +
       "</div>";
 
     const rangeSelect = $("#stats-range", view);

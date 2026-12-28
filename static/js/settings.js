@@ -11,6 +11,11 @@
     hotkey_good: "e",
     hotkey_word: "r",
     hotkey_sentence: "t",
+    hotkey_undo_rating: "ctrl+z",
+    hotkey_hint: "h",
+    hotkey_undo_stroke: "backspace",
+    hotkey_clear_strokes: "delete",
+    hotkey_replay_strokes: "p",
     card_order: "random",
     example_rate: 0.75,
     context_spoiler: false,
@@ -32,17 +37,18 @@
     { value: 0.75, label: "0,75× — спокойно" },
     { value: 1, label: "1× — обычная" },
   ];
-  // Fixed training shortcuts that cannot be assigned to configurable hotkeys.
-  const RESERVED_KEYS = {
-    h: "подсказка Writing",
-    z: "отмена оценки",
-  };
-  // Order matters: duplicate-key errors name the first colliding pair in this order.
+  // Order matches the server: duplicate-key errors name the first colliding
+  // pair in this order.
   const HOTKEYS = [
     { key: "hotkey_again", label: "Снова", aria: "Клавиша оценки «Снова»" },
     { key: "hotkey_good", label: "Хорошо", aria: "Клавиша оценки «Хорошо»" },
     { key: "hotkey_word", label: "Прослушать слово", aria: "Клавиша «Прослушать слово»" },
     { key: "hotkey_sentence", label: "Прослушать предложение", aria: "Клавиша «Прослушать предложение»" },
+    { key: "hotkey_undo_rating", label: "Отменить оценку", aria: "Клавиша «Отменить оценку»" },
+    { key: "hotkey_hint", label: "Подсказка Writing", aria: "Клавиша «Подсказка Writing»" },
+    { key: "hotkey_undo_stroke", label: "Отменить последний штрих Writing", aria: "Клавиша «Отменить последний штрих Writing»" },
+    { key: "hotkey_clear_strokes", label: "Очистить все клетки Writing", aria: "Клавиша «Очистить все клетки Writing»" },
+    { key: "hotkey_replay_strokes", label: "Повторить порядок черт Writing", aria: "Клавиша «Повторить порядок черт Writing»" },
   ];
 
   function rateOption(value) {
@@ -111,13 +117,22 @@
     const decks = Array.isArray(data.decks) ? data.decks : [];
     const settings = Object.assign({}, DEFAULTS, HD.state.settings || {});
     const savedRate = rateOption(settings.example_rate);
+    const hotkeys = {};
+    HOTKEYS.forEach((item) => {
+      hotkeys[item.key] = HD.canonicalHotkey(settings[item.key]) || DEFAULTS[item.key];
+    });
     const pending = {
       theme: HD.themeByKey(settings.theme).key,
       font: HD.fontByKey(settings.font).key,
-      hotkey_again: String(settings.hotkey_again || DEFAULTS.hotkey_again).toLowerCase(),
-      hotkey_good: String(settings.hotkey_good || DEFAULTS.hotkey_good).toLowerCase(),
-      hotkey_word: String(settings.hotkey_word || DEFAULTS.hotkey_word).toLowerCase(),
-      hotkey_sentence: String(settings.hotkey_sentence || DEFAULTS.hotkey_sentence).toLowerCase(),
+      hotkey_again: hotkeys.hotkey_again,
+      hotkey_good: hotkeys.hotkey_good,
+      hotkey_word: hotkeys.hotkey_word,
+      hotkey_sentence: hotkeys.hotkey_sentence,
+      hotkey_undo_rating: hotkeys.hotkey_undo_rating,
+      hotkey_hint: hotkeys.hotkey_hint,
+      hotkey_undo_stroke: hotkeys.hotkey_undo_stroke,
+      hotkey_clear_strokes: hotkeys.hotkey_clear_strokes,
+      hotkey_replay_strokes: hotkeys.hotkey_replay_strokes,
       card_order: CARD_ORDERS.some((item) => item.key === settings.card_order)
         ? settings.card_order
         : DEFAULTS.card_order,
@@ -229,7 +244,7 @@
           HOTKEYS.map((item) =>
             '<div class="setting-row hotkey-field" data-key="' + esc(item.key) + '">' +
               '<div class="setting-label">' + esc(item.label) + ' <span class="conflict-note">— клавиши совпадают</span></div>' +
-              '<button type="button" class="hotkey-btn" data-capture="' + esc(item.key) + '" aria-label="' + esc(item.aria) + '">' + esc(pending[item.key].toUpperCase()) + "</button>" +
+              '<button type="button" class="hotkey-btn" data-capture="' + esc(item.key) + '" aria-label="' + esc(item.aria) + '">' + esc(HD.formatHotkey(pending[item.key])) + "</button>" +
             "</div>"
           ).join("") +
           '<div class="form-error" id="settings-error" role="alert" hidden></div>' +
@@ -502,27 +517,13 @@
         const btn = field.querySelector(".hotkey-btn");
         const meta = HOTKEYS.find((item) => item.key === key) || { label: key, aria: "Клавиша" };
         const listening = capturing === key;
-        btn.textContent = listening ? "Нажмите клавишу…" : pending[key].toUpperCase();
+        const shown = HD.formatHotkey(pending[key]);
+        btn.textContent = listening ? "Нажмите клавишу…" : shown;
         btn.classList.toggle("is-listening", listening);
-        btn.setAttribute("aria-label", meta.aria + ": " + pending[key].toUpperCase() + ". Нажмите, чтобы изменить");
-        const reserved = RESERVED_KEYS[pending[key]];
+        btn.setAttribute("aria-label", meta.aria + ": " + shown + ". Нажмите, чтобы изменить");
         const duplicate = (counts[pending[key]] || 0) > 1;
-        field.classList.toggle("is-conflict", duplicate || !!reserved);
-        const note = field.querySelector(".conflict-note");
-        if (note) {
-          note.textContent = reserved
-            ? "— клавиша занята: " + reserved
-            : "— клавиши совпадают";
-        }
+        field.classList.toggle("is-conflict", duplicate);
       });
-    }
-
-    function reservedKeyInPending() {
-      for (const item of HOTKEYS) {
-        const key = pending[item.key];
-        if (RESERVED_KEYS[key]) return key;
-      }
-      return null;
     }
 
     function duplicateHotkeysMessage() {
@@ -542,16 +543,6 @@
     }
 
     function validatePending() {
-      const reserved = reservedKeyInPending();
-      if (reserved) {
-        const holder = HOTKEYS.find((item) => pending[item.key] === reserved);
-        return {
-          message:
-            (holder ? holder.aria : "Клавиша") + ": клавиша " + reserved.toUpperCase() +
-            " уже используется (" + RESERVED_KEYS[reserved] + ").",
-          field: null,
-        };
-      }
       const duplicateMessage = duplicateHotkeysMessage();
       if (duplicateMessage) return { message: duplicateMessage, field: null };
       const newLimit = parseCountInput(newLimitInput);
@@ -590,10 +581,9 @@
     function applyServerSettings(res) {
       pending.theme = HD.themeByKey(res.theme).key;
       pending.font = HD.fontByKey(res.font).key;
-      pending.hotkey_again = String(res.hotkey_again || DEFAULTS.hotkey_again).toLowerCase();
-      pending.hotkey_good = String(res.hotkey_good || DEFAULTS.hotkey_good).toLowerCase();
-      pending.hotkey_word = String(res.hotkey_word || DEFAULTS.hotkey_word).toLowerCase();
-      pending.hotkey_sentence = String(res.hotkey_sentence || DEFAULTS.hotkey_sentence).toLowerCase();
+      HOTKEYS.forEach((item) => {
+        pending[item.key] = HD.canonicalHotkey(res[item.key]) || DEFAULTS[item.key];
+      });
       pending.card_order = CARD_ORDERS.some((item) => item.key === res.card_order) ? res.card_order : DEFAULTS.card_order;
       pending.example_rate = rateOption(res.example_rate).value;
       pending.context_spoiler = res.context_spoiler === true;
@@ -607,13 +597,9 @@
     }
 
     function payloadFromPending() {
-      return {
+      const payload = {
         theme: pending.theme,
         font: pending.font,
-        hotkey_again: pending.hotkey_again,
-        hotkey_good: pending.hotkey_good,
-        hotkey_word: pending.hotkey_word,
-        hotkey_sentence: pending.hotkey_sentence,
         card_order: pending.card_order,
         example_rate: pending.example_rate,
         context_spoiler: pending.context_spoiler === true,
@@ -622,6 +608,10 @@
         review_limit: pending.review_limit,
         leech_threshold: pending.leech_threshold,
       };
+      HOTKEYS.forEach((item) => {
+        payload[item.key] = pending[item.key];
+      });
+      return payload;
     }
 
     function showValidationError(problem) {
@@ -784,7 +774,7 @@
       });
       btn.addEventListener("keydown", (event) => {
         if (capturing !== key) return;
-        if (event.key === "Tab") {
+        if (event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey) {
           capturing = null;
           refreshHotkeys();
           return;
@@ -796,9 +786,13 @@
           refreshHotkeys();
           return;
         }
-        const ch = HD.eventKeyChar(event);
-        if (!ch || /\s/.test(ch)) return;
-        pending[key] = ch.toLowerCase();
+        if (HD.isHotkeyModifierEvent(event)) {
+          btn.classList.add("is-listening");
+          return;
+        }
+        const combo = HD.eventHotkey(event);
+        if (!combo) return;
+        pending[key] = combo;
         capturing = null;
         markEdited();
         refreshHotkeys();
@@ -817,10 +811,9 @@
       defaultsBtn.addEventListener("click", () => {
         pending.theme = DEFAULTS.theme;
         pending.font = DEFAULTS.font;
-        pending.hotkey_again = DEFAULTS.hotkey_again;
-        pending.hotkey_good = DEFAULTS.hotkey_good;
-        pending.hotkey_word = DEFAULTS.hotkey_word;
-        pending.hotkey_sentence = DEFAULTS.hotkey_sentence;
+        HOTKEYS.forEach((item) => {
+          pending[item.key] = DEFAULTS[item.key];
+        });
         pending.card_order = DEFAULTS.card_order;
         pending.example_rate = DEFAULTS.example_rate;
         pending.context_spoiler = DEFAULTS.context_spoiler;

@@ -1,7 +1,8 @@
-"""Build static/icon/kai.ico (multi-size PNG-in-ICO) from static/icon/kai.svg.
+"""Build static/icon/kai.ico and Android launcher icons from static/icon/kai.svg.
 
 Uses Playwright + Microsoft Edge to rasterize the SVG at each target size, then
-packs the PNG files into a single Windows icon. Run with the project venv:
+packs the PNG files into a single Windows icon and refreshes the Android
+mipmap launcher PNGs. Run with the project venv:
 
     .venv\\Scripts\\python.exe -X utf8 tools\\make_icon.py
 """
@@ -16,7 +17,15 @@ ICON_DIR = ROOT / "static" / "icon"
 SVG_PATH = ICON_DIR / "kai.svg"
 ICO_PATH = ICON_DIR / "kai.ico"
 PREVIEW_PATH = ICON_DIR / "kai-256.png"
+ANDROID_RES = ROOT / "mobile" / "android" / "app" / "src" / "main" / "res"
 SIZES = [16, 24, 32, 48, 64, 128, 256]
+ANDROID_ICONS = {
+    "mipmap-mdpi": 48,
+    "mipmap-hdpi": 72,
+    "mipmap-xhdpi": 96,
+    "mipmap-xxhdpi": 144,
+    "mipmap-xxxhdpi": 192,
+}
 
 
 def render_sizes(edge: str) -> dict[int, bytes]:
@@ -27,7 +36,8 @@ def render_sizes(edge: str) -> dict[int, bytes]:
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=edge, headless=True)
         try:
-            for size in SIZES:
+            wanted = sorted(set(SIZES) | set(ANDROID_ICONS.values()))
+            for size in wanted:
                 page = browser.new_page(viewport={"width": size, "height": size}, device_scale_factor=1)
                 page.set_content(
                     "<!doctype html><html><head><style>"
@@ -74,10 +84,15 @@ def find_edge() -> str:
 
 def main() -> int:
     images = render_sizes(find_edge())
-    ICO_PATH.write_bytes(pack_ico(images))
+    ICO_PATH.write_bytes(pack_ico({size: images[size] for size in SIZES}))
     PREVIEW_PATH.write_bytes(images[256])
-    print(f"Wrote {ICO_PATH} ({ICO_PATH.stat().st_size} bytes, sizes: {', '.join(str(s) for s in sorted(images))})")
+    print(f"Wrote {ICO_PATH} ({ICO_PATH.stat().st_size} bytes, sizes: {', '.join(str(s) for s in sorted(SIZES))})")
     print(f"Wrote {PREVIEW_PATH}")
+    for folder, size in ANDROID_ICONS.items():
+        target = ANDROID_RES / folder / "ic_launcher.png"
+        if target.parent.is_dir():
+            target.write_bytes(images[size])
+            print(f"Wrote {target} ({size}x{size})")
     return 0
 
 
