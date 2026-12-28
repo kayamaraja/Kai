@@ -1,10 +1,14 @@
-# Local runtime data, virtual environments and generated seed artifacts.
-# Everything the app needs at runtime is either tracked (Kai.exe, static/,
-# templates/, kai_seed_data.py) or created automatically next to Kai.exe (data/).
+# Local runtime data, virtual environments and build artifacts.
+# Everything the app needs is either tracked (static/, templates/,
+# kai_seed_data.py) or created automatically next to Kai.exe (data/).
+# Kai.exe and the Android APK are published in GitHub Releases, not in git.
 .venv/
 data/
 source/
 .env
+
+# Built launcher (release asset only)
+/Kai.exe
 
 # Local Android/Gradle build outputs
 mobile/android/.gradle/

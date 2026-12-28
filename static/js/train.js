@@ -176,42 +176,76 @@
     return !!(HD.state.settings && HD.state.settings.context_spoiler);
   }
 
+  function contextPinyinSpoilerEnabled() {
+    return !!(HD.state.settings && HD.state.settings.context_spoiler_pinyin);
+  }
+
+  const SPOILER_KINDS = {
+    translation: {
+      hint: "Перевод скрыт · нажмите, чтобы показать",
+      showTitle: "Нажмите, чтобы показать перевод",
+      hideTitle: "Нажмите, чтобы скрыть перевод",
+      className: "context-ru",
+    },
+    pinyin: {
+      hint: "Пиньинь скрыт · нажмите, чтобы показать",
+      showTitle: "Нажмите, чтобы показать пиньинь",
+      hideTitle: "Нажмите, чтобы скрыть пиньинь",
+      className: "context-pinyin",
+    },
+  };
+
+  function contextSpoilerButtonHtml(kind, text, id) {
+    const spec = SPOILER_KINDS[kind];
+    return (
+      '<button type="button" class="context-spoiler context-spoiler-' + kind + '" id="' + id + '" aria-expanded="false" data-kind="' + kind + '" data-text="' +
+        esc(text) +
+        '" title="' + esc(spec.showTitle) + '">' +
+        '<span class="context-spoiler-hint">' + esc(spec.hint) + "</span>" +
+      "</button>"
+    );
+  }
+
   function contextRuHtml(meaning) {
     if (!meaning) return "";
     if (!contextSpoilerEnabled()) {
       return '<div class="context-ru">' + esc(meaning) + "</div>";
     }
-    return (
-      '<button type="button" class="context-spoiler" id="context-spoiler" aria-expanded="false" data-text="' +
-        esc(meaning) +
-        '" title="Нажмите, чтобы показать перевод">' +
-        '<span class="context-spoiler-hint">Перевод скрыт · нажмите, чтобы показать</span>' +
-      "</button>"
-    );
+    return contextSpoilerButtonHtml("translation", meaning, "context-spoiler");
+  }
+
+  function contextPinyinHtml(pinyin) {
+    if (!pinyin) return "";
+    if (!contextPinyinSpoilerEnabled()) {
+      return '<div class="context-pinyin">' + esc(pinyin) + "</div>";
+    }
+    return contextSpoilerButtonHtml("pinyin", pinyin, "context-pinyin-spoiler");
   }
 
   function bindContextSpoiler(root) {
-    const btn = root && root.querySelector ? root.querySelector("#context-spoiler") : null;
-    if (!btn) return;
-    const render = (open) => {
-      btn.classList.toggle("is-open", open);
-      btn.setAttribute("aria-expanded", open ? "true" : "false");
-      btn.title = open ? "Нажмите, чтобы скрыть перевод" : "Нажмите, чтобы показать перевод";
-      btn.innerHTML = "";
-      if (open) {
-        const span = document.createElement("span");
-        span.className = "context-ru";
-        span.textContent = btn.dataset.text || "";
-        btn.appendChild(span);
-      } else {
-        const hint = document.createElement("span");
-        hint.className = "context-spoiler-hint";
-        hint.textContent = "Перевод скрыт · нажмите, чтобы показать";
-        btn.appendChild(hint);
-      }
-    };
-    btn.addEventListener("click", () => {
-      render(btn.getAttribute("aria-expanded") !== "true");
+    if (!root || !root.querySelectorAll) return;
+    root.querySelectorAll(".context-spoiler").forEach((btn) => {
+      const spec = SPOILER_KINDS[btn.dataset.kind] || SPOILER_KINDS.translation;
+      const render = (open) => {
+        btn.classList.toggle("is-open", open);
+        btn.setAttribute("aria-expanded", open ? "true" : "false");
+        btn.title = open ? spec.hideTitle : spec.showTitle;
+        btn.innerHTML = "";
+        if (open) {
+          const span = document.createElement("span");
+          span.className = spec.className;
+          span.textContent = btn.dataset.text || "";
+          btn.appendChild(span);
+        } else {
+          const hint = document.createElement("span");
+          hint.className = "context-spoiler-hint";
+          hint.textContent = spec.hint;
+          btn.appendChild(hint);
+        }
+      };
+      btn.addEventListener("click", () => {
+        render(btn.getAttribute("aria-expanded") !== "true");
+      });
     });
   }
 
@@ -232,7 +266,7 @@
           "</div>" +
         "</div>" +
         '<div class="context-hanzi" lang="zh">' + HD.hanziHtml(ex.hanzi, { target: answer.hanzi, words: answer.context_words || null }) + "</div>" +
-        (ex.pinyin ? '<div class="context-pinyin">' + esc(ex.pinyin) + "</div>" : "") +
+        contextPinyinHtml(ex.pinyin) +
         contextRuHtml(meaning) +
       "</div>"
     );
@@ -327,7 +361,7 @@
       const text = p.detail === "missing_tones" ? "Пиньинь: нет тонов" : "Пиньинь: неверный тон";
       return '<span class="verdict warn">' + text + "</span>";
     }
-    if (status === "empty") return '<span class="verdict bad">Пиньинь: не введён</span>';
+    if (status === "empty") return "";
     return '<span class="verdict bad">Пиньинь: неверно</span>';
   }
 
@@ -403,6 +437,7 @@
     let backHtml = "";
     if (revealed) {
       const contextHtml = exampleBlockHtml(answer);
+      const verdictHtml = ankiPinyinVerdictHtml(cur);
       backHtml =
         '<div class="flash-back" id="flash-back">' +
           '<div class="flash-back-grid' + (contextHtml ? " has-context" : "") + '">' +
@@ -413,7 +448,7 @@
               "</div>" +
               '<div class="answer-ru flash-ru">' + esc(answer.ru) + "</div>" +
               '<div class="answer-say">' + ankiCompareHtml(cur, answer) + "</div>" +
-              '<div class="verdict-row">' + ankiPinyinVerdictHtml(cur) + "</div>" +
+              (verdictHtml ? '<div class="verdict-row">' + verdictHtml + "</div>" : "") +
             "</div>" +
             contextHtml +
           "</div>" +
@@ -538,6 +573,9 @@
       cur.revealOnly = true;
       cur.lastElapsed = Math.round(performance.now() - cur.startedAt);
       cur.phase = "revealed";
+      // After the answer has been shown the front hanzi are unlocked
+      // automatically; the next card starts locked again.
+      cur.hzUnlocked = true;
       if (HD.state.view === "train") renderTrain();
     } catch (err) {
       if (HD.state.session !== s || s.current !== cur) return;

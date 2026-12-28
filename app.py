@@ -69,7 +69,7 @@ BASE_DIR = (
         else Path(__file__).resolve().parent
     )
 )
-APP_VERSION = (os.environ.get("KAI_VERSION") or "1.2.0").strip()
+APP_VERSION = (os.environ.get("KAI_VERSION") or "1.2.1").strip()
 DATA_DIR = BASE_DIR / "data"
 DEFAULT_DB = DATA_DIR / "app.db"
 VENDOR_DIR = BASE_DIR / "static" / "vendor"
@@ -122,6 +122,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "card_order": "random",
     "example_rate": 0.75,
     "context_spoiler": False,
+    "context_spoiler_pinyin": False,
     "new_limit": 0,
     "review_limit": 0,
     "leech_threshold": 8,
@@ -656,6 +657,9 @@ def load_settings(conn: sqlite3.Connection) -> dict[str, Any]:
         "yes",
         "on",
     )
+    context_spoiler_pinyin = str(
+        raw.get("context_spoiler_pinyin", DEFAULT_SETTINGS["context_spoiler_pinyin"])
+    ).strip().lower() in ("1", "true", "yes", "on")
     try:
         new_limit = int(raw.get("new_limit", DEFAULT_SETTINGS["new_limit"]))
     except (TypeError, ValueError):
@@ -704,6 +708,7 @@ def load_settings(conn: sqlite3.Connection) -> dict[str, Any]:
         "card_order": card_order,
         "example_rate": example_rate,
         "context_spoiler": context_spoiler,
+        "context_spoiler_pinyin": context_spoiler_pinyin,
         "new_limit": new_limit,
         "review_limit": review_limit,
         "leech_threshold": leech_threshold,
@@ -2748,6 +2753,13 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                 return jsonify({"error": "Настройка спойлера принимает только значение «включено» или «выключено»."}), 400
             context_spoiler = value
 
+        context_spoiler_pinyin = current["context_spoiler_pinyin"]
+        if "context_spoiler_pinyin" in data:
+            value = data["context_spoiler_pinyin"]
+            if not isinstance(value, bool):
+                return jsonify({"error": "Настройка спойлера пиньиня принимает только значение «включено» или «выключено»."}), 400
+            context_spoiler_pinyin = value
+
         new_limit = current["new_limit"]
         if "new_limit" in data:
             value = parse_int_setting(data["new_limit"], 0, DAILY_LIMIT_MAX)
@@ -2779,6 +2791,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             save_setting(conn, "card_order", card_order)
             save_setting(conn, "example_rate", example_rate)
             save_setting(conn, "context_spoiler", context_spoiler)
+            save_setting(conn, "context_spoiler_pinyin", context_spoiler_pinyin)
             save_setting(conn, "new_limit", new_limit)
             save_setting(conn, "review_limit", review_limit)
             save_setting(conn, "leech_threshold", leech_threshold)

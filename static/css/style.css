@@ -1098,11 +1098,13 @@ a:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.context-spoiler .context-ru {
+.context-spoiler .context-ru,
+.context-spoiler .context-pinyin {
   display: block;
   margin-top: 0;
   color: var(--text);
 }
+.context-spoiler .context-pinyin { color: var(--accent-text); }
 .context-spoiler.is-open {
   padding: 0;
   border-color: transparent;

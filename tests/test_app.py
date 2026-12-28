@@ -62,6 +62,7 @@ DEFAULT_SETTINGS = {
     "card_order": "random",
     "example_rate": 0.75,
     "context_spoiler": False,
+    "context_spoiler_pinyin": False,
     "new_limit": 0,
     "review_limit": 0,
     "leech_threshold": 8,
@@ -2763,6 +2764,7 @@ class ApiTests(unittest.TestCase):
             "card_order": "reverse",
             "example_rate": 0.5,
             "context_spoiler": False,
+            "context_spoiler_pinyin": False,
             "new_limit": 0,
             "review_limit": 0,
             "leech_threshold": 8,
@@ -2821,6 +2823,12 @@ class ApiTests(unittest.TestCase):
             {"context_spoiler": 0},
             {"context_spoiler": None},
             {"context_spoiler": [True]},
+            {"context_spoiler_pinyin": "true"},
+            {"context_spoiler_pinyin": "false"},
+            {"context_spoiler_pinyin": 1},
+            {"context_spoiler_pinyin": 0},
+            {"context_spoiler_pinyin": None},
+            {"context_spoiler_pinyin": [True]},
             {"new_limit": -1},
             {"new_limit": 10000},
             {"new_limit": 1.5},
@@ -2869,6 +2877,10 @@ class ApiTests(unittest.TestCase):
             (
                 {"context_spoiler": "true"},
                 "Настройка спойлера принимает только значение «включено» или «выключено».",
+            ),
+            (
+                {"context_spoiler_pinyin": "true"},
+                "Настройка спойлера пиньиня принимает только значение «включено» или «выключено».",
             ),
             ({"new_limit": -1}, "Лимит новых карточек: целое число от 0 до 9999 (0 — без ограничения)."),
             ({"review_limit": 10000}, "Лимит повторений: целое число от 0 до 9999 (0 — без ограничения)."),
@@ -2938,6 +2950,24 @@ class ApiTests(unittest.TestCase):
         res = client2.put("/api/settings", json={"context_spoiler": False})
         self.assertEqual(res.status_code, 200)
         self.assertFalse(res.get_json()["context_spoiler"])
+        # Context pinyin spoiler is an independent strict boolean setting.
+        self.assertFalse(res.get_json()["context_spoiler_pinyin"])
+        res = self.client.put("/api/settings", json={"context_spoiler": True})
+        self.assertTrue(res.get_json()["context_spoiler"])
+        self.assertFalse(res.get_json()["context_spoiler_pinyin"])
+        res = self.client.put("/api/settings", json={"context_spoiler_pinyin": True})
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.get_json()["context_spoiler"])
+        self.assertTrue(res.get_json()["context_spoiler_pinyin"])
+        res = self.client.put("/api/settings", json={"context_spoiler": False})
+        self.assertFalse(res.get_json()["context_spoiler"])
+        self.assertTrue(res.get_json()["context_spoiler_pinyin"])
+        app_pin = create_app(db_path=self.db_path)
+        client_pin = app_pin.test_client()
+        self.assertTrue(client_pin.get("/api/settings").get_json()["context_spoiler_pinyin"])
+        res = client_pin.put("/api/settings", json={"context_spoiler_pinyin": False})
+        self.assertEqual(res.status_code, 200)
+        self.assertFalse(res.get_json()["context_spoiler_pinyin"])
         # Put new_limit back to 15 for the following assertions.
         self.client.put("/api/settings", json={"new_limit": 15})
         res = self.client.put("/api/settings", json={"review_limit": 120, "leech_threshold": 3})
@@ -3008,6 +3038,7 @@ class ApiTests(unittest.TestCase):
                 "card_order": "random",
                 "example_rate": 0.75,
                 "context_spoiler": False,
+                "context_spoiler_pinyin": False,
                 "new_limit": 0,
                 "review_limit": 0,
                 "leech_threshold": 8,
@@ -3021,21 +3052,26 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(
             keys,
             {"theme", "font", "hotkey_again", "hotkey_good", "hotkey_word", "hotkey_sentence",
-             "card_order", "example_rate", "context_spoiler", "new_limit", "review_limit", "leech_threshold"},
+             "card_order", "example_rate", "context_spoiler", "context_spoiler_pinyin",
+             "new_limit", "review_limit", "leech_threshold"},
         )
-        # Legacy/garbled raw values for the spoiler fall back to "off".
+        # Legacy/garbled raw values for the spoilers fall back to "off".
         conn = sqlite3.connect(self.db_path)
         with conn:
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('context_spoiler', 'maybe')")
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('context_spoiler_pinyin', 'maybe')")
         conn.close()
         app3 = create_app(db_path=self.db_path)
         self.assertIs(app3.test_client().get("/api/settings").get_json()["context_spoiler"], False)
+        self.assertIs(app3.test_client().get("/api/settings").get_json()["context_spoiler_pinyin"], False)
         conn = sqlite3.connect(self.db_path)
         with conn:
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('context_spoiler', 'true')")
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('context_spoiler_pinyin', 'true')")
         conn.close()
         app4 = create_app(db_path=self.db_path)
         self.assertIs(app4.test_client().get("/api/settings").get_json()["context_spoiler"], True)
+        self.assertIs(app4.test_client().get("/api/settings").get_json()["context_spoiler_pinyin"], True)
 
     def test_legacy_audio_hotkeys_pick_free_keys_around_saved_ones(self):
         # Older databases had no word/sentence audio keys, and a rating key
@@ -4384,6 +4420,7 @@ class ApiTests(unittest.TestCase):
                 "card_order": "reverse",
                 "example_rate": 0.5,
                 "context_spoiler": False,
+                "context_spoiler_pinyin": False,
                 "new_limit": 0,
                 "review_limit": 0,
                 "leech_threshold": 8,

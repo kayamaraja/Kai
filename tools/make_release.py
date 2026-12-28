@@ -5,7 +5,7 @@ The archive contains everything a normal user needs to run Kai offline:
 * ``Kai.exe`` (single-file launcher; seeds and translations are embedded)
 * ``static/`` (templates/vendor data and all offline audio)
 * ``templates/``
-* ``README.md``, ``LICENSE`` and a short ``ЗАПУСТИТЬ.txt``
+* ``README.md``, ``docs/screenshots/`` (README images), ``LICENSE`` and ``ЗАПУСТИТЬ.txt``
 
 Tests, tools, sources, local shortcuts and ``data/`` are not included.
 ``--exe PATH`` lets you package a freshly built launcher while the repo-root
@@ -109,6 +109,14 @@ def main(argv: list[str] | None = None) -> int:
         (stage / "ЗАПУСТИТЬ.txt").write_text(launch_note(ver), encoding="utf-8-sig")
         shutil.copytree(ROOT / "templates", stage / "templates", ignore=ignore_static)
         shutil.copytree(ROOT / "static", stage / "static", ignore=ignore_static)
+        docs_dir = ROOT / "docs"
+        if docs_dir.is_dir():
+            shutil.copytree(docs_dir, stage / "docs", ignore=ignore_static)
+        readme_images = sorted(set(re.findall(r"docs/screenshots/[A-Za-z0-9_.-]+\.png", README.read_text(encoding="utf-8"))))
+        missing_images = [rel for rel in readme_images if not (stage / rel).is_file()]
+        if missing_images:
+            print("В README есть отсутствующие картинки: " + ", ".join(missing_images), file=sys.stderr)
+            return 1
 
         DIST.mkdir(parents=True, exist_ok=True)
         if zip_path.exists():
@@ -142,6 +150,7 @@ def main(argv: list[str] | None = None) -> int:
             f"{name}/static/icon/kai.ico",
             f"{name}/static/vendor/components.json",
             f"{name}/static/audio/zhonga-001.mp3",
+            *(f"{name}/{rel}" for rel in readme_images),
         }
         missing = sorted(required_names - set(names))
         if missing:

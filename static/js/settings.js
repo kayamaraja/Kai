@@ -14,6 +14,7 @@
     card_order: "random",
     example_rate: 0.75,
     context_spoiler: false,
+    context_spoiler_pinyin: false,
     new_limit: 0,
     review_limit: 0,
     leech_threshold: 8,
@@ -122,6 +123,7 @@
         : DEFAULTS.card_order,
       example_rate: savedRate.value,
       context_spoiler: settings.context_spoiler === true,
+      context_spoiler_pinyin: settings.context_spoiler_pinyin === true,
       new_limit: intOption(settings.new_limit, DEFAULTS.new_limit, 0, LIMIT_MAX),
       review_limit: intOption(settings.review_limit, DEFAULTS.review_limit, 0, LIMIT_MAX),
       leech_threshold: intOption(settings.leech_threshold, DEFAULTS.leech_threshold, LEECH_MIN, LEECH_MAX),
@@ -200,6 +202,12 @@
             "</div>" +
           "</div>" +
           '<div class="setting-row">' +
+            '<label class="setting-label" for="set-context-spoiler-pinyin">Скрывать пиньинь предложения под спойлером<span class="setting-hint">Пиньинь в блоке «Контекст» откроется только после нажатия на спойлер</span></label>' +
+            '<div class="setting-control">' +
+              '<input id="set-context-spoiler-pinyin" class="switch-input" type="checkbox" role="switch" aria-label="Скрывать пиньинь предложения под спойлером"' + (pending.context_spoiler_pinyin ? " checked" : "") + ">" +
+            "</div>" +
+          "</div>" +
+          '<div class="setting-row">' +
             '<label class="setting-label" for="set-new-limit">Новых карточек в день<span class="setting-hint">0 — без ограничения; лимит общий для всех колод режима</span></label>' +
             '<div class="setting-control">' +
               '<input id="set-new-limit" class="num-input" type="number" inputmode="numeric" min="0" max="9999" step="1" autocomplete="off" aria-label="Лимит новых карточек в день" value="' + pending.new_limit + '">' +
@@ -275,6 +283,7 @@
     const orderSelect = $("#set-order", view);
     const rateSelect = $("#set-example-rate", view);
     const spoilerToggle = $("#set-context-spoiler", view);
+    const pinyinSpoilerToggle = $("#set-context-spoiler-pinyin", view);
     const newLimitInput = $("#set-new-limit", view);
     const reviewLimitInput = $("#set-review-limit", view);
     const leechInput = $("#set-leech-threshold", view);
@@ -569,6 +578,7 @@
       orderSelect.value = pending.card_order;
       rateSelect.value = String(pending.example_rate);
       spoilerToggle.checked = pending.context_spoiler === true;
+      pinyinSpoilerToggle.checked = pending.context_spoiler_pinyin === true;
       newLimitInput.value = String(pending.new_limit);
       reviewLimitInput.value = String(pending.review_limit);
       leechInput.value = String(pending.leech_threshold);
@@ -587,6 +597,7 @@
       pending.card_order = CARD_ORDERS.some((item) => item.key === res.card_order) ? res.card_order : DEFAULTS.card_order;
       pending.example_rate = rateOption(res.example_rate).value;
       pending.context_spoiler = res.context_spoiler === true;
+      pending.context_spoiler_pinyin = res.context_spoiler_pinyin === true;
       pending.new_limit = intOption(res.new_limit, DEFAULTS.new_limit, 0, LIMIT_MAX);
       pending.review_limit = intOption(res.review_limit, DEFAULTS.review_limit, 0, LIMIT_MAX);
       pending.leech_threshold = intOption(res.leech_threshold, DEFAULTS.leech_threshold, LEECH_MIN, LEECH_MAX);
@@ -606,6 +617,7 @@
         card_order: pending.card_order,
         example_rate: pending.example_rate,
         context_spoiler: pending.context_spoiler === true,
+        context_spoiler_pinyin: pending.context_spoiler_pinyin === true,
         new_limit: pending.new_limit,
         review_limit: pending.review_limit,
         leech_threshold: pending.leech_threshold,
@@ -737,6 +749,14 @@
       });
     }
 
+    if (pinyinSpoilerToggle) {
+      pinyinSpoilerToggle.addEventListener("change", () => {
+        pending.context_spoiler_pinyin = !!pinyinSpoilerToggle.checked;
+        markEdited();
+        scheduleSave(0);
+      });
+    }
+
     [newLimitInput, reviewLimitInput, leechInput].forEach((input) => {
       input.addEventListener("input", () => {
         if (!input) return;
@@ -804,6 +824,7 @@
         pending.card_order = DEFAULTS.card_order;
         pending.example_rate = DEFAULTS.example_rate;
         pending.context_spoiler = DEFAULTS.context_spoiler;
+        pending.context_spoiler_pinyin = DEFAULTS.context_spoiler_pinyin;
         pending.new_limit = DEFAULTS.new_limit;
         pending.review_limit = DEFAULTS.review_limit;
         pending.leech_threshold = DEFAULTS.leech_threshold;

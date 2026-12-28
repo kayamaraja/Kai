@@ -178,6 +178,7 @@ DEFAULT_SETTINGS = {
     "card_order": "random",
     "example_rate": 0.75,
     "context_spoiler": False,
+    "context_spoiler_pinyin": False,
     "new_limit": 0,
     "review_limit": 0,
     "leech_threshold": 8,
@@ -1035,8 +1036,9 @@ def run_flow(page, state):
     check(c1["ru"] in back_text, "translation is on the revealed side")
     check(text(page, ".flash-hanzi-front") == "一" and page.locator('.flash-hanzi-front .hz-char[data-hz="一"]').count() == 1, "front hanzi 一 stays visible after reveal")
     check(
-        page.locator('.flash-hanzi-front[data-hz-locked]').count() == 1 and page.locator("#hz-lock-btn").get_attribute("aria-pressed") == "false",
-        "the lock stays closed after the answer is revealed",
+        page.locator('.flash-hanzi-front[data-hz-locked]').count() == 0 and page.locator("#hz-lock-btn").get_attribute("aria-pressed") == "true"
+        and page.locator("#hz-lock-btn").evaluate("el => el.classList.contains('is-unlocked')"),
+        "the lock unlocks automatically after the answer is revealed",
     )
     hz = page.locator('.flash-hanzi-front .hz-char[data-hz="一"]')
     check(
@@ -1284,11 +1286,12 @@ def run_flow(page, state):
     check(rate_again == "Снова Q" and rate_good == "Хорошо E", "rating buttons contain only label and key", (rate_again, rate_good))
     check(page.locator("#answer-panel").count() == 0 and page.locator(".writer-box").count() == 0, "Anki reveal has no writing answer panel")
 
-    # The revealed front hanzi still needs the padlock; then clicking opens composition (atomic glyph here).
-    page.click('.flash-hanzi-front .hz-char[data-hz="一"]')
-    page.wait_for_timeout(120)
-    check(page.locator(".components-modal").count() == 0, "revealed front hanzi does not open composition while locked")
-    page.click("#hz-lock-btn")
+    # The revealed front hanzi unlocked automatically, so clicking opens the composition (atomic glyph here).
+    check(
+        page.locator('.flash-hanzi-front[data-hz-locked]').count() == 0
+        and page.locator("#hz-lock-btn").get_attribute("aria-pressed") == "true",
+        "revealed front hanzi stays unlocked without a manual padlock click",
+    )
     page.click('.flash-hanzi-front .hz-char[data-hz="一"]')
     wait_exact(page, ".components-modal .comp-hero-char", "一")
     check(text(page, "#components-title") == "Состав иероглифа", "components modal title")
@@ -1394,7 +1397,7 @@ def run_flow(page, state):
     check(revs[0]["hanzi_ok"] is None and revs[0]["pinyin_ok"] == 1, "DB: flashcard review stores hanzi NULL and correct pinyin_ok=1", revs[0])
 
     # Card 2: Space from the focused pinyin field never types a space; it reveals
-    # the answer (no pinyin -> verdict "не введён", comparison shows the empty state).
+    # the answer (no pinyin -> the single "не введён" state lives in the comparison).
     pin_anki = page.locator("#anki-pinyin")
     pin_anki.click()
     page.keyboard.press("Space")
@@ -1402,8 +1405,13 @@ def run_flow(page, state):
     check(text(page, ".flash-hanzi-front") == "一下" and page.locator(".flash-hanzi-front .hz-char").count() == 2, "card 2 hanzi 一下 with two clickable chars")
     check(text(page, ".flash-ru") == c2["ru"], "card 2 Russian translation on the back", text(page, ".flash-ru"))
     check(text(page, ".answer-pinyin") == "yī xià", "card 2 answer pinyin yī xià")
-    verdicts = norm(text(page, "#flash-back .verdict-row"))
-    check(verdicts == "Пиньинь: не введён" and page.locator("#flash-back .verdict.bad").count() == 1, "Space in the focused field reveals with the 'не введён' verdict", verdicts)
+    check(
+        page.locator("#flash-back .verdict-row").count() == 0
+        and page.locator("#flash-back .verdict").count() == 0
+        and norm(page.locator("#flash-back").inner_text()).count("не введён") == 1,
+        "empty Anki pinyin has no duplicate verdict chip next to the comparison",
+        norm(page.locator("#flash-back").inner_text()),
+    )
     compare2 = page.evaluate(
         """() => {
             const user = document.querySelector('#flash-back .answer-compare .compare-item.is-user');
@@ -2470,8 +2478,8 @@ def run_flow(page, state):
     log("[4] Settings: auto-save on every change, 14 fonts, theme, speed, order, spoiler switch, defaults, limits validation, four hotkeys (conflicts/reserved) -> blue + Georgia + 0.5x + forward + A/D/G/Y")
     nav(page, "settings")
     wait_visible(page, "#settings-form")
-    check(page.locator('meta[name="kai-version"]').get_attribute("content") == "1.2.0", "page meta carries app version 1.2.0", page.locator('meta[name="kai-version"]').get_attribute("content"))
-    check(text(page, "#settings-version") == "Kai · версия 1.2.0", "settings shows app version", text(page, "#settings-version"))
+    check(page.locator('meta[name="kai-version"]').get_attribute("content") == "1.2.1", "page meta carries app version 1.2.1", page.locator('meta[name="kai-version"]').get_attribute("content"))
+    check(text(page, "#settings-version") == "Kai · версия 1.2.1", "settings shows app version", text(page, "#settings-version"))
     check(
         page.locator("#settings-save").count() == 0
         and page.locator("#settings-defaults").count() == 1
@@ -2506,6 +2514,13 @@ def run_flow(page, state):
         and not page.locator("#set-context-spoiler").is_checked(),
         "settings have the context translation spoiler switch, off by default",
     )
+    check(
+        page.locator("#set-context-spoiler-pinyin").count() == 1
+        and page.locator("#set-context-spoiler-pinyin").get_attribute("type") == "checkbox"
+        and page.locator("#set-context-spoiler-pinyin").get_attribute("role") == "switch"
+        and not page.locator("#set-context-spoiler-pinyin").is_checked(),
+        "settings have a separate context pinyin spoiler switch, off by default",
+    )
     spoiler_label = norm(text(page, 'label[for="set-context-spoiler"]'))
     check(
         "Скрывать перевод предложения под спойлером" in spoiler_label
@@ -2513,6 +2528,14 @@ def run_flow(page, state):
         and "откроется только после нажатия на спойлер" in spoiler_label,
         "spoiler switch label and hint explain what is hidden and how to reveal it",
         spoiler_label,
+    )
+    pinyin_spoiler_label = norm(text(page, 'label[for="set-context-spoiler-pinyin"]'))
+    check(
+        "Скрывать пиньинь предложения под спойлером" in pinyin_spoiler_label
+        and "Пиньинь в блоке «Контекст»" in pinyin_spoiler_label
+        and "откроется только после нажатия на спойлер" in pinyin_spoiler_label,
+        "pinyin spoiler switch label and hint explain what is hidden and how to reveal it",
+        pinyin_spoiler_label,
     )
     check(text(page, '[data-capture="hotkey_again"]') == "Q", "settings default Again = Q")
     check(text(page, '[data-capture="hotkey_good"]') == "E", "settings default Good = E")
@@ -2638,7 +2661,11 @@ def run_flow(page, state):
     page.fill("#set-review-limit", "4")
     page.fill("#set-leech-threshold", "7")
     page.check("#set-context-spoiler")
-    check(page.locator("#set-context-spoiler").is_checked(), "spoiler switch turns on in the UI")
+    page.check("#set-context-spoiler-pinyin")
+    check(
+        page.locator("#set-context-spoiler").is_checked() and page.locator("#set-context-spoiler-pinyin").is_checked(),
+        "both spoiler switches turn on in the UI",
+    )
     page.click('[data-capture="hotkey_word"]')
     wait_exact(page, '[data-capture="hotkey_word"]', "Нажмите клавишу…")
     page.keyboard.press("g")
@@ -2649,7 +2676,8 @@ def run_flow(page, state):
     wait_exact(page, '[data-capture="hotkey_sentence"]', "Y")
     pre_defaults = settings_with(
         theme="rose", font="georgia", hotkey_again="q", hotkey_good="e", hotkey_word="g", hotkey_sentence="y",
-        card_order="reverse", example_rate=1, context_spoiler=True, new_limit=5, review_limit=4, leech_threshold=7,
+        card_order="reverse", example_rate=1, context_spoiler=True, context_spoiler_pinyin=True,
+        new_limit=5, review_limit=4, leech_threshold=7,
     )
     check(
         wait_settings(pre_defaults) == pre_defaults,
@@ -2669,8 +2697,9 @@ def run_flow(page, state):
         page.locator("#set-font").input_value() == "bahnschrift" and page.locator("#set-theme").input_value() == "violet"
         and page.locator("#set-example-rate").input_value() == "0.75"
         and page.locator("#set-order").input_value() == "random"
-        and not page.locator("#set-context-spoiler").is_checked(),
-        "defaults button resets font, theme, speed, order and the spoiler switch",
+        and not page.locator("#set-context-spoiler").is_checked()
+        and not page.locator("#set-context-spoiler-pinyin").is_checked(),
+        "defaults button resets font, theme, speed, order and both spoiler switches",
     )
     theme_dot = page.evaluate("getComputedStyle(document.querySelector('#theme-dot')).backgroundColor")
     check(theme_dot == "rgb(139, 115, 240)", "defaults button resets the theme dot", theme_dot)
@@ -2929,65 +2958,102 @@ def run_flow(page, state):
     check(applied["dataTheme"] == "blue" and applied["savedTheme"] == "blue", "blue theme applied and stored in localStorage", applied)
     check(applied["accent"] == "rgb(91, 141, 239)" and applied["themeDot"] == "rgb(91, 141, 239)" and applied["themeVar"] == "#5b8def", "accent switches to blue", applied)
 
-    # ------------------------------------------- 4a. context translation spoiler
-    log("[4a] Context spoiler setting: auto-saves, hides translation in Anki and Writing until clicked")
+    # ------------------------------------------- 4a. context translation and pinyin spoilers
+    log("[4a] Context spoilers: auto-save, hide translation and pinyin independently in Anki and Writing until clicked")
     spoiler_probe_js = """(root) => {
         const panel = document.querySelector(root);
-        const btn = panel ? panel.querySelector('#context-spoiler') : null;
-        if (!panel || !btn) return null;
-        const ru = panel.querySelector('.context-ru');
-        return {
+        const trans = panel ? panel.querySelector('#context-spoiler') : null;
+        const pin = panel ? panel.querySelector('#context-pinyin-spoiler') : null;
+        const ru = panel ? panel.querySelector('.context-ru') : null;
+        const py = panel ? panel.querySelector('.context-pinyin') : null;
+        const read = (btn, shown) => btn ? {
             aria: btn.getAttribute('aria-expanded'),
             hint: btn.innerText.replace(/\\s+/g, ' ').trim(),
             title: btn.title,
             text: btn.dataset.text || '',
-            ru: ru ? ru.textContent.trim() : null,
-            fullText: panel.innerText,
-            contextHanzi: panel.querySelector('.context-hanzi') ? panel.querySelector('.context-hanzi').innerText.trim() : '',
+            shown: shown ? shown.textContent.trim() : null,
+        } : null;
+        return {
+            trans: read(trans, ru),
+            pinyin: read(pin, py),
+            ruText: ru ? ru.textContent.trim() : null,
+            pyText: py ? py.textContent.trim() : null,
+            fullText: panel ? panel.innerText : '',
+            contextHanzi: panel && panel.querySelector('.context-hanzi') ? panel.querySelector('.context-hanzi').innerText.trim() : '',
         };
     }"""
 
-    def check_spoiler_cycle(root, prefix):
+    def check_both_spoilers(root, prefix):
         hidden = page.evaluate(spoiler_probe_js, root)
+        trans, pin = hidden["trans"], hidden["pinyin"]
         check(
-            hidden is not None and bool(hidden["text"]) and hidden["ru"] is None
-            and hidden["aria"] == "false"
-            and hidden["hint"] == "Перевод скрыт · нажмите, чтобы показать"
-            and hidden["title"] == "Нажмите, чтобы показать перевод"
-            and hidden["text"] not in hidden["fullText"]
+            trans is not None and pin is not None and bool(trans["text"]) and bool(pin["text"])
+            and hidden["ruText"] is None and hidden["pyText"] is None
+            and trans["aria"] == "false" and pin["aria"] == "false"
+            and trans["hint"] == "Перевод скрыт · нажмите, чтобы показать"
+            and pin["hint"] == "Пиньинь скрыт · нажмите, чтобы показать"
+            and trans["title"] == "Нажмите, чтобы показать перевод"
+            and pin["title"] == "Нажмите, чтобы показать пиньинь"
+            and trans["text"] not in hidden["fullText"]
+            and pin["text"] not in hidden["fullText"]
             and bool(hidden["contextHanzi"]),
-            prefix + ": spoiler hides the Russian translation while the sentence and hint stay visible",
+            prefix + ": both spoilers hide translation and pinyin while the sentence and hints stay visible",
             hidden,
         )
-        page.click(root + " #context-spoiler")
-        opened = page.evaluate(spoiler_probe_js, root)
+        page.click(root + " #context-pinyin-spoiler")
+        py_open = page.evaluate(spoiler_probe_js, root)
         check(
-            opened["ru"] == hidden["text"] and opened["aria"] == "true"
-            and opened["title"] == "Нажмите, чтобы скрыть перевод"
-            and opened["text"] in opened["fullText"]
-            and norm(opened["hint"]) == norm(hidden["text"]),
-            prefix + ": clicking the spoiler reveals the translation",
-            opened,
+            py_open["pinyin"]["aria"] == "true" and py_open["pinyin"]["shown"] == pin["text"]
+            and py_open["pinyin"]["title"] == "Нажмите, чтобы скрыть пиньинь"
+            and py_open["pyText"] == pin["text"] and py_open["pinyin"]["text"] in py_open["fullText"]
+            and py_open["trans"]["aria"] == "false" and py_open["ruText"] is None
+            and trans["text"] not in py_open["fullText"],
+            prefix + ": pinyin spoiler opens on its own while the translation stays hidden",
+            py_open,
+        )
+        page.click(root + " #context-pinyin-spoiler")
+        py_closed = page.evaluate(spoiler_probe_js, root)
+        check(
+            py_closed["pyText"] is None and py_closed["pinyin"]["aria"] == "false"
+            and pin["text"] not in py_closed["fullText"]
+            and py_closed["pinyin"]["hint"] == "Пиньинь скрыт · нажмите, чтобы показать",
+            prefix + ": clicking the pinyin spoiler again hides the pinyin",
+            py_closed,
+        )
+        page.click(root + " #context-spoiler")
+        tr_open = page.evaluate(spoiler_probe_js, root)
+        check(
+            tr_open["trans"]["aria"] == "true" and tr_open["trans"]["shown"] == trans["text"]
+            and tr_open["trans"]["title"] == "Нажмите, чтобы скрыть перевод"
+            and tr_open["ruText"] == trans["text"] and tr_open["trans"]["text"] in tr_open["fullText"]
+            and tr_open["pinyin"]["aria"] == "false" and tr_open["pyText"] is None
+            and pin["text"] not in tr_open["fullText"],
+            prefix + ": translation spoiler opens on its own while the pinyin stays hidden",
+            tr_open,
         )
         page.click(root + " #context-spoiler")
         closed = page.evaluate(spoiler_probe_js, root)
         check(
-            closed["ru"] is None and closed["aria"] == "false"
-            and closed["text"] not in closed["fullText"]
-            and closed["hint"] == "Перевод скрыт · нажмите, чтобы показать",
-            prefix + ": clicking the spoiler again hides the translation",
+            closed["ruText"] is None and closed["pyText"] is None
+            and closed["trans"]["aria"] == "false" and closed["pinyin"]["aria"] == "false"
+            and trans["text"] not in closed["fullText"] and pin["text"] not in closed["fullText"],
+            prefix + ": clicking the translation spoiler again hides it again",
             closed,
         )
 
     spoiler_on = settings_with(
         theme="blue", font="georgia", hotkey_again="a", hotkey_good="d", hotkey_word="g", hotkey_sentence="y",
-        card_order="forward", example_rate=0.5, context_spoiler=True,
+        card_order="forward", example_rate=0.5, context_spoiler=True, context_spoiler_pinyin=True,
     )
     page.check("#set-context-spoiler")
-    check(page.locator("#set-context-spoiler").is_checked(), "context spoiler switch can be checked on")
+    page.check("#set-context-spoiler-pinyin")
+    check(
+        page.locator("#set-context-spoiler").is_checked() and page.locator("#set-context-spoiler-pinyin").is_checked(),
+        "both context spoiler switches can be checked on",
+    )
     check(
         wait_settings(spoiler_on) == spoiler_on,
-        "enabling the context spoiler auto-saves context_spoiler=true",
+        "enabling the context spoilers auto-saves context_spoiler=true and context_spoiler_pinyin=true",
         api("/api/settings"),
     )
     nav(page, "home")
@@ -3005,7 +3071,8 @@ def run_flow(page, state):
     page.click("#show-answer")
     wait_visible(page, "#flash-back")
     wait_visible(page, "#flash-back #context-spoiler")
-    check_spoiler_cycle("#flash-back", "Anki")
+    wait_visible(page, "#flash-back #context-pinyin-spoiler")
+    check_both_spoilers("#flash-back", "Anki")
     page.click("#exit-session")
     wait_home(page)
     wait_visible(page, "#home-deck-1")
@@ -3022,24 +3089,67 @@ def run_flow(page, state):
     page.click("#reveal-btn")
     wait_visible(page, "#answer-panel")
     wait_visible(page, "#answer-panel #context-spoiler")
-    check_spoiler_cycle("#answer-panel", "Writing")
+    wait_visible(page, "#answer-panel #context-pinyin-spoiler")
+    check_both_spoilers("#answer-panel", "Writing")
     page.click("#exit-session")
     wait_home(page)
     wait_visible(page, "#home-deck-1")
     check(norm(text(page, ".home-crumbs")) == "Writing", "spoiler check leaves home on the Writing deck step")
     nav(page, "settings")
     wait_visible(page, "#settings-form")
-    check(page.locator("#set-context-spoiler").is_checked(), "settings page reloads the saved spoiler switch as checked")
+    check(
+        page.locator("#set-context-spoiler").is_checked() and page.locator("#set-context-spoiler-pinyin").is_checked(),
+        "settings page reloads both saved spoiler switches as checked",
+    )
+    # Only the pinyin spoiler stays on: the translation is visible, the pinyin is still hidden.
     page.uncheck("#set-context-spoiler")
-    check(not page.locator("#set-context-spoiler").is_checked(), "context spoiler switch can be unchecked")
+    pinyin_only = dict(base_blue, context_spoiler_pinyin=True)
+    check(
+        wait_settings(pinyin_only) == pinyin_only,
+        "disabling only the translation spoiler auto-saves context_spoiler=false while pinyin stays true",
+        api("/api/settings"),
+    )
+    nav(page, "home")
+    wait_home(page)
+    wait_visible(page, "#home-deck-1")
+    page.keyboard.press("1")
+    wait_visible(page, ".prompt-text")
+    page.click("#reveal-btn")
+    wait_visible(page, "#answer-panel")
+    wait_visible(page, "#answer-panel #context-pinyin-spoiler")
+    p_only = page.evaluate(spoiler_probe_js, "#answer-panel")
+    check(
+        p_only["trans"] is None and p_only["ruText"]
+        and p_only["pinyin"] is not None and p_only["pinyin"]["aria"] == "false"
+        and p_only["pyText"] is None and bool(p_only["pinyin"]["text"])
+        and p_only["pinyin"]["text"] not in p_only["fullText"]
+        and p_only["pinyin"]["hint"] == "Пиньинь скрыт · нажмите, чтобы показать",
+        "with only the pinyin spoiler on, Writing shows the translation and hides the pinyin",
+        p_only,
+    )
+    page.click("#answer-panel #context-pinyin-spoiler")
+    p_only_open = page.evaluate(spoiler_probe_js, "#answer-panel")
+    check(
+        p_only_open["pyText"] == p_only["pinyin"]["text"]
+        and p_only_open["pinyin"]["aria"] == "true"
+        and p_only_open["pinyin"]["shown"] == p_only["pinyin"]["text"],
+        "pinyin-only spoiler reveals the pinyin in Writing",
+        p_only_open,
+    )
+    page.click("#exit-session")
+    wait_home(page)
+    wait_visible(page, "#home-deck-1")
+    nav(page, "settings")
+    wait_visible(page, "#settings-form")
+    page.uncheck("#set-context-spoiler-pinyin")
     check(
         wait_settings(base_blue) == base_blue,
-        "disabling the context spoiler auto-saves context_spoiler=false",
+        "disabling the pinyin spoiler auto-saves context_spoiler_pinyin=false",
         api("/api/settings"),
     )
 
     # ---------------------------------------------------------- 4b. help
-    log("[4b] Help modal with all reference sections (stats, undo button, icon-only audio/zhonga buttons, spoiler, Backspace undo, auto-save)")
+    log("[4b] Help modal with all reference sections (stats, undo button, icon-only audio/zhonga buttons, spoilers, Backspace undo, auto-save)")
     page.click("#help-btn")
     wait_visible(page, ".help-modal")
     check(text(page, ".help-modal .modal-head h2") == "Справка", "help modal title")
@@ -3077,6 +3187,11 @@ def run_flow(page, state):
         "help explains that tab switching keeps the current card and only the last chosen mode matters",
     )
     check("space/enter" in help_text and "замочек" in help_text and "только после нажатия" in help_text, "help explains the hanzi lock and Space/Enter hint on the Anki face")
+    check(
+        "после показа правильного ответа замочек открывается автоматически" in help_text
+        and "на следующей карточке иероглифы снова заблокированы" in help_text,
+        "help explains that the hanzi lock unlocks automatically after the answer is shown",
+    )
     check(
         "«подсказка»" in help_text and "по одной черте" in help_text
         and "каждое нажатие открывает ровно одну следующую черту" in help_text
@@ -3126,6 +3241,12 @@ def run_flow(page, state):
         and "пока не нажать на спойлер" in help_text
         and "повторное нажатие снова прячет перевод" in help_text,
         "help explains the context translation spoiler setting",
+    )
+    check(
+        "отдельный переключатель «скрывать пиньинь предложения под спойлером»" in help_text
+        and "прячет пиньинь контекста до нажатия на его спойлер" in help_text
+        and "оба спойлера работают независимо" in help_text,
+        "help explains the separate pinyin context spoiler setting",
     )
     check(
         "отменить последнюю нарисованную черту" in help_text
@@ -3905,7 +4026,13 @@ def run_flow(page, state):
         "HSK 2 card 1 back shows the Russian prompt and yí huìr",
         (text(page, ".flash-ru"), text(page, ".answer-pinyin")),
     )
-    check(norm(text(page, "#flash-back .verdict-row")) == "Пиньинь: не введён", "HSK 2 card 1 revealed empty gets the empty verdict", norm(text(page, "#flash-back .verdict-row")))
+    check(
+        page.locator("#flash-back .verdict-row").count() == 0
+        and norm(text(page, "#flash-back .answer-compare .answer-mine")) == "не введён"
+        and norm(page.locator("#flash-back").inner_text()).count("не введён") == 1,
+        "HSK 2 card 1 revealed empty shows «не введён» only once, in the comparison",
+        norm(page.locator("#flash-back").inner_text()),
+    )
     check(
         text(page, ".context-hanzi") == hsk2_first["example"]["hanzi"] and text(page, ".context-ru") == hsk2_first["example"]["ru"],
         "HSK 2 card 1 context shows the sentence and Russian translation",
@@ -4952,8 +5079,11 @@ def run_flow(page, state):
     check(text(page, ".flash-hanzi-front") == "一" and text(page, ".answer-pinyin") == "yī", "imported card 1 front 一 / answer pinyin yī", (text(page, ".flash-hanzi-front"), text(page, ".answer-pinyin")))
     check(text(page, ".flash-ru") == "one", "imported card 1 Russian translation on the back", text(page, ".flash-ru"))
     check(
-        norm(text(page, "#flash-back .verdict-row")) == "Пиньинь: не введён",
-        "imported card revealed without pinyin gets the empty verdict", norm(text(page, "#flash-back .verdict-row")),
+        page.locator("#flash-back .verdict-row").count() == 0
+        and page.locator("#flash-back .verdict").count() == 0
+        and norm(page.locator("#flash-back").inner_text()).count("не введён") == 1,
+        "imported card revealed without pinyin shows no duplicate empty verdict",
+        norm(page.locator("#flash-back").inner_text()),
     )
     check(
         page.locator("#flash-back .answer-compare .compare-item.is-user[data-status='bad'] .answer-mine.is-empty").count() == 1
@@ -5883,8 +6013,13 @@ def run_flow(page, state):
     wait_visible(page, "#flash-back")
     check(text(page, ".flash-hanzi-front") == "好" and text(page, ".flash-ru") == "слово без записи", "revealed card 301 (好) without context", (text(page, ".flash-hanzi-front"), text(page, ".flash-ru")))
     check(text(page, ".answer-pinyin") == "hào" and page.locator("#context-block").count() == 0, "correct pinyin hào and no context block for card 301")
-    verdicts = norm(text(page, "#flash-back .verdict-row"))
-    check(verdicts == "Пиньинь: не введён" and page.locator("#flash-back .verdict.bad").count() == 1, "empty pinyin on card 301 gets the 'не введён' verdict", verdicts)
+    verdicts = page.locator("#flash-back .verdict-row").count()
+    check(
+        verdicts == 0 and page.locator("#flash-back .verdict").count() == 0
+        and norm(page.locator("#flash-back").inner_text()).count("не введён") == 1,
+        "empty pinyin on card 301 shows no duplicate verdict chip",
+        norm(page.locator("#flash-back").inner_text()),
+    )
     compare_empty = page.evaluate(
         """() => {
             const box = document.querySelector('#flash-back .answer-compare');
@@ -7883,6 +8018,476 @@ def run_flow(page, state):
     log("ALL BROWSER CHECKS PASSED")
 
 
+# ----------------------------------------------------------------- focus mode
+FOCUS_GROUPS = ("anki", "writing", "settings", "spoiler", "help")
+
+
+def focus_start(page):
+    page.goto(BASE + "/", wait_until="domcontentloaded")
+    page.wait_for_selector('#top-status[data-state="ready"]', timeout=30000)
+    page.wait_for_timeout(150)
+    hook_audio(page)
+    wait_home(page)
+
+
+def focus_open_deck(page, kind):
+    """Open the first bundled deck for 'anki' or 'writing' from a fresh home page."""
+    selector = "#home-type-anki" if kind == "anki" else "#home-type-writing"
+    page.click(selector)
+    wait_visible(page, "#home-deck-1")
+    page.click("#home-deck-1")
+
+
+def focus_anki(page, state):
+    log("  focus[anki] -> " + BASE)
+    api("/api/settings", "PUT", {"card_order": "forward"})
+    focus_start(page)
+    focus_open_deck(page, "anki")
+    wait_visible(page, "#flashcard")
+    cards = api("/api/cards?deck_id=1")["cards"]
+    c1, c2 = cards[0], cards[1]
+    wait_exact(page, ".flash-hanzi-front", c1["hanzi"])
+    check(
+        page.locator('.flash-hanzi-front[data-hz-locked]').count() == 1
+        and page.locator("#hz-lock-btn").get_attribute("aria-pressed") == "false",
+        "focus[anki]: front hanzi starts locked",
+    )
+    page.click("#hz-lock-btn")
+    check(
+        page.locator('.flash-hanzi-front[data-hz-locked]').count() == 0
+        and page.locator("#hz-lock-btn").get_attribute("aria-pressed") == "true",
+        "focus[anki]: padlock unlocks the front hanzi",
+    )
+    page.click("#hz-lock-btn")
+    check(
+        page.locator('.flash-hanzi-front[data-hz-locked]').count() == 1
+        and page.locator("#hz-lock-btn").get_attribute("aria-pressed") == "false",
+        "focus[anki]: padlock locks the front hanzi again",
+    )
+    # Empty answer reveal: only the comparison says «не введён» (no duplicate verdict chip).
+    page.locator("#anki-pinyin").click()
+    page.keyboard.press("Space")
+    wait_visible(page, "#flash-back")
+    back_text = norm(page.locator("#flash-back").inner_text())
+    check(
+        page.locator("#flash-back .verdict-row").count() == 0
+        and page.locator("#flash-back .verdict").count() == 0
+        and back_text.count("не введён") == 1
+        and norm(text(page, "#flash-back .answer-compare .answer-mine")) == "не введён",
+        "focus[anki]: empty answer shows «не введён» once, without the duplicate verdict chip",
+        back_text,
+    )
+    check(
+        page.locator('.flash-hanzi-front[data-hz-locked]').count() == 0
+        and page.locator("#hz-lock-btn").get_attribute("aria-pressed") == "true"
+        and page.locator("#hz-lock-btn").evaluate("el => el.classList.contains('is-unlocked')"),
+        "focus[anki]: lock unlocks automatically after the answer is shown",
+    )
+    page.locator(".flash-hanzi-front .hz-char").first.click()
+    wait_exact(page, ".components-modal .comp-hero-char", c1["hanzi"])
+    check(
+        text(page, "#components-title") == "Состав иероглифа",
+        "focus[anki]: unlocked revealed hanzi opens its composition",
+    )
+    page.keyboard.press("Escape")
+    wait_modal_closed(page)
+    check(
+        text(page, ".context-hanzi") == c1["example"]["hanzi"]
+        and text(page, ".context-ru") == c1["example"]["ru"]
+        and text(page, ".context-pinyin") == c1["example"]["pinyin"],
+        "focus[anki]: context sentence, pinyin and translation are rendered",
+    )
+    check(
+        sound_button_meta(page, "#say-btn")["title"] == "Прослушать произношение"
+        and sound_button_meta(page, "#say-btn")["text"] == "R",
+        "focus[anki]: word audio button stays icon-only with its keycap",
+    )
+    page.keyboard.press("q")
+    wait_exact(page, ".flash-hanzi-front", c2["hanzi"])
+    check(
+        page.locator('.flash-hanzi-front[data-hz-locked]').count() == 1
+        and page.locator("#hz-lock-btn").get_attribute("aria-pressed") == "false",
+        "focus[anki]: the next card starts locked again",
+    )
+
+
+def focus_writing(page, state):
+    log("  focus[writing] -> " + BASE)
+    api("/api/settings", "PUT", {"card_order": "random"})
+    ids = sorted(c["id"] for c in api("/api/cards?deck_id=1")["cards"])
+    q1 = [item["id"] for item in api("/api/session?type=writing")["queue"]]
+    q2 = [item["id"] for item in api("/api/session?type=writing")["queue"]]
+    check(
+        len(q1) == len(ids) and sorted(q1) == ids and q1 != q2,
+        "focus[writing]: random order shuffles the Writing queue between sessions",
+    )
+    focus_start(page)
+    # The shuffle itself is verified above through the API; keep the UI scenario
+    # deterministic so the drawn stroke matches the first card of the deck.
+    api("/api/settings", "PUT", {"card_order": "forward"})
+    focus_open_deck(page, "writing")
+    wait_visible(page, ".prompt-text")
+    check(
+        page.locator(".type-badge.is-writing").count() == 1
+        and page.locator(".cell-canvas").count() >= 1
+        and page.locator("#undo-stroke kbd.tool-key").inner_text().strip() == "Backspace",
+        "focus[writing]: Writing session opens with drawing cells and the Backspace undo keycap",
+    )
+    # Draw, undo with Backspace (outside the input), then verify native editing in a non-empty field.
+    card = api("/api/cards?deck_id=1")["cards"][0]
+    draw_char(page, 0, card["hanzi"][0])
+    check(
+        page.locator('.cell-box[data-cell="0"].has-strokes').count() == 1
+        and page.locator("#undo-stroke").is_enabled(),
+        "focus[writing]: drawing a stroke enables undo",
+    )
+    page.locator(".prompt-text").click()
+    page.keyboard.press("Backspace")
+    check(
+        page.locator('.cell-box[data-cell="0"].has-strokes').count() == 0
+        and page.locator("#undo-stroke").is_disabled(),
+        "focus[writing]: Backspace outside the pinyin field undoes the last stroke",
+    )
+    draw_char(page, 0, card["hanzi"][0])
+    pin = page.locator("#pinyin-input")
+    pin.click()
+    page.keyboard.type("ni")
+    page.keyboard.press("Backspace")
+    check(
+        pin.input_value() == "n"
+        and page.locator('.cell-box[data-cell="0"].has-strokes').count() == 1
+        and page.locator("#undo-stroke").is_enabled(),
+        "focus[writing]: Backspace in a non-empty pinyin field edits text and keeps the stroke",
+    )
+    pin.fill("")
+    # Hint reveals one pale stroke on demand.
+    page.click("#hint-btn")
+    page.wait_for_selector("#cells.has-hint", timeout=5000)
+    page.wait_for_function("() => document.querySelectorAll('.cell-hint svg.hint-svg path').length === 1", timeout=3000)
+    check(
+        page.locator(".cell-hint svg.hint-svg path").count() == 1
+        and page.evaluate("() => document.querySelector('#hint-btn').disabled") is True
+        and page.locator("#hint-btn").get_attribute("title") == "Все черты подсказки показаны",
+        "focus[writing]: hint shows the stroke of single-stroke 一 and disables once all strokes are shown",
+    )
+    page.click("#reveal-btn")
+    wait_visible(page, "#answer-panel")
+    panel_text = norm(page.locator("#answer-panel").inner_text())
+    check(
+        text(page, ".answer-hanzi") == card["hanzi"]
+        and page.locator("#answer-panel .verdict-row").count() == 0
+        and "Ответ показан" not in panel_text,
+        "focus[writing]: reveal shows the answer without verdict row or «Ответ показан»",
+    )
+    check(
+        text(page, ".context-hanzi") == card["example"]["hanzi"]
+        and text(page, ".context-ru") == card["example"]["ru"],
+        "focus[writing]: revealed Writing card shows the context sentence and translation",
+    )
+    check(
+        not page.locator("#say-btn").inner_text().strip(" \n\tR") and "Прослушать" not in text(page, "#say-btn"),
+        "focus[writing]: audio button has no text label",
+        text(page, "#say-btn"),
+    )
+
+
+def focus_settings(page, state):
+    log("  focus[settings] -> " + BASE)
+    focus_start(page)
+    nav(page, "settings")
+    wait_visible(page, "#settings-form")
+    check(
+        page.locator('meta[name="kai-version"]').get_attribute("content") == "1.2.1"
+        and text(page, "#settings-version") == "Kai · версия 1.2.1",
+        "focus[settings]: app version 1.2.1 is shown",
+    )
+    check(
+        page.locator("#settings-save").count() == 0
+        and norm(text(page, "#settings-auto-note")) == "Изменения сохраняются автоматически"
+        and page.locator("#set-context-spoiler").count() == 1
+        and page.locator("#set-context-spoiler-pinyin").count() == 1
+        and not page.locator("#set-context-spoiler").is_checked()
+        and not page.locator("#set-context-spoiler-pinyin").is_checked(),
+        "focus[settings]: auto-save note, both spoiler switches off, no Save button",
+    )
+    page.check("#set-context-spoiler")
+    expected = settings_with(context_spoiler=True)
+    check(wait_settings(expected) == expected, "focus[settings]: translation spoiler switch auto-saves")
+    page.check("#set-context-spoiler-pinyin")
+    expected = settings_with(context_spoiler=True, context_spoiler_pinyin=True)
+    check(wait_settings(expected) == expected, "focus[settings]: pinyin spoiler switch auto-saves independently")
+    wait_visible(page, "#settings-success")
+    check(text(page, "#settings-success") == "Сохранено.", "focus[settings]: auto-save shows «Сохранено.»")
+    page.select_option("#set-font", "georgia")
+    page.select_option("#set-theme", "blue")
+    page.select_option("#set-example-rate", "0.5")
+    page.select_option("#set-order", "forward")
+    expected = settings_with(
+        context_spoiler=True, context_spoiler_pinyin=True, font="georgia", theme="blue",
+        example_rate=0.5, card_order="forward",
+    )
+    check(wait_settings(expected) == expected, "focus[settings]: font, theme, rate and order auto-save")
+    check(
+        "Georgia" in page.evaluate("getComputedStyle(document.body).fontFamily")
+        and page.evaluate("document.documentElement.dataset.theme") == "blue",
+        "focus[settings]: font and theme apply immediately without a Save button",
+    )
+    page.click("#settings-defaults")
+    check(wait_settings(DEFAULT_SETTINGS) == DEFAULT_SETTINGS, "focus[settings]: defaults reset and save automatically")
+    check(
+        page.locator("#set-font").input_value() == "bahnschrift"
+        and page.locator("#set-theme").input_value() == "violet"
+        and not page.locator("#set-context-spoiler").is_checked()
+        and not page.locator("#set-context-spoiler-pinyin").is_checked(),
+        "focus[settings]: defaults reset both spoiler switches and selects",
+    )
+    page.fill("#set-new-limit", "-1")
+    wait_visible(page, "#settings-error")
+    check(
+        norm(text(page, "#settings-error"))
+        == "Лимит новых карточек: целое число от 0 до 9999 (0 — без ограничения)."
+        and api("/api/settings") == DEFAULT_SETTINGS,
+        "focus[settings]: invalid number is rejected and not saved",
+    )
+    page.fill("#set-new-limit", "0")
+    page.wait_for_function("() => document.querySelector('#settings-error').hidden", timeout=5000)
+    page.click('[data-capture="hotkey_again"]')
+    wait_exact(page, '[data-capture="hotkey_again"]', "Нажмите клавишу…")
+    page.keyboard.press("e")
+    wait_exact(page, '[data-capture="hotkey_again"]', "E")
+    wait_visible(page, "#settings-error")
+    check(
+        text(page, "#settings-error") == "Клавиши «Снова» и «Хорошо» не должны совпадать."
+        and api("/api/settings") == DEFAULT_SETTINGS,
+        "focus[settings]: duplicate hotkey is rejected and not saved",
+    )
+
+
+def focus_spoiler(page, state):
+    log("  focus[spoiler] -> " + BASE)
+    api("/api/settings", "PUT", {
+        "card_order": "forward", "context_spoiler": True, "context_spoiler_pinyin": True,
+    })
+    cards = api("/api/cards?deck_id=1")["cards"]
+    c1 = cards[0]
+    ex = c1["example"]
+    focus_start(page)
+    focus_open_deck(page, "anki")
+    wait_visible(page, "#flashcard")
+    page.click("#show-answer")
+    wait_visible(page, "#flash-back")
+    wait_visible(page, "#context-spoiler")
+    wait_visible(page, "#context-pinyin-spoiler")
+    state_js = """(root) => {
+        const block = document.querySelector(root);
+        const trans = block && block.querySelector('#context-spoiler');
+        const pin = block && block.querySelector('#context-pinyin-spoiler');
+        const ru = block && block.querySelector('.context-ru');
+        const py = block && block.querySelector('.context-pinyin');
+        return {
+            text: block ? block.innerText : '',
+            hanzi: block && block.querySelector('.context-hanzi') ? block.querySelector('.context-hanzi').innerText.trim() : '',
+            transAria: trans ? trans.getAttribute('aria-expanded') : null,
+            transHint: trans ? trans.innerText.replace(/\\s+/g, ' ').trim() : '',
+            transTitle: trans ? trans.title : '',
+            transShown: ru ? ru.textContent.trim() : null,
+            pinAria: pin ? pin.getAttribute('aria-expanded') : null,
+            pinHint: pin ? pin.innerText.replace(/\\s+/g, ' ').trim() : '',
+            pinTitle: pin ? pin.title : '',
+            pinShown: py ? py.textContent.trim() : null,
+        };
+    }"""
+    hidden = page.evaluate(state_js, "#context-block")
+    check(
+        hidden["transAria"] == "false" and hidden["pinAria"] == "false"
+        and hidden["transHint"] == "Перевод скрыт · нажмите, чтобы показать"
+        and hidden["pinHint"] == "Пиньинь скрыт · нажмите, чтобы показать"
+        and hidden["transShown"] is None and hidden["pinShown"] is None
+        and ex["ru"] not in hidden["text"] and ex["pinyin"] not in hidden["text"]
+        and hidden["hanzi"] == ex["hanzi"],
+        "focus[spoiler]: Anki hides both translation and pinyin behind spoilers",
+        hidden,
+    )
+    page.click("#context-pinyin-spoiler")
+    p_open = page.evaluate(state_js, "#context-block")
+    check(
+        p_open["pinAria"] == "true" and p_open["pinShown"] == ex["pinyin"]
+        and p_open["pinTitle"] == "Нажмите, чтобы скрыть пиньинь"
+        and p_open["transAria"] == "false" and p_open["transShown"] is None
+        and ex["ru"] not in p_open["text"],
+        "focus[spoiler]: pinyin spoiler opens while translation stays hidden",
+        p_open,
+    )
+    page.click("#context-pinyin-spoiler")
+    page.click("#context-spoiler")
+    t_open = page.evaluate(state_js, "#context-block")
+    check(
+        t_open["transAria"] == "true" and t_open["transShown"] == ex["ru"]
+        and t_open["transTitle"] == "Нажмите, чтобы скрыть перевод"
+        and t_open["pinAria"] == "false" and t_open["pinShown"] is None
+        and ex["pinyin"] not in t_open["text"],
+        "focus[spoiler]: translation spoiler opens while pinyin stays hidden",
+        t_open,
+    )
+    page.click("#context-spoiler")
+    closed = page.evaluate(state_js, "#context-block")
+    check(
+        closed["transShown"] is None and closed["pinShown"] is None
+        and closed["transAria"] == "false" and closed["pinAria"] == "false",
+        "focus[spoiler]: clicking the spoilers again hides both texts",
+        closed,
+    )
+    page.click("#exit-session")
+    wait_home(page)
+    page.keyboard.press("Escape")
+    wait_visible(page, "#home-type-writing")
+    focus_open_deck(page, "writing")
+    wait_visible(page, ".prompt-text")
+    page.click("#reveal-btn")
+    wait_visible(page, "#answer-panel")
+    wait_visible(page, "#answer-panel #context-spoiler")
+    wait_visible(page, "#answer-panel #context-pinyin-spoiler")
+    w_hidden = page.evaluate(state_js, "#answer-panel")
+    check(
+        w_hidden["transShown"] is None and w_hidden["pinShown"] is None
+        and ex["ru"] not in w_hidden["text"] and ex["pinyin"] not in w_hidden["text"]
+        and w_hidden["hanzi"] == ex["hanzi"],
+        "focus[spoiler]: Writing hides both translation and pinyin behind spoilers",
+        w_hidden,
+    )
+    page.click("#answer-panel #context-pinyin-spoiler")
+    page.click("#answer-panel #context-spoiler")
+    w_open = page.evaluate(state_js, "#answer-panel")
+    check(
+        w_open["pinShown"] == ex["pinyin"] and w_open["transShown"] == ex["ru"],
+        "focus[spoiler]: both spoilers open in Writing",
+        w_open,
+    )
+    # Independent settings: translation on, pinyin hidden.
+    api("/api/settings", "PUT", {"context_spoiler": False, "context_spoiler_pinyin": True})
+    page.goto(BASE + "/", wait_until="domcontentloaded")
+    page.wait_for_selector('#top-status[data-state="ready"]', timeout=30000)
+    wait_home(page)
+    focus_open_deck(page, "writing")
+    wait_visible(page, ".prompt-text")
+    check(text(page, ".prompt-text") == c1["ru"], "focus[spoiler]: Writing starts with card 1 after reload", text(page, ".prompt-text"))
+    page.click("#reveal-btn")
+    wait_visible(page, "#answer-panel")
+    wait_visible(page, "#context-pinyin-spoiler")
+    only_pinyin = page.evaluate(state_js, "#answer-panel")
+    check(
+        only_pinyin["transAria"] is None and only_pinyin["transShown"] == ex["ru"]
+        and only_pinyin["pinAria"] == "false" and only_pinyin["pinShown"] is None
+        and ex["pinyin"] not in only_pinyin["text"],
+        "focus[spoiler]: pinyin spoiler alone hides only the pinyin, translation stays visible",
+        only_pinyin,
+    )
+
+
+def focus_help(page, state):
+    log("  focus[help] -> " + BASE)
+    focus_start(page)
+    page.click("#help-btn")
+    wait_visible(page, ".help-modal")
+    titles = page.eval_on_selector_all(".help-modal .help-section h3", "els => els.map(e => e.textContent.trim())")
+    check(titles == HELP_TITLES, "focus[help]: help modal lists all reference sections", titles)
+    help_text = norm(page.locator(".help-modal").inner_text()).casefold()
+    for phrase, label in (
+        ("отдельный переключатель «скрывать пиньинь предложения под спойлером»", "pinyin context spoiler"),
+        ("оба спойлера работают независимо", "independent translation and pinyin spoilers"),
+        ("после показа правильного ответа замочек открывается автоматически", "lock auto-unlock after reveal"),
+        ("на следующей карточке иероглифы снова заблокированы", "lock resets on the next card"),
+        ("клавишей backspace", "Backspace stroke undo"),
+        ("все изменения сохраняются автоматически сразу после изменения настройки", "automatic settings saving"),
+        ("маленькая кнопка с иконкой zhonga.ru", "zhonga.ru icon button"),
+    ):
+        check(phrase in help_text, "focus[help]: help explains " + label)
+    page.keyboard.press("Escape")
+    wait_modal_closed(page)
+
+
+FOCUS_RUNNERS = {
+    "anki": focus_anki,
+    "writing": focus_writing,
+    "settings": focus_settings,
+    "spoiler": focus_spoiler,
+    "help": focus_help,
+}
+
+
+def run_focus_mode(groups):
+    """Run quick focused scenarios on a fresh temporary database without requiring SOURCE_APKG."""
+    log("FOCUS GROUPS: " + ", ".join(groups))
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception as err:
+        print("ERROR: для --focus нужен playwright: " + str(err), file=sys.stderr)
+        return 2
+    code = 0
+    for group in groups:
+        reset_state_files()
+        state = {"proc": None, "console_errors": [], "page_errors": [], "new_card_id": None}
+        page = None
+        browser = None
+        pw_manager = None
+        started = time.time()
+        try:
+            state["proc"] = start_server()
+            pw_manager = sync_playwright().start()
+            browser = pw_manager.chromium.launch(
+                executable_path=EDGE,
+                headless=True,
+                args=["--autoplay-policy=no-user-gesture-required", "--mute-audio"],
+            )
+            context = browser.new_context(viewport={"width": 1400, "height": 950}, locale="ru-RU")
+            page = context.new_page()
+            page.set_default_timeout(15000)
+            page.set_default_navigation_timeout(30000)
+            page.on("pageerror", lambda err: state["page_errors"].append(str(err)))
+            page.on(
+                "console",
+                lambda msg: state["console_errors"].append(msg.text) if msg.type == "error" else None,
+            )
+            FOCUS_RUNNERS[group](page, state)
+            check(not state["page_errors"], "focus[" + group + "]: no uncaught page errors", state["page_errors"])
+            unexpected = [entry for entry in state["console_errors"] if "Failed to load resource" not in entry]
+            check(not unexpected, "focus[" + group + "]: no unexpected console errors", unexpected)
+            log(f"FOCUS {group} PASSED in {time.time() - started:.1f}s")
+        except Exception:
+            code = 1
+            traceback.print_exc()
+            if page is not None:
+                try:
+                    shot = TMP_DIR / f"focus_fail_{group}.png"
+                    page.screenshot(path=str(shot), full_page=True)
+                    log("failure screenshot saved to " + str(shot))
+                except Exception:
+                    traceback.print_exc()
+        finally:
+            if browser is not None:
+                try:
+                    browser.close()
+                except Exception:
+                    traceback.print_exc()
+            if pw_manager is not None:
+                try:
+                    pw_manager.stop()
+                except Exception:
+                    traceback.print_exc()
+            if state.get("proc") is not None:
+                try:
+                    stop_server(state["proc"])
+                except Exception:
+                    traceback.print_exc()
+            try:
+                reset_state_files(remove_fail_shot=False)
+            except Exception:
+                traceback.print_exc()
+        if code:
+            break
+    return code
+
+
 # ---------------------------------------------------------------------- main
 FAIL_SHOT = ROOT / "data" / "smoke_fail.png"
 
@@ -7913,7 +8518,49 @@ def reset_state_files(remove_fail_shot: bool = True) -> None:
                 pass
 
 
-def main() -> int:
+def parse_focus_groups(raw: str):
+    groups = []
+    for part in raw.split(","):
+        name = part.strip().lower()
+        if not name:
+            continue
+        if name == "all":
+            return list(FOCUS_GROUPS)
+        if name not in FOCUS_RUNNERS:
+            raise ValueError(name)
+        if name not in groups:
+            groups.append(name)
+    return groups
+
+
+def main(argv=None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="Kai browser smoke test. Без --focus запускается полный релизный прогон.",
+    )
+    parser.add_argument(
+        "--focus",
+        metavar="GROUP",
+        nargs="?",
+        const="all",
+        default=None,
+        help="быстрый режим на временной БД: anki, writing, settings, spoiler, help, all (или список через запятую)",
+    )
+    args = parser.parse_args(argv)
+    if args.focus is not None:
+        try:
+            groups = parse_focus_groups(args.focus)
+        except ValueError as err:
+            print(
+                f"ERROR: неизвестная группа --focus: {err}. Доступно: {', '.join(FOCUS_GROUPS)}, all.",
+                file=sys.stderr,
+            )
+            return 2
+        if not groups:
+            print("ERROR: --focus требует хотя бы одну группу.", file=sys.stderr)
+            return 2
+        return run_focus_mode(groups)
     if not SOURCE_APKG.is_file():
         print(
             "ERROR: для smoke-теста импорта нужен исходный архив "
