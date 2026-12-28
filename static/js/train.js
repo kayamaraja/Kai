@@ -619,11 +619,10 @@
           '<label class="field-label" for="pinyin-input">Пиньинь</label>' +
           '<div class="pinyin-row">' +
             '<input id="pinyin-input" class="pinyin-input" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="nǐ hǎo" aria-label="Пиньинь" value="' + esc(cur.pinyin || "") + '">' +
-            '<button type="submit" class="btn btn-primary" id="check-btn" disabled>Проверить</button>' +
+            '<button type="submit" class="btn btn-primary" id="check-btn">Проверить</button>' +
           "</div>" +
         "</form>" +
         '<div class="answer-slot" id="answer-slot"></div>' +
-        '<div class="soft-actions"><button type="button" class="link-btn" id="reveal-btn">Показать ответ</button></div>' +
       "</div>"
     );
   }
@@ -632,17 +631,12 @@
     const view = HD.els.view;
     const input = $("#pinyin-input", view);
     const btn = $("#check-btn", view);
-    const reveal = $("#reveal-btn", view);
     const locked = cur.phase !== "answer";
     if (input) input.disabled = locked;
     if (btn) {
       btn.hidden = cur.phase === "revealed";
-      btn.disabled = locked || !cur.pinyin.trim();
+      btn.disabled = locked;
       btn.textContent = cur.phase === "busy" ? "Проверяем…" : "Проверить";
-    }
-    if (reveal) {
-      reveal.hidden = cur.phase === "revealed";
-      reveal.disabled = locked;
     }
     if (locked && (cur.hintLoading || cur.hintSteps || cur.hintShown > 0)) hideHint(cur);
     const hasStrokes = cur.strokeOrder.length > 0;
@@ -718,9 +712,6 @@
         clearCell(cur, Number(btn.dataset.clearCell));
       });
     });
-    const reveal = $("#reveal-btn", view);
-    if (reveal) reveal.addEventListener("click", revealAnswer);
-
     syncTrainControls(cur);
     if (window.matchMedia && window.matchMedia("(pointer: fine)").matches && input) {
       setTimeout(() => {
@@ -1016,11 +1007,6 @@
     if (!s || !cur || cur.phase !== "answer") return;
     const input = $("#pinyin-input", HD.els.view);
     cur.pinyin = input ? input.value : cur.pinyin;
-    if (!cur.pinyin.trim()) {
-      HD.showToast("Введите пиньинь", "error");
-      if (input) input.focus();
-      return;
-    }
     cur.phase = "busy";
     syncTrainControls(cur);
     const ok = await window.Recognizer.ready;

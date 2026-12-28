@@ -21,10 +21,11 @@ Drives the real UI in headless Microsoft Edge through Playwright:
   * Writing training: drawing with mouse and touch, the "Подсказка" hint action
     (fetched on demand, exactly one next stroke per click, no auto-play timer,
     button inactive after the last stroke, layers cleared after checking),
-    continuous live pinyin tones with spaces blocked, Space reveals the answer,
-    strict checking, Q/E ratings, reveal, stroke orders and the balanced answer
-    panel (identity + verdicts beside the stroke-order card, full-width context
-    and ratings, stacked on mobile), context sentence, audio,
+    continuous live pinyin tones with spaces blocked, the Check button enabled
+    even with an empty pinyin field, no separate reveal button, Space reveals
+    the answer, strict checking, Q/E ratings, stroke orders and the balanced
+    answer panel (identity + verdicts beside the stroke-order card, full-width
+    context and ratings, stacked on mobile), context sentence, audio,
   * rating undo: Ctrl+Z (and the legacy plain Z while it stays the default and
     unassigned), the always-visible «Отменить оценку» button with Ctrl+Z in the
     train bar (disabled while there is nothing to undo), plus the «Отменить
@@ -484,6 +485,12 @@ def draw_char(page, cell_idx, ch, touch=False):
     else:
         draw_with_mouse(page, cell_idx, strokes)
     return strokes
+
+
+def reveal_writing(page):
+    """Reveal the Writing answer with Space (the visible reveal button was removed)."""
+    page.locator(".prompt-text").click()
+    page.keyboard.press("Space")
 
 
 # ------------------------------------------------------------------- waiting
@@ -1702,6 +1709,13 @@ def run_flow(page, state):
     check(text(page, ".train-deck") == "HSK 1 · HSKStory", "Writing train bar shows the deck title")
     check(page.locator("#undo-rating").is_disabled(), "a fresh Writing session starts with the undo button disabled")
     check(page.locator(".cell-canvas").count() == 1, "Writing card 1 一 has one cell")
+    check(
+        page.locator("#reveal-btn").count() == 0
+        and page.locator("#check-btn").is_visible()
+        and page.locator("#check-btn").is_enabled()
+        and page.locator("#pinyin-input").input_value() == "",
+        "Writing has no «Показать ответ» button and «Проверить» is enabled with empty pinyin",
+    )
     # Spy on HanziWriter.animateCharacter so the P replay hotkey can be
     # verified by an actual animation call later.
     page.evaluate(
@@ -1829,7 +1843,7 @@ def run_flow(page, state):
     page.keyboard.press("e")
     wait_exact(page, ".prompt-text", c2["ru"])
     check(norm(text(page, ".train-count")) == "Осталось: 300", "Good after the button undo returns to card 2 (counter 300)", text(page, ".train-count"))
-    page.click("#reveal-btn")
+    reveal_writing(page)
     wait_visible(page, "#answer-panel")
     page.keyboard.press("e")
     wait_exact(page, ".prompt-text", c3["ru"])
@@ -1849,7 +1863,7 @@ def run_flow(page, state):
     page.keyboard.press("e")
     wait_exact(page, ".prompt-text", c3["ru"])
     check(norm(text(page, ".train-count")) == "Осталось: 300", "Good on the restored card 2 returns to card 3 (counter 300)", text(page, ".train-count"))
-    page.click("#reveal-btn")
+    reveal_writing(page)
     wait_visible(page, "#answer-panel")
     page.keyboard.press("e")
     wait_exact(page, ".prompt-text", c4["ru"])
@@ -2283,7 +2297,7 @@ def run_flow(page, state):
     check(revs[7]["hanzi_ok"] == 1 and revs[7]["pinyin_ok"] == 0, "DB: review 8 = hanzi_ok 1, pinyin_ok 0", revs[7])
 
     # Card 6 (七): reveal without grading knowledge, replay audio, open the components modal.
-    page.click("#reveal-btn")
+    reveal_writing(page)
     wait_visible(page, "#answer-panel")
     check(text(page, ".answer-hanzi") == "七" and text(page, ".answer-pinyin") == "qī", "revealed answer 七 / qī")
     check(
@@ -3303,7 +3317,7 @@ def run_flow(page, state):
         page.locator(".type-badge.is-writing").count() == 1,
         "entered Writing for the spoiler check",
     )
-    page.click("#reveal-btn")
+    reveal_writing(page)
     wait_visible(page, "#answer-panel")
     wait_visible(page, "#answer-panel #context-spoiler")
     wait_visible(page, "#answer-panel #context-pinyin-spoiler")
@@ -3331,7 +3345,7 @@ def run_flow(page, state):
     wait_visible(page, "#home-deck-1")
     page.keyboard.press("1")
     wait_visible(page, ".prompt-text")
-    page.click("#reveal-btn")
+    reveal_writing(page)
     wait_visible(page, "#answer-panel")
     wait_visible(page, "#answer-panel #context-pinyin-spoiler")
     p_only = page.evaluate(spoiler_probe_js, "#answer-panel")
@@ -5799,7 +5813,7 @@ def run_flow(page, state):
     check(norm(text(page, ".train-count")) == "Осталось: 294", "SRS queue after restart has 294 cards (cards 1-6 not due yet)", text(page, ".train-count"))
     check(text(page, ".train-deck") == "HSK 1 · HSKStory", "deck title in train bar")
     check(page.locator(".cell-canvas").count() == 1, "card 7 三 has one cell")
-    page.click("#reveal-btn")
+    reveal_writing(page)
     wait_visible(page, "#answer-panel")
     check(text(page, ".answer-hanzi") == "三" and text(page, ".answer-pinyin") == "sān", "card 7 answer 三 / sān", (text(page, ".answer-hanzi"), text(page, ".answer-pinyin")))
     check(
@@ -5943,7 +5957,7 @@ def run_flow(page, state):
     check(page.locator(".mode-badge").count() == 0 and page.locator(".type-badge.is-writing").count() == 1, "reverse SRS Writing badge without mode badge")
     check(norm(text(page, ".train-count")) == "Осталось: 294", "reverse SRS queue has 294 cards (301 first)", text(page, ".train-count"))
     check(page.locator(".cell-canvas").count() == 1, "card 301 has one cell")
-    page.click("#reveal-btn")
+    reveal_writing(page)
     wait_visible(page, "#answer-panel")
     check(text(page, ".answer-hanzi") == "好" and text(page, ".answer-pinyin") == "hào", "card 301 answer 好 / hào", (text(page, ".answer-hanzi"), text(page, ".answer-pinyin")))
     check(page.locator("#say-btn").count() == 0 and page.locator("#example-say-btn").count() == 0, "card without recordings shows no pronunciation buttons")
@@ -6778,7 +6792,7 @@ def run_flow(page, state):
         "Writing session with limits queues 3 cards (1 due review + 2 new)",
         text(page, ".train-count"),
     )
-    page.click("#reveal-btn")
+    reveal_writing(page)
     wait_visible(page, "#answer-panel")
     check(
         text(page, ".answer-hanzi") == deck1[203]["hanzi"] and text(page, ".answer-pinyin") == deck1[203]["pinyin"],
@@ -6787,13 +6801,13 @@ def run_flow(page, state):
     page.keyboard.press("d")
     wait_exact(page, ".prompt-text", deck1[301]["ru"])
     check(norm(text(page, ".train-count")) == "Осталось: 2" and page.locator("#answer-panel").count() == 0, "after Good on 203 card 301 (new) is next; 2 left", text(page, ".train-count"))
-    page.click("#reveal-btn")
+    reveal_writing(page)
     wait_visible(page, "#answer-panel")
     check(text(page, ".answer-hanzi") == "好" and text(page, ".answer-pinyin") == "hào", "new card 301 answer 好 / hào")
     page.keyboard.press("d")
     wait_exact(page, ".prompt-text", deck1[300]["ru"])
     check(norm(text(page, ".train-count")) == "Осталось: 2" and page.locator("#answer-panel").count() == 0, "after Good on 301 card 300 (new) is next; 2 left (300 + 301 on learning step)", text(page, ".train-count"))
-    page.click("#reveal-btn")
+    reveal_writing(page)
     wait_visible(page, "#answer-panel")
     page.keyboard.press("d")
     wait_visible(page, ".summary")
@@ -7229,12 +7243,12 @@ def run_flow(page, state):
     page.click("#sum-continue")
     wait_exact(page, ".prompt-text", deck1[202]["ru"])
     check(norm(text(page, ".train-count")) == "Осталось: 298", "«Продолжить сверх лимита» starts the 298-card session", text(page, ".train-count"))
-    page.click("#reveal-btn")
+    reveal_writing(page)
     wait_visible(page, "#answer-panel")
     page.keyboard.press("d")
     wait_exact(page, ".prompt-text", deck1[201]["ru"])
     check(norm(text(page, ".train-count")) == "Осталось: 297", "after Good on review card 202, card 201 is next (297 left)", text(page, ".train-count"))
-    page.click("#reveal-btn")
+    reveal_writing(page)
     wait_visible(page, "#answer-panel")
     page.keyboard.press("a")
     toast_text(page, "Трудная карточка отложена — вернуть её можно в разделе «Карточки».")
@@ -8058,7 +8072,7 @@ def run_flow(page, state):
         "Writing deck 2 session with the single available card shows «Осталось: 1»",
         text(page, ".train-count"),
     )
-    page.click("#reveal-btn")
+    reveal_writing(page)
     wait_visible(page, "#answer-panel")
     page.keyboard.press("a")
     wait_visible(page, "#waiting")
@@ -8111,7 +8125,7 @@ def run_flow(page, state):
         "at 61s the Again card returns automatically on its question side",
         text(page, ".train-count"),
     )
-    page.click("#reveal-btn")
+    reveal_writing(page)
     wait_visible(page, "#answer-panel")
     page.keyboard.press("d")
     wait_visible(page, "#waiting")
@@ -8186,7 +8200,7 @@ def run_flow(page, state):
         "the 10-minute step returns automatically once the countdown expires",
         text(page, ".train-count"),
     )
-    page.click("#reveal-btn")
+    reveal_writing(page)
     wait_visible(page, "#answer-panel")
     page.keyboard.press("d")
     wait_visible(page, ".summary")
@@ -8362,8 +8376,35 @@ def focus_writing(page, state):
         and page.locator("#undo-stroke kbd.tool-key").inner_text().strip() == "Backspace",
         "focus[writing]: Writing session opens with drawing cells and the Backspace undo keycap",
     )
-    # Draw, undo with Backspace (outside the input), then verify native editing in a non-empty field.
     card = api("/api/cards?deck_id=1")["cards"][0]
+    check(
+        page.locator("#reveal-btn").count() == 0
+        and page.locator("#check-btn").is_visible()
+        and page.locator("#check-btn").is_enabled()
+        and page.locator("#pinyin-input").input_value() == "",
+        "focus[writing]: no «Показать ответ» button; «Проверить» is enabled with an empty field",
+    )
+    # The Check button submits even with an empty pinyin field: the drawn 一 is
+    # recognized and the verdict reports the missing pinyin without grading.
+    draw_char(page, 0, card["hanzi"][0])
+    page.click("#check-btn")
+    wait_visible(page, "#answer-panel")
+    empty_check_verdicts = norm(text(page, ".verdict-row"))
+    check(
+        text(page, ".answer-hanzi") == card["hanzi"]
+        and "Иероглифы: верно ✓" in empty_check_verdicts
+        and "Пиньинь: не введён" in empty_check_verdicts
+        and "Всё верно" not in empty_check_verdicts
+        and page.locator("#check-btn").is_hidden()
+        and page.locator("#reveal-btn").count() == 0,
+        "focus[writing]: «Проверить» with an empty pinyin field checks the drawing and shows «Пиньинь: не введён»",
+        empty_check_verdicts,
+    )
+    # Reload for the remaining scenario; checking did not record a review.
+    focus_start(page)
+    focus_open_deck(page, "writing")
+    wait_visible(page, ".prompt-text")
+    # Draw, undo with Backspace (outside the input), then verify native editing in a non-empty field.
     draw_char(page, 0, card["hanzi"][0])
     check(
         page.locator('.cell-box[data-cell="0"].has-strokes').count() == 1
@@ -8399,7 +8440,7 @@ def focus_writing(page, state):
         and page.locator("#hint-btn").get_attribute("title") == "Все черты подсказки показаны",
         "focus[writing]: hint shows the stroke of single-stroke 一 and disables once all strokes are shown",
     )
-    page.click("#reveal-btn")
+    reveal_writing(page)
     wait_visible(page, "#answer-panel")
     panel_text = norm(page.locator("#answer-panel").inner_text())
     check(
@@ -8527,7 +8568,7 @@ def focus_writing(page, state):
         and page.locator("#cells.has-hint").count() == 1,
         "focus[writing]: Alt+Delete clears drawn ink and keeps the hint",
     )
-    page.click("#reveal-btn")
+    reveal_writing(page)
     wait_visible(page, "#answer-panel")
     page.wait_for_selector(".writer-box svg", timeout=15000)
     page.wait_for_timeout(900)
@@ -8607,7 +8648,7 @@ def focus_writing(page, state):
     focus_start(page)
     focus_open_deck(page, "writing")
     wait_exact(page, ".prompt-text", card["ru"])
-    page.click("#reveal-btn")
+    reveal_writing(page)
     wait_visible(page, "#answer-panel")
     page.keyboard.press("e")
     wait_exact(page, ".prompt-text", cards_focus[1]["ru"])
@@ -8784,7 +8825,7 @@ def focus_spoiler(page, state):
     wait_visible(page, "#home-type-writing")
     focus_open_deck(page, "writing")
     wait_visible(page, ".prompt-text")
-    page.click("#reveal-btn")
+    reveal_writing(page)
     wait_visible(page, "#answer-panel")
     wait_visible(page, "#answer-panel #context-spoiler")
     wait_visible(page, "#answer-panel #context-pinyin-spoiler")
@@ -8812,7 +8853,7 @@ def focus_spoiler(page, state):
     focus_open_deck(page, "writing")
     wait_visible(page, ".prompt-text")
     check(text(page, ".prompt-text") == c1["ru"], "focus[spoiler]: Writing starts with card 1 after reload", text(page, ".prompt-text"))
-    page.click("#reveal-btn")
+    reveal_writing(page)
     wait_visible(page, "#answer-panel")
     wait_visible(page, "#context-pinyin-spoiler")
     only_pinyin = page.evaluate(state_js, "#answer-panel")
@@ -8848,6 +8889,7 @@ def focus_help(page, state):
         ("пока отмена оценки не переназначена, также работает z", "legacy plain Z alias"),
         ("все изменения сохраняются автоматически сразу после изменения настройки", "automatic settings saving"),
         ("маленькая кнопка с иконкой zhonga.ru", "zhonga.ru icon button"),
+        ("«проверить» работает и с пустым полем пиньиня", "Check button works with an empty pinyin field"),
     ):
         check(phrase in help_text, "focus[help]: help explains " + label)
     page.keyboard.press("Escape")

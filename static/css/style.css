@@ -489,8 +489,6 @@ a:focus-visible {
 }
 .icon-btn:hover { background: rgba(255, 255, 255, 0.07); color: var(--text-strong); }
 
-#reveal-btn { color: var(--accent-text); }
-#reveal-btn:hover:not(:disabled) { color: var(--accent-strong); }
 #exit-session:hover { color: var(--text); }
 
 /* ------------------------------------------------------------------ home */
@@ -1339,7 +1337,6 @@ textarea.text-input:focus {
 .answer-form.is-locked .field-label { opacity: 0.7; }
 
 .answer-slot:empty { display: none; }
-.soft-actions { text-align: center; margin-top: -6px; }
 
 .answer-panel {
   padding: 20px 22px;
