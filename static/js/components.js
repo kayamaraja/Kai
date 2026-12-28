@@ -18,8 +18,9 @@
   const CLOSING_PUNCT = "，。、；：！？…）】》」』〉”’·,.;:!?%)]}";
 
   // Turn text into HTML where every Chinese character is a button that opens
-  // the composition modal.  opts.target renders the studied word as one block
-  // that opens the composition of all its characters at once.
+  // the composition modal.  opts.target highlights the studied word; with
+  // opts.words (tokens from the context sentence) every character also carries
+  // the pinyin and meaning of the word it belongs to in the sentence.
   function hanziHtml(text, opts) {
     const value = String(text == null ? "" : text);
     const target = opts && opts.target ? String(opts.target) : "";
@@ -34,30 +35,41 @@
         targetEnd = pos + target.length;
       }
     }
+    const tokens = opts && Array.isArray(opts.words) ? opts.words : null;
+    const wordAt = new Map();
+    if (tokens && tokens.length) {
+      const joined = tokens.map((tok) => String((tok && tok.text) || "")).join("");
+      if (joined === value) {
+        let pos = 0;
+        for (const tok of tokens) {
+          const tokenText = String((tok && tok.text) || "");
+          const chars = Array.from(tokenText);
+          if (chars.length > 1 && chars.every((ch) => isCjk(ch))) {
+            for (let k = 0; k < tokenText.length; k += 1) {
+              wordAt.set(pos + k, tok);
+            }
+          }
+          pos += tokenText.length;
+        }
+      }
+    }
     const plain = (s) => '<span class="hz-plain">' + esc(s) + "</span>";
     const clusters = [];
     let lastChar = null; // cluster of the CJK character right before the cursor
     let pendingOpen = ""; // opening punctuation waiting for the next character
     let i = 0;
     while (i < value.length) {
-      if (i === targetStart && targetEnd > targetStart) {
-        const word = value.slice(targetStart, targetEnd);
-        const btn =
-          '<button type="button" class="hz-char hz-word is-target" data-hz="' + esc(word) + '" data-hz-word="1"' +
-          ' title="Состав слова ' + esc(word) + '" aria-label="Слово ' + esc(word) + ': состав">' +
-          esc(word) +
-          "</button>";
-        const cluster = { html: pendingOpen + btn, extra: "", keep: !!pendingOpen };
-        pendingOpen = "";
-        clusters.push(cluster);
-        lastChar = cluster;
-        i = targetEnd;
-        continue;
-      }
       const ch = value[i];
       if (isCjk(ch)) {
+        const isTarget = i >= targetStart && i < targetEnd;
+        const tok = wordAt.get(i);
+        const wordAttrs = tok
+          ? ' data-word="' + esc(tok.text) + '"' +
+            (tok.pinyin ? ' data-word-pinyin="' + esc(tok.pinyin) + '"' : "") +
+            (tok.meaning ? ' data-word-meaning="' + esc(tok.meaning) + '"' : "")
+          : "";
         const btn =
-          '<button type="button" class="hz-char' + hitClass(ch) + '" data-hz="' + esc(ch) + '"' +
+          '<button type="button" class="hz-char' + hitClass(ch) + (isTarget ? " is-target" : "") + '" data-hz="' + esc(ch) + '"' + wordAttrs +
           ' title="Состав иероглифа ' + esc(ch) + '" aria-label="Иероглиф ' + esc(ch) + ': состав">' +
           esc(ch) +
           "</button>";
@@ -231,9 +243,31 @@
     return compositionHtml(data, true);
   }
 
-  function wordBodyHtml(items) {
+  function wordCardHtml(word, opts) {
+    const options = opts || {};
+    const label = options.label || "Слово в предложении";
+    const showAll = options.allLink !== false;
+    return (
+      '<div class="comp-word-card">' +
+        '<div class="comp-word-card-label">' + esc(label) + "</div>" +
+        '<div class="comp-word-card-main">' +
+          '<div class="comp-word-card-hanzi" lang="zh">' + esc(word.text) + "</div>" +
+          '<div class="comp-word-card-info">' +
+            (word.pinyin ? '<div class="comp-word-card-pinyin">' + esc(word.pinyin) + "</div>" : "") +
+            '<div class="comp-word-card-meaning">' + meaningHtml(word.meaning) + "</div>" +
+          "</div>" +
+        "</div>" +
+        (showAll
+          ? '<button type="button" class="link-btn comp-word-all" id="comp-word-all">Состав всех иероглифов слова</button>'
+          : "") +
+      "</div>"
+    );
+  }
+
+  function wordBodyHtml(items, word) {
     const hasComponents = items.some((item) => item.components && item.components.length);
-    let html = items.map((item, idx) =>
+    let html = word ? wordCardHtml(word, { label: "Слово", allLink: false }) : "";
+    html += items.map((item, idx) =>
       '<section class="comp-word-item">' +
         '<div class="comp-word-label">Иероглиф ' + (idx + 1) + " из " + items.length + "</div>" +
         compositionHtml(item, false) +
@@ -245,14 +279,51 @@
     return html;
   }
 
+  function contextBodyHtml(data, word) {
+    if (!isWordText(word && word.text)) return componentBodyHtml(data);
+    return (
+      wordCardHtml(word, { label: "Слово в предложении", allLink: true }) +
+      '<div class="comp-char-label">Иероглиф <b lang="zh">' + esc(data.char) + "</b></div>" +
+      compositionHtml(data, true)
+    );
+  }
+
   function backLinkHtml() {
     if (stack.length <= 1) return "";
     const prev = stack[stack.length - 2];
-    return '<button type="button" class="link-btn comp-back" id="comp-back">← Назад к «' + esc(prev) + "»</button>";
+    return '<button type="button" class="link-btn comp-back" id="comp-back">← Назад к «' + esc(prev.key) + "»</button>";
   }
 
-  function isWordKey(key) {
-    return Array.from(String(key || "")).length > 1;
+  function isWordText(text) {
+    return Array.from(String(text || "")).length > 1;
+  }
+
+  function normalizeWord(word) {
+    if (!word) return null;
+    return {
+      text: String(word.text || ""),
+      pinyin: String(word.pinyin || ""),
+      meaning: String(word.meaning || ""),
+    };
+  }
+
+  function stackEntryFromChar(ch, word) {
+    const normalized = normalizeWord(word);
+    if (normalized && isWordText(normalized.text)) {
+      return { type: "context", key: ch, word: normalized };
+    }
+    return { type: "char", key: ch };
+  }
+
+  function sameEntry(a, b) {
+    if (!a || !b || a.type !== b.type || a.key !== b.key) return false;
+    if (a.type === "context") {
+      return !!a.word && !!b.word &&
+        a.word.text === b.word.text &&
+        a.word.pinyin === b.word.pinyin &&
+        a.word.meaning === b.word.meaning;
+    }
+    return true;
   }
 
   function fetchComposition(ch) {
@@ -274,16 +345,23 @@
   }
 
   function renderModal() {
-    const ch = stack[stack.length - 1];
-    if (!ch) {
+    const entry = stack[stack.length - 1];
+    if (!entry) {
       HD.closeModal();
       return;
     }
-    const word = isWordKey(ch);
-    const title = word ? "Состав слова " + ch : "Состав иероглифа";
-    const bodyFor = (data) => backLinkHtml() + (word ? wordBodyHtml(data) : componentBodyHtml(data));
-    if (cache.has(ch)) {
-      HD.mountModal(modalShell(bodyFor(cache.get(ch)), title));
+    const word = entry.word || null;
+    let title = "Состав иероглифа";
+    if (entry.type === "word") title = "Состав слова " + entry.key;
+    else if (entry.type === "context" && isWordText(word && word.text)) title = "Слово " + word.text;
+    const bodyFor = (data) => {
+      if (entry.type === "word") return backLinkHtml() + wordBodyHtml(data, word);
+      if (entry.type === "context" && isWordText(word && word.text)) return backLinkHtml() + contextBodyHtml(data, word);
+      return backLinkHtml() + componentBodyHtml(data);
+    };
+    const cacheKey = entry.key;
+    if (cache.has(cacheKey)) {
+      HD.mountModal(modalShell(bodyFor(cache.get(cacheKey)), title));
       bindModal();
       return;
     }
@@ -295,21 +373,29 @@
       )
     );
     bindModal();
-    const chars = Array.from(ch);
-    const request = word
-      ? Promise.all(chars.map((part) => fetchComposition(part)))
-      : fetchComposition(ch);
+    const wordView = entry.type === "word";
+    const request = wordView
+      ? Promise.all(Array.from(entry.key).map((part) => fetchComposition(part)))
+      : fetchComposition(entry.key);
     request
       .then((data) => {
-        cache.set(ch, data);
-        if (stack[stack.length - 1] !== ch || !componentsModalOpen()) return;
+        cache.set(cacheKey, data);
+        if (stack[stack.length - 1] !== entry || !componentsModalOpen()) return;
         HD.mountModal(modalShell(bodyFor(data), title));
         bindModal();
       })
       .catch((err) => {
-        if (stack[stack.length - 1] !== ch || !componentsModalOpen()) return;
+        if (stack[stack.length - 1] !== entry || !componentsModalOpen()) return;
         showError(err && err.message ? err.message : "");
       });
+  }
+
+  function openWordComposition(wordText, word) {
+    if (!wordText) return;
+    if (!componentsModalOpen()) stack = [];
+    const entry = { type: "word", key: wordText, word: normalizeWord(word) };
+    if (!sameEntry(stack[stack.length - 1], entry)) stack.push(entry);
+    renderModal();
   }
 
   function bindModal() {
@@ -322,13 +408,22 @@
         }
       });
     }
+    const all = document.getElementById("comp-word-all");
+    if (all) {
+      all.addEventListener("click", () => {
+        const entry = stack[stack.length - 1];
+        if (entry && entry.type === "context" && entry.word) {
+          openWordComposition(entry.word.text, entry.word);
+        }
+      });
+    }
   }
 
-  function openComponents(ch) {
+  function openComponents(ch, opts) {
     if (!ch) return;
-    const fromComponentsModal = componentsModalOpen();
-    if (!fromComponentsModal) stack = [];
-    if (stack[stack.length - 1] !== ch) stack.push(ch);
+    if (!componentsModalOpen()) stack = [];
+    const entry = stackEntryFromChar(ch, opts && opts.word);
+    if (!sameEntry(stack[stack.length - 1], entry)) stack.push(entry);
     renderModal();
   }
 
@@ -340,7 +435,11 @@
     if (!target || !target.dataset.hz) return;
     if (target.closest("[data-hz-locked]")) return;
     event.preventDefault();
-    openComponents(target.dataset.hz);
+    const wordText = target.dataset.word || "";
+    const word = wordText
+      ? { text: wordText, pinyin: target.dataset.wordPinyin || "", meaning: target.dataset.wordMeaning || "" }
+      : null;
+    openComponents(target.dataset.hz, { word });
   });
 
   Object.assign(HD, { hanziHtml, openComponents, isCjkChar: isCjk });

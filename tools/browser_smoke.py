@@ -14,10 +14,10 @@ Drives the real UI in headless Microsoft Edge through Playwright:
     reading on the back (empty input shows «не введён»), continuous pinyin input
     without spaces, Russian translation on the back, two-column answer/context
     layout with the rating row underneath (single column on narrow screens),
-    clickable hanzi, context sentence whose studied word is one merged block
-    opening every character's composition at once, translation and example audio
-    (playbackRate), word audio, Q/E ratings, components modal with drill-down and
-    back,
+    clickable hanzi, context sentence whose characters open the meaning of their
+    word in the sentence plus the character's own composition (and a link to
+    the whole-word composition), translation and example audio (playbackRate),
+    word audio, Q/E ratings, components modal with drill-down and back,
   * Writing training: drawing with mouse and touch, the "Подсказка" hint action
     (fetched on demand, exactly one next stroke per click, no auto-play timer,
     button inactive after the last stroke, layers cleared after checking),
@@ -1120,6 +1120,73 @@ def run_flow(page, state):
         zhonga,
     )
 
+    # Clicking 苹 in 苹果: the meaning of the word in the sentence first, then 苹's composition.
+    word_meta = page.evaluate(
+        """() => {
+            const btn = document.querySelector('.context-hanzi .hz-char[data-hz="苹"]');
+            if (!btn) return null;
+            return {
+                word: btn.dataset.word || '', pinyin: btn.dataset.wordPinyin || '',
+                meaning: btn.dataset.wordMeaning || '', title: btn.getAttribute('title') || '',
+                text: btn.textContent,
+            };
+        }"""
+    )
+    check(
+        word_meta == {
+            "word": "苹果", "pinyin": "píng guǒ", "meaning": "яблоко",
+            "title": "Состав иероглифа 苹", "text": "苹",
+        },
+        "a hanzi in a multi-character context word carries the word's pinyin and meaning",
+        word_meta,
+    )
+    page.click('.context-hanzi .hz-char[data-hz="苹"]')
+    wait_exact(page, "#components-title", "Слово 苹果")
+    wait_exact(page, ".components-modal .comp-hero-char", "苹")
+    check(
+        text(page, ".comp-word-card-label") == "СЛОВО В ПРЕДЛОЖЕНИИ"
+        and text(page, ".comp-word-card-hanzi") == "苹果"
+        and text(page, ".comp-word-card-pinyin") == "píng guǒ"
+        and text(page, ".comp-word-card-meaning") == "яблоко",
+        "clicking 苹 shows the meaning of the context word 苹果 first",
+        (text(page, ".comp-word-card-label"), text(page, ".comp-word-card-hanzi"), text(page, ".comp-word-card-meaning")),
+    )
+    check(
+        norm(text(page, ".comp-char-label")).casefold() == "иероглиф 苹"
+        and text(page, ".comp-hero-char") == "苹"
+        and text(page, ".comp-hero-pinyin") == "píng"
+        and "яблоко" in text(page, ".comp-hero-meaning"),
+        "below the word block the clicked character 苹 keeps its own pinyin and meaning",
+        (text(page, ".comp-char-label"), text(page, ".comp-hero-char"), text(page, ".comp-hero-pinyin")),
+    )
+    check_formula(page, "⿱艹平", "苹 keeps its own composition formula below the word")
+    check(comp_cards(page) == ["艹", "平"], "苹 composition parts are shown below the word block", comp_cards(page))
+    check(page.locator("#comp-back").count() == 0, "word+character modal opened from the sentence has no back link")
+    page.click("#comp-word-all")
+    wait_exact(page, "#components-title", "Состав слова 苹果")
+    wait_exact(page, ".components-modal .comp-word-item .comp-hero-char", "苹")
+    apple_heroes = page.eval_on_selector_all(
+        ".components-modal .comp-word-item .comp-hero-char", "els => els.map(e => e.textContent)"
+    )
+    check(apple_heroes == ["苹", "果"], "«Состав всех иероглифов слова» opens the whole-word composition view", apple_heroes)
+    apple_labels = page.eval_on_selector_all(
+        ".components-modal .comp-word-label", "els => els.map(e => e.textContent.trim())"
+    )
+    check(apple_labels == ["Иероглиф 1 из 2", "Иероглиф 2 из 2"], "whole-word view labels both characters", apple_labels)
+    check(text(page, ".comp-word-card-meaning") == "яблоко", "whole-word view keeps the word meaning at the top")
+    check(norm(text(page, "#comp-back")) == "← Назад к «苹»", "whole-word view links back to the clicked character", text(page, "#comp-back"))
+    page.click("#comp-back")
+    wait_exact(page, "#components-title", "Слово 苹果")
+    wait_exact(page, ".components-modal .comp-hero-char", "苹")
+    check(
+        text(page, ".comp-word-card-meaning") == "яблоко" and norm(text(page, ".comp-char-label")).casefold() == "иероглиф 苹"
+        and page.locator("#comp-back").count() == 0,
+        "back returns to the word 苹果 + character 苹 view",
+    )
+    page.keyboard.press("Escape")
+    wait_modal_closed(page)
+    check(page.locator("#flash-back").is_visible(), "closing the context-word modal keeps the flashcard")
+
     # Rating buttons: labels, keys, no interval hints.
     check(text(page, '.rate-btn[data-rating="again"] .rate-title') == "Снова" and text(page, '.rate-btn[data-rating="good"] .rate-title') == "Хорошо", "rating button titles")
     check(text(page, '.rate-btn[data-rating="again"] kbd') == "Q" and text(page, '.rate-btn[data-rating="good"] kbd') == "E", "default rating hotkeys Q/E")
@@ -1268,14 +1335,17 @@ def run_flow(page, state):
     check(text(page, ".context-hanzi") == c2["example"]["hanzi"], "card 2 context sentence", text(page, ".context-hanzi"))
     targets2 = page.eval_on_selector_all(
         ".context-hanzi .hz-char.is-target",
-        "els => els.map(e => ({ch: e.dataset.hz, word: e.classList.contains('hz-word'), text: e.textContent}))",
+        "els => els.map(e => ({ch: e.dataset.hz, word: e.dataset.word, text: e.textContent}))",
     )
     check(
-        targets2 == [{"ch": "一下", "word": True, "text": "一下"}],
-        "studied word 一下 is one merged target block",
+        targets2 == [
+            {"ch": "一", "word": "一下", "text": "一"},
+            {"ch": "下", "word": "一下", "text": "下"},
+        ],
+        "both characters of the studied word 一下 are separate highlighted buttons carrying the word",
         targets2,
     )
-    check(text(page, ".context-hanzi") == c2["example"]["hanzi"], "context sentence text is unchanged by the merged word block")
+    check(text(page, ".context-hanzi") == c2["example"]["hanzi"], "context sentence text is unchanged by the individual word buttons")
     check(text(page, ".context-pinyin") == c2["example"]["pinyin"] and text(page, ".context-ru") == c2["example"]["ru"], "card 2 context pinyin and translation")
     page.keyboard.press("e")
     wait_exact(page, ".flash-hanzi-front", c3["hanzi"])
@@ -1334,14 +1404,40 @@ def run_flow(page, state):
         compare3,
     )
     check(text(page, ".context-hanzi") == c3["example"]["hanzi"] and text(page, ".context-ru") == c3["example"]["ru"], "card 3 context")
-    check(
-        page.locator('.context-hanzi .hz-char.is-target.hz-word[data-hz="一些"]').count() == 1,
-        "card 3 studied word 一些 is a single clickable block",
+    targets3 = page.eval_on_selector_all(
+        ".context-hanzi .hz-char.is-target",
+        "els => els.map(e => ({ch: e.dataset.hz, word: e.dataset.word, text: e.textContent}))",
     )
-    # Clicking the merged word block shows the composition of both characters at once.
-    page.click('.context-hanzi .hz-word[data-hz="一些"]')
+    check(
+        targets3 == [
+            {"ch": "一", "word": "一些", "text": "一"},
+            {"ch": "些", "word": "一些", "text": "些"},
+        ],
+        "card 3 studied word 一些 is two highlighted clickable characters carrying the word",
+        targets3,
+    )
+    # Clicking 一 inside 一些 shows the meaning of 一些 first, then 一's own composition.
+    page.click('.context-hanzi .hz-char.is-target[data-hz="一"]')
+    wait_exact(page, "#components-title", "Слово 一些")
+    wait_exact(page, ".components-modal .comp-hero-char", "一")
+    check(
+        text(page, ".comp-word-card-hanzi") == "一些"
+        and text(page, ".comp-word-card-pinyin") == "yī xiē"
+        and "немного, несколько" in text(page, ".comp-word-card-meaning")
+        and norm(text(page, ".comp-char-label")).casefold() == "иероглиф 一",
+        "clicking 一 inside the studied word 一些 shows the word meaning above 一's composition",
+        (text(page, ".comp-word-card-meaning"), text(page, ".comp-char-label")),
+    )
+    check(
+        page.locator(".comp-hero-pinyin").count() == 1 and text(page, ".comp-hero-pinyin") == "yī"
+        and "один" in text(page, ".comp-hero-meaning")
+        and norm(text(page, ".comp-atomic")) == "Иероглиф не делится на части — это цельный знак.",
+        "below the word 一些 the character 一 keeps its own pinyin, meaning and atomic note",
+    )
+    check(page.locator("#comp-back").count() == 0, "word+character modal opened from the sentence has no back link")
+    page.click("#comp-word-all")
     wait_exact(page, "#components-title", "Состав слова 一些")
-    wait_exact(page, ".components-modal .comp-word-item:first-child .comp-hero-char", "一")
+    wait_exact(page, ".components-modal .comp-word-item .comp-hero-char", "一")
     word_heroes = page.eval_on_selector_all(
         ".components-modal .comp-word-item .comp-hero-char", "els => els.map(e => e.textContent)"
     )
@@ -1349,9 +1445,12 @@ def run_flow(page, state):
     check(page.locator(".components-modal .comp-word-item").count() == 2, "word modal has two character sections")
     labels = page.eval_on_selector_all(".components-modal .comp-word-label", "els => els.map(e => e.textContent.trim())")
     check(labels == ["Иероглиф 1 из 2", "Иероглиф 2 из 2"], "word modal labels each character section", labels)
-    check(page.locator(".components-modal .comp-hero-pinyin").count() == 2 and "xiē" in text(page, ".components-modal .comp-word-item:nth-child(2) .comp-hero-pinyin"), "both characters in the word modal have pinyin")
+    word_pinyins = page.eval_on_selector_all(
+        ".components-modal .comp-word-item .comp-hero-pinyin", "els => els.map(e => e.textContent)"
+    )
+    check(word_pinyins == ["yī", "xiē"], "both characters in the word modal have pinyin", word_pinyins)
     check_formula(page, "⿱此二", "second character in the word modal shows its own composition formula")
-    check(page.locator("#comp-back").count() == 0, "word modal opened from the sentence has no back link")
+    check(norm(text(page, "#comp-back")) == "← Назад к «一»", "word modal opened from 一 links back to the context character", text(page, "#comp-back"))
     # Drilling into a part from the word modal and coming back to the word.
     first_part = page.locator(".components-modal .comp-card").first
     first_part_ch = first_part.get_attribute("data-hz")
@@ -1361,13 +1460,23 @@ def run_flow(page, state):
     check(norm(text(page, "#comp-back")) == "← Назад к «一些»", "part opened from the word modal links back to the word", text(page, "#comp-back"))
     page.click("#comp-back")
     wait_exact(page, "#components-title", "Состав слова 一些")
-    wait_exact(page, ".components-modal .comp-word-item:first-child .comp-hero-char", "一")
+    wait_exact(page, ".components-modal .comp-word-item .comp-hero-char", "一")
     check(page.locator(".comp-word-item").count() == 2 and comp_cards(page) == ["此", "二"], "back returns to the word view with both characters")
+    check(norm(text(page, "#comp-back")) == "← Назад к «一»", "word view keeps the link back to the context character")
     page.keyboard.press("Escape")
     wait_modal_closed(page)
     check(page.locator("#flash-back").is_visible() and text(page, ".flash-hanzi-front") == "一些", "closing the word modal keeps the flashcard")
     page.click('.context-hanzi .hz-char[data-hz="果"]')
+    wait_exact(page, "#components-title", "Слово 水果")
     wait_exact(page, ".components-modal .comp-hero-char", "果")
+    check(
+        text(page, ".comp-word-card-hanzi") == "水果"
+        and text(page, ".comp-word-card-pinyin") == "shuǐ guǒ"
+        and text(page, ".comp-word-card-meaning") == "фрукты"
+        and norm(text(page, ".comp-char-label")).casefold() == "иероглиф 果",
+        "clicking 果 shows the meaning of the context word 水果 above 果's composition",
+        (text(page, ".comp-word-card-meaning"), text(page, ".comp-char-label")),
+    )
     check(text(page, ".comp-hero-pinyin") == "guǒ" and "фрукты" in text(page, ".comp-hero-meaning"), "果 hero: pinyin and Russian meaning")
     rad = norm(text(page, ".comp-hero-radical"))
     check("Ключ (радикал): 木" in rad and "дерево" in rad, "hero shows the radical with its meaning", rad)
@@ -1392,7 +1501,11 @@ def run_flow(page, state):
     check("jiōng" in back_card and "широкий" in back_card, "rare component 冂 has pinyin and meaning", back_card)
     page.click("#comp-back")
     wait_exact(page, ".components-modal .comp-hero-char", "果")
-    check(page.locator("#comp-back").count() == 0 and comp_cards(page) == ["田", "木"], "back link returns to 果")
+    check(
+        page.locator("#comp-back").count() == 0 and comp_cards(page) == ["田", "木"]
+        and text(page, ".comp-word-card-hanzi") == "水果",
+        "back link returns to 果 in the context word 水果",
+    )
     page.keyboard.press("Escape")
     wait_modal_closed(page)
     check(page.locator("#flash-back").is_visible() and text(page, ".flash-hanzi-front") == "一些", "closing the drill-down modal keeps the flashcard")
@@ -2216,8 +2329,8 @@ def run_flow(page, state):
     log("[4] Settings: 14 fonts, theme color, sentence speed, order select, preview, defaults, four hotkeys (conflicts/reserved), save blue + Georgia + 0.5x + forward + A/D/G/Y")
     nav(page, "settings")
     wait_visible(page, "#settings-form")
-    check(page.locator('meta[name="kai-version"]').get_attribute("content") == "1.1.1", "page meta carries app version 1.1.1", page.locator('meta[name="kai-version"]').get_attribute("content"))
-    check(text(page, "#settings-version") == "Kai · версия 1.1.1", "settings shows app version", text(page, "#settings-version"))
+    check(page.locator('meta[name="kai-version"]').get_attribute("content") == "1.1.2", "page meta carries app version 1.1.2", page.locator('meta[name="kai-version"]').get_attribute("content"))
+    check(text(page, "#settings-version") == "Kai · версия 1.1.2", "settings shows app version", text(page, "#settings-version"))
     check(page.locator("#set-font option").count() == 14, "font select lists 14 fonts")
     font_values = page.eval_on_selector_all("#set-font option", "els => els.map(e => e.value)")
     check(font_values == FONT_KEYS, "font select keys match the whitelist", font_values)

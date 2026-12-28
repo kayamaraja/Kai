@@ -187,7 +187,7 @@
             '<a class="say-btn say-btn-sm context-zhonga" id="example-zhonga-link" href="' + esc(zhongaUrl) + '" target="_blank" rel="noopener noreferrer" title="Найти это предложение на zhonga.ru" aria-label="Найти это предложение на zhonga.ru">' + SEARCH_ICON + "<span>Найти на zhonga.ru</span></a>" +
           "</div>" +
         "</div>" +
-        '<div class="context-hanzi" lang="zh">' + HD.hanziHtml(ex.hanzi, { target: answer.hanzi }) + "</div>" +
+        '<div class="context-hanzi" lang="zh">' + HD.hanziHtml(ex.hanzi, { target: answer.hanzi, words: answer.context_words || null }) + "</div>" +
         (ex.pinyin ? '<div class="context-pinyin">' + esc(ex.pinyin) + "</div>" : "") +
         (meaning ? '<div class="context-ru">' + esc(meaning) + "</div>" : "") +
       "</div>"

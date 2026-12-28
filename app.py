@@ -10,6 +10,7 @@ import argparse
 import csv
 import io
 import json
+import math
 import os
 import random
 import re
@@ -21,7 +22,9 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -66,7 +69,7 @@ BASE_DIR = (
         else Path(__file__).resolve().parent
     )
 )
-APP_VERSION = (os.environ.get("KAI_VERSION") or "1.1.1").strip()
+APP_VERSION = (os.environ.get("KAI_VERSION") or "1.1.2").strip()
 DATA_DIR = BASE_DIR / "data"
 DEFAULT_DB = DATA_DIR / "app.db"
 VENDOR_DIR = BASE_DIR / "static" / "vendor"
@@ -1594,13 +1597,22 @@ def card_payload(card: Any) -> dict[str, Any]:
 
 
 def answer_payload(card: sqlite3.Row) -> dict[str, Any]:
+    example = example_payload(card)
     return {
         "ru": card["ru"],
         "hanzi": card["hanzi"],
         "pinyin": card["pinyin"],
         "pinyin_plain": pinyin_plain(card["pinyin"], keep_spaces=True),
         "audio": card_audio_url(card),
-        "example": example_payload(card),
+        "example": example,
+        "context_words": segment_context_words(
+            example["hanzi"],
+            target=str(card["hanzi"] or ""),
+            target_entry={
+                "pinyin": str(card["pinyin"] or ""),
+                "meaning": str(card["ru"] or ""),
+            },
+        ),
     }
 
 
@@ -1774,6 +1786,176 @@ def components_payload(ch: str, components: dict[str, Any]) -> dict[str, Any] | 
         "components": parts,
         "unknown_parts": unknown_parts,
     }
+
+
+# --------------------------------------------------------------------------
+# Word segmentation for context sentences
+# --------------------------------------------------------------------------
+
+WORD_JOIN_COST = 2.0
+UNKNOWN_CHAR_COST = 30.0
+
+
+@lru_cache(maxsize=1)
+def load_word_data() -> dict[str, Any]:
+    """Dictionary of HSK card words and unigram weights for segmentation.
+
+    The word meanings are the curated Russian card prompts; single characters
+    absent from the card vocabulary fall back to components.json.  Weights are
+    approximated from the bundled example sentences and computed once.
+    """
+    lexicon: dict[str, dict[str, str]] = {}
+    sentences: list[str] = []
+    for seed in bundled_seeds():
+        for card in seed.get("cards") or ():
+            word = str(card.get("hanzi") or "")
+            if word and word not in lexicon:
+                lexicon[word] = {
+                    "pinyin": str(card.get("pinyin") or ""),
+                    "meaning": str(card.get("ru") or ""),
+                }
+            sentence = str(card.get("example_hanzi") or "")
+            if sentence:
+                sentences.append(sentence)
+    components = load_components()
+    max_len = max((len(word) for word in lexicon), default=1)
+    freq: Counter[str] = Counter()
+    for text in sentences:
+        length = len(text)
+        for i, ch in enumerate(text):
+            if not CJK_ANY_RE.match(ch):
+                continue
+            freq[ch] += 1
+            for size in range(2, min(max_len, length - i) + 1):
+                word = text[i:i + size]
+                if word in lexicon:
+                    freq[word] += 1
+    for word in lexicon:
+        if word not in freq:
+            freq[word] = 1
+    for ch in components:
+        if len(ch) == 1 and CJK_ANY_RE.match(ch) and ch not in freq:
+            freq[ch] = 1
+    total = sum(freq.values()) or 1
+    costs = {word: -math.log(count / total) for word, count in freq.items()}
+    return {
+        "words": lexicon,
+        "costs": costs,
+        "components": components,
+        "max_len": max_len,
+    }
+
+
+def segment_context_words(
+    text: str,
+    target: str = "",
+    target_entry: dict[str, str] | None = None,
+) -> list[dict[str, str]]:
+    """Split a context sentence into words with pinyin and Russian meanings.
+
+    Every token concatenates back to the original sentence.  Words known from
+    the HSK decks use their pinyin/card meaning; other single characters fall
+    back to the character gloss.  The studied target word is always kept as
+    one token when it occurs in the sentence.
+    """
+    value = str(text or "")
+    if not value:
+        return []
+    data = load_word_data()
+    lexicon = data["words"]
+    costs = data["costs"]
+    components = data["components"]
+    max_len = data["max_len"]
+    target = str(target or "")
+    forced: dict[int, int] = {}
+    if target and target in value:
+        start = 0
+        while True:
+            pos = value.find(target, start)
+            if pos < 0:
+                break
+            forced[pos] = pos + len(target)
+            start = pos + len(target)
+    forced_inside: set[int] = set()
+    for start, end in forced.items():
+        forced_inside.update(range(start + 1, end))
+    length = len(value)
+    inf = float("inf")
+    best = [inf] * (length + 1)
+    back: list[tuple[str, int] | None] = [None] * (length + 1)
+    best[0] = 0.0
+    for i in range(length):
+        if best[i] == inf:
+            continue
+        if i in forced:
+            end = forced[i]
+            word = value[i:end]
+            cost = costs.get(word, WORD_JOIN_COST) + 0.01
+            if best[i] + cost < best[end]:
+                best[end] = best[i] + cost
+                back[end] = ("forced", i)
+            continue
+        if i in forced_inside:
+            continue
+        ch = value[i]
+        if not CJK_ANY_RE.match(ch):
+            j = i + 1
+            while j < length and not CJK_ANY_RE.match(value[j]) and j not in forced:
+                j += 1
+            if best[i] <= best[j]:
+                best[j] = best[i]
+                back[j] = ("plain", i)
+            continue
+        cost = costs.get(ch, UNKNOWN_CHAR_COST)
+        if best[i] + cost < best[i + 1]:
+            best[i + 1] = best[i] + cost
+            back[i + 1] = ("char", i)
+        for size in range(2, min(max_len, length - i) + 1):
+            if any(i < start < i + size for start in forced):
+                continue
+            word = value[i:i + size]
+            if word not in lexicon or not CJK_RE.match(word):
+                continue
+            cost = costs.get(word, UNKNOWN_CHAR_COST)
+            if best[i] + cost < best[i + size]:
+                best[i + size] = best[i] + cost
+                back[i + size] = ("word", i)
+    if back[length] is None:
+        return [{"text": value}]
+    pieces: list[tuple[str, int, int]] = []
+    cursor = length
+    while cursor > 0:
+        step = back[cursor]
+        if step is None:
+            return [{"text": value}]
+        kind, start = step
+        pieces.append((kind, start, cursor))
+        cursor = start
+    pieces.reverse()
+    tokens: list[dict[str, str]] = []
+    for kind, start, end in pieces:
+        part = value[start:end]
+        if kind == "plain":
+            if tokens and not CJK_ANY_RE.search(tokens[-1]["text"]):
+                tokens[-1]["text"] += part
+            else:
+                tokens.append({"text": part})
+            continue
+        if target and part == target and target_entry is not None:
+            entry = target_entry
+        elif part in lexicon:
+            entry = lexicon[part]
+        elif len(part) == 1:
+            comp = components.get(part) or {}
+            entry = {"pinyin": str(comp.get("p") or ""), "meaning": str(comp.get("d") or "")}
+        else:
+            entry = {"pinyin": "", "meaning": ""}
+        tokens.append({
+            "text": part,
+            "pinyin": str(entry.get("pinyin") or ""),
+            "meaning": str(entry.get("meaning") or ""),
+        })
+    return tokens
 
 
 # --------------------------------------------------------------------------

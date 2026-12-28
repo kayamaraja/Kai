@@ -3284,6 +3284,66 @@ class ApiTests(unittest.TestCase):
         self.assertIn("error", res.get_json())
         self.assertEqual(self.client.post("/api/components/" + urllib.parse.quote("好")).status_code, 405)
 
+    def test_context_words_for_sentences(self):
+        cards = {c["idx"]: c for c in self._cards()}
+        # Card 1 (一): each token concatenates back to the sentence; known words
+        # carry pinyin/Russian meaning, punctuation is plain, the target word
+        # uses the card's own meaning.
+        answer = self.client.post(
+            f"/api/cards/{cards[1]['id']}/check", json={"reveal": True}
+        ).get_json()["answer"]
+        words = answer["context_words"]
+        self.assertEqual("".join(t["text"] for t in words), "我买了一个苹果。")
+        by_text = {t["text"]: t for t in words}
+        self.assertEqual(by_text["苹果"], {"text": "苹果", "pinyin": "píng guǒ", "meaning": "яблоко"})
+        self.assertEqual(by_text["一"], {"text": "一", "pinyin": "yī", "meaning": "один (число 1)"})
+        self.assertEqual(by_text["。"], {"text": "。"})
+        self.assertEqual(by_text["我"]["meaning"], "я")
+        self.assertTrue(all(set(t) <= {"text", "pinyin", "meaning"} for t in words))
+        # Card 247 (老师): 老 in 老师 is part of the word token 老师.
+        answer = self.client.post(
+            f"/api/cards/{cards[247]['id']}/check", json={"reveal": True}
+        ).get_json()["answer"]
+        words = answer["context_words"]
+        self.assertEqual("".join(t["text"] for t in words), "我们的老师是中国人。")
+        by_text = {t["text"]: t for t in words}
+        self.assertEqual(by_text["老师"], {"text": "老师", "pinyin": "lǎo shī", "meaning": "учитель, преподаватель"})
+        self.assertEqual(by_text["我们"]["pinyin"], "wǒ men")
+        self.assertEqual(by_text["中国"]["meaning"], "Китай")
+        # Without a target the same sentence still keeps multi-char words together.
+        segmented = app_module.segment_context_words("我买了一些水果。")
+        self.assertEqual([t["text"] for t in segmented], ["我", "买", "了", "一些", "水果", "。"])
+        # A custom target word is forced as one token and uses the card's meaning.
+        custom = app_module.segment_context_words(
+            "我们的老师是中国人。", "老师", {"pinyin": "CUSTOM", "meaning": "CUSTOM"}
+        )
+        self.assertEqual(
+            [t for t in custom if t["text"] == "老师"],
+            [{"text": "老师", "pinyin": "CUSTOM", "meaning": "CUSTOM"}],
+        )
+        self.assertEqual(app_module.segment_context_words(""), [])
+        # Every bundled example segments cleanly and keeps its studied word whole.
+        checked = 0
+        for seed in [load_primary_seed(), *(seed for _name, seed in load_extra_seeds())]:
+            for card in seed["cards"]:
+                tokens = app_module.segment_context_words(
+                    card["example_hanzi"],
+                    card["hanzi"],
+                    {"pinyin": card["pinyin"], "meaning": card["ru"]},
+                )
+                self.assertEqual("".join(t["text"] for t in tokens), card["example_hanzi"])
+                if card["hanzi"] in card["example_hanzi"]:
+                    self.assertIn(card["hanzi"], [t["text"] for t in tokens])
+                checked += 1
+        self.assertEqual(checked, BUNDLED_TOTAL)
+        # A card without a sentence gets an empty token list.
+        created = self.client.post("/api/cards", json={"ru": "тест", "hanzi": "好", "pinyin": "hao3"})
+        card = created.get_json()["card"]
+        answer = self.client.post(
+            f"/api/cards/{card['id']}/check", json={"reveal": True}
+        ).get_json()["answer"]
+        self.assertEqual(answer["context_words"], [])
+
     @unittest.skipUnless(SOURCE_APKG.is_file(), "нужен исходный .apkg (source/ или KAI_SOURCE_DIR)")
     def test_import_apkg_deck(self):
         blob = SOURCE_APKG.read_bytes()
