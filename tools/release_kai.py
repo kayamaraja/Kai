@@ -794,6 +794,13 @@ def publish_release(ctx: dict, ver: str, digests: dict[str, str], sizes: dict[st
         except ApiError as exc:
             if exc.status != 404:
                 raise
+        if existing is None:
+            # GET /releases/tags/<tag> does not return draft releases; look for an
+            # existing draft of this tag in the list so a retry reuses it.
+            for candidate in api.request("GET", f"/repos/{repo}/releases?per_page=100") or []:
+                if candidate.get("draft") and candidate.get("tag_name") == tag:
+                    existing = candidate
+                    break
         if existing and not existing.get("draft"):
             print(
                 f"[publish] Релиз {tag} уже опубликован: {existing.get('html_url')}. "
