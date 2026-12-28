@@ -13,6 +13,7 @@
     hotkey_sentence: "t",
     card_order: "random",
     example_rate: 0.75,
+    context_spoiler: false,
     new_limit: 0,
     review_limit: 0,
     leech_threshold: 8,
@@ -120,11 +121,17 @@
         ? settings.card_order
         : DEFAULTS.card_order,
       example_rate: savedRate.value,
+      context_spoiler: settings.context_spoiler === true,
       new_limit: intOption(settings.new_limit, DEFAULTS.new_limit, 0, LIMIT_MAX),
       review_limit: intOption(settings.review_limit, DEFAULTS.review_limit, 0, LIMIT_MAX),
       leech_threshold: intOption(settings.leech_threshold, DEFAULTS.leech_threshold, LEECH_MIN, LEECH_MAX),
     };
     let capturing = null;
+    let saving = false;
+    let queuedSave = false;
+    let editRev = 0;
+    let saveTimer = null;
+    let pendingToast = "";
 
     const fontOptions = HD.FONTS.map((font) =>
       '<option value="' + esc(font.key) + '"' + (font.key === pending.font ? " selected" : "") + ">" + esc(font.label) + "</option>"
@@ -187,6 +194,12 @@
             "</div>" +
           "</div>" +
           '<div class="setting-row">' +
+            '<label class="setting-label" for="set-context-spoiler">Скрывать перевод предложения под спойлером<span class="setting-hint">Перевод в блоке «Контекст» откроется только после нажатия на спойлер</span></label>' +
+            '<div class="setting-control">' +
+              '<input id="set-context-spoiler" class="switch-input" type="checkbox" role="switch" aria-label="Скрывать перевод предложения под спойлером"' + (pending.context_spoiler ? " checked" : "") + ">" +
+            "</div>" +
+          "</div>" +
+          '<div class="setting-row">' +
             '<label class="setting-label" for="set-new-limit">Новых карточек в день<span class="setting-hint">0 — без ограничения; лимит общий для всех колод режима</span></label>' +
             '<div class="setting-control">' +
               '<input id="set-new-limit" class="num-input" type="number" inputmode="numeric" min="0" max="9999" step="1" autocomplete="off" aria-label="Лимит новых карточек в день" value="' + pending.new_limit + '">' +
@@ -211,11 +224,11 @@
               '<button type="button" class="hotkey-btn" data-capture="' + esc(item.key) + '" aria-label="' + esc(item.aria) + '">' + esc(pending[item.key].toUpperCase()) + "</button>" +
             "</div>"
           ).join("") +
-          '<div class="form-error" id="settings-error" hidden></div>' +
-          '<div class="form-success" id="settings-success" hidden></div>' +
+          '<div class="form-error" id="settings-error" role="alert" hidden></div>' +
+          '<div class="form-success" id="settings-success" role="status" hidden></div>' +
           '<div class="settings-actions">' +
-            '<button type="submit" class="btn btn-primary" id="settings-save">Сохранить</button>' +
             '<button type="button" class="btn btn-ghost" id="settings-defaults">По умолчанию</button>' +
+            '<span class="settings-auto-note" id="settings-auto-note">Изменения сохраняются автоматически</span>' +
           "</div>" +
         "</form>" +
         '<div class="settings-heading">Данные</div>' +
@@ -257,11 +270,11 @@
     const form = $("#settings-form", view);
     const errorBox = $("#settings-error", view);
     const successBox = $("#settings-success", view);
-    const saveBtn = $("#settings-save", view);
     const fontSelect = $("#set-font", view);
     const themeSelect = $("#set-theme", view);
     const orderSelect = $("#set-order", view);
     const rateSelect = $("#set-example-rate", view);
+    const spoilerToggle = $("#set-context-spoiler", view);
     const newLimitInput = $("#set-new-limit", view);
     const reviewLimitInput = $("#set-review-limit", view);
     const leechInput = $("#set-leech-threshold", view);
@@ -519,28 +532,222 @@
       successBox.hidden = true;
     }
 
+    function validatePending() {
+      const reserved = reservedKeyInPending();
+      if (reserved) {
+        const holder = HOTKEYS.find((item) => pending[item.key] === reserved);
+        return {
+          message:
+            (holder ? holder.aria : "Клавиша") + ": клавиша " + reserved.toUpperCase() +
+            " уже используется (" + RESERVED_KEYS[reserved] + ").",
+          field: null,
+        };
+      }
+      const duplicateMessage = duplicateHotkeysMessage();
+      if (duplicateMessage) return { message: duplicateMessage, field: null };
+      const newLimit = parseCountInput(newLimitInput);
+      if (newLimit === null || newLimit > LIMIT_MAX) {
+        return { message: "Лимит новых карточек: целое число от 0 до 9999 (0 — без ограничения).", field: newLimitInput };
+      }
+      const reviewLimit = parseCountInput(reviewLimitInput);
+      if (reviewLimit === null || reviewLimit > LIMIT_MAX) {
+        return { message: "Лимит повторений: целое число от 0 до 9999 (0 — без ограничения).", field: reviewLimitInput };
+      }
+      const leechThreshold = parseCountInput(leechInput);
+      if (leechThreshold === null || leechThreshold < LEECH_MIN || leechThreshold > LEECH_MAX) {
+        return { message: "Порог трудных карточек: целое число от 1 до 99.", field: leechInput };
+      }
+      pending.new_limit = newLimit;
+      pending.review_limit = reviewLimit;
+      pending.leech_threshold = leechThreshold;
+      return null;
+    }
+
+    function syncControlsFromPending() {
+      fontSelect.value = pending.font;
+      themeSelect.value = pending.theme;
+      orderSelect.value = pending.card_order;
+      rateSelect.value = String(pending.example_rate);
+      spoilerToggle.checked = pending.context_spoiler === true;
+      newLimitInput.value = String(pending.new_limit);
+      reviewLimitInput.value = String(pending.review_limit);
+      leechInput.value = String(pending.leech_threshold);
+      refreshPreview();
+      refreshThemeDot();
+      refreshHotkeys();
+    }
+
+    function applyServerSettings(res) {
+      pending.theme = HD.themeByKey(res.theme).key;
+      pending.font = HD.fontByKey(res.font).key;
+      pending.hotkey_again = String(res.hotkey_again || DEFAULTS.hotkey_again).toLowerCase();
+      pending.hotkey_good = String(res.hotkey_good || DEFAULTS.hotkey_good).toLowerCase();
+      pending.hotkey_word = String(res.hotkey_word || DEFAULTS.hotkey_word).toLowerCase();
+      pending.hotkey_sentence = String(res.hotkey_sentence || DEFAULTS.hotkey_sentence).toLowerCase();
+      pending.card_order = CARD_ORDERS.some((item) => item.key === res.card_order) ? res.card_order : DEFAULTS.card_order;
+      pending.example_rate = rateOption(res.example_rate).value;
+      pending.context_spoiler = res.context_spoiler === true;
+      pending.new_limit = intOption(res.new_limit, DEFAULTS.new_limit, 0, LIMIT_MAX);
+      pending.review_limit = intOption(res.review_limit, DEFAULTS.review_limit, 0, LIMIT_MAX);
+      pending.leech_threshold = intOption(res.leech_threshold, DEFAULTS.leech_threshold, LEECH_MIN, LEECH_MAX);
+      syncControlsFromPending();
+      HD.applyFont(pending.font);
+      HD.applyTheme(pending.theme);
+    }
+
+    function payloadFromPending() {
+      return {
+        theme: pending.theme,
+        font: pending.font,
+        hotkey_again: pending.hotkey_again,
+        hotkey_good: pending.hotkey_good,
+        hotkey_word: pending.hotkey_word,
+        hotkey_sentence: pending.hotkey_sentence,
+        card_order: pending.card_order,
+        example_rate: pending.example_rate,
+        context_spoiler: pending.context_spoiler === true,
+        new_limit: pending.new_limit,
+        review_limit: pending.review_limit,
+        leech_threshold: pending.leech_threshold,
+      };
+    }
+
+    function showValidationError(problem) {
+      successBox.hidden = true;
+      errorBox.textContent = problem.message;
+      errorBox.hidden = false;
+    }
+
+    function markEdited() {
+      editRev += 1;
+      pendingToast = "";
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
+      hideMessages();
+    }
+
+    async function saveSettings(toastMessage) {
+      if (toastMessage) pendingToast = toastMessage;
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
+      if (saving) {
+        queuedSave = true;
+        return;
+      }
+      saving = true;
+      try {
+        let keepSaving = true;
+        while (keepSaving) {
+          keepSaving = false;
+          queuedSave = false;
+          const problem = validatePending();
+          if (problem) {
+            showValidationError(problem);
+            pendingToast = "";
+            break;
+          }
+          const revAtStart = editRev;
+          let res;
+          try {
+            res = await HD.api("/api/settings", { method: "PUT", body: payloadFromPending() });
+          } catch (err) {
+            successBox.hidden = true;
+            errorBox.textContent = (err && err.message) || "Не удалось сохранить настройки.";
+            errorBox.hidden = false;
+            pendingToast = "";
+            break;
+          }
+          HD.state.settings = res;
+          if (queuedSave) {
+            keepSaving = true;
+            continue;
+          }
+          if (editRev !== revAtStart) {
+            // A newer edit is waiting for its debounce timer; let that save run.
+            break;
+          }
+          applyServerSettings(res);
+          errorBox.hidden = true;
+          successBox.textContent = "Сохранено.";
+          successBox.hidden = false;
+          const message = pendingToast || "Настройки сохранены.";
+          pendingToast = "";
+          HD.showToast(message, "ok");
+        }
+      } finally {
+        saving = false;
+      }
+    }
+
+    function scheduleSave(delay, toastMessage) {
+      if (toastMessage) pendingToast = toastMessage;
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
+      if (delay > 0) {
+        saveTimer = setTimeout(() => {
+          saveTimer = null;
+          saveSettings();
+        }, delay);
+      } else {
+        saveSettings();
+      }
+    }
+
     fontSelect.addEventListener("change", () => {
       pending.font = HD.fontByKey(fontSelect.value).key;
-      hideMessages();
+      markEdited();
+      HD.applyFont(pending.font);
       refreshPreview();
+      scheduleSave(0);
     });
 
     orderSelect.addEventListener("change", () => {
       pending.card_order = CARD_ORDERS.some((item) => item.key === orderSelect.value)
         ? orderSelect.value
         : DEFAULTS.card_order;
-      hideMessages();
+      markEdited();
+      scheduleSave(0);
     });
 
     themeSelect.addEventListener("change", () => {
       pending.theme = HD.themeByKey(themeSelect.value).key;
-      hideMessages();
+      markEdited();
+      HD.applyTheme(pending.theme);
       refreshThemeDot();
+      scheduleSave(0);
     });
 
     rateSelect.addEventListener("change", () => {
       pending.example_rate = rateOption(rateSelect.value).value;
-      hideMessages();
+      markEdited();
+      scheduleSave(0);
+    });
+
+    if (spoilerToggle) {
+      spoilerToggle.addEventListener("change", () => {
+        pending.context_spoiler = !!spoilerToggle.checked;
+        markEdited();
+        scheduleSave(0);
+      });
+    }
+
+    [newLimitInput, reviewLimitInput, leechInput].forEach((input) => {
+      input.addEventListener("input", () => {
+        if (!input) return;
+        markEdited();
+        scheduleSave(500);
+      });
+      input.addEventListener("change", () => {
+        if (!input) return;
+        markEdited();
+        scheduleSave(0);
+      });
     });
 
     $$("[data-capture]", view).forEach((btn) => {
@@ -573,8 +780,9 @@
         if (!ch || /\s/.test(ch)) return;
         pending[key] = ch.toLowerCase();
         capturing = null;
-        hideMessages();
+        markEdited();
         refreshHotkeys();
+        scheduleSave(0);
       });
       btn.addEventListener("blur", () => {
         if (capturing === key) {
@@ -595,124 +803,26 @@
         pending.hotkey_sentence = DEFAULTS.hotkey_sentence;
         pending.card_order = DEFAULTS.card_order;
         pending.example_rate = DEFAULTS.example_rate;
+        pending.context_spoiler = DEFAULTS.context_spoiler;
         pending.new_limit = DEFAULTS.new_limit;
         pending.review_limit = DEFAULTS.review_limit;
         pending.leech_threshold = DEFAULTS.leech_threshold;
-        themeSelect.value = DEFAULTS.theme;
-        fontSelect.value = DEFAULTS.font;
-        orderSelect.value = DEFAULTS.card_order;
-        rateSelect.value = String(DEFAULTS.example_rate);
-        newLimitInput.value = String(DEFAULTS.new_limit);
-        reviewLimitInput.value = String(DEFAULTS.review_limit);
-        leechInput.value = String(DEFAULTS.leech_threshold);
         capturing = null;
-        hideMessages();
-        refreshPreview();
-        refreshThemeDot();
-        refreshHotkeys();
-        HD.showToast("Значения по умолчанию подставлены.", "info");
+        markEdited();
+        syncControlsFromPending();
+        HD.applyFont(pending.font);
+        HD.applyTheme(pending.theme);
+        scheduleSave(0, "Настройки сброшены по умолчанию.");
       });
     }
 
-    form.addEventListener("submit", async (event) => {
+    form.addEventListener("submit", (event) => {
       event.preventDefault();
-      hideMessages();
       if (capturing) {
         capturing = null;
         refreshHotkeys();
       }
-      const reserved = reservedKeyInPending();
-      if (reserved) {
-        const holder = HOTKEYS.find((item) => pending[item.key] === reserved);
-        errorBox.textContent =
-          (holder ? holder.aria : "Клавиша") + ": клавиша " + reserved.toUpperCase() +
-          " уже используется (" + RESERVED_KEYS[reserved] + ").";
-        errorBox.hidden = false;
-        return;
-      }
-      const duplicateMessage = duplicateHotkeysMessage();
-      if (duplicateMessage) {
-        errorBox.textContent = duplicateMessage;
-        errorBox.hidden = false;
-        return;
-      }
-      const newLimit = parseCountInput(newLimitInput);
-      if (newLimit === null || newLimit > LIMIT_MAX) {
-        errorBox.textContent = "Лимит новых карточек: целое число от 0 до 9999 (0 — без ограничения).";
-        errorBox.hidden = false;
-        newLimitInput.focus();
-        return;
-      }
-      const reviewLimit = parseCountInput(reviewLimitInput);
-      if (reviewLimit === null || reviewLimit > LIMIT_MAX) {
-        errorBox.textContent = "Лимит повторений: целое число от 0 до 9999 (0 — без ограничения).";
-        errorBox.hidden = false;
-        reviewLimitInput.focus();
-        return;
-      }
-      const leechThreshold = parseCountInput(leechInput);
-      if (leechThreshold === null || leechThreshold < LEECH_MIN || leechThreshold > LEECH_MAX) {
-        errorBox.textContent = "Порог трудных карточек: целое число от 1 до 99.";
-        errorBox.hidden = false;
-        leechInput.focus();
-        return;
-      }
-      pending.new_limit = newLimit;
-      pending.review_limit = reviewLimit;
-      pending.leech_threshold = leechThreshold;
-      saveBtn.disabled = true;
-      saveBtn.textContent = "Сохранение…";
-      try {
-        const res = await HD.api("/api/settings", {
-          method: "PUT",
-          body: {
-            theme: pending.theme,
-            font: pending.font,
-            hotkey_again: pending.hotkey_again,
-            hotkey_good: pending.hotkey_good,
-            hotkey_word: pending.hotkey_word,
-            hotkey_sentence: pending.hotkey_sentence,
-            card_order: pending.card_order,
-            example_rate: pending.example_rate,
-            new_limit: pending.new_limit,
-            review_limit: pending.review_limit,
-            leech_threshold: pending.leech_threshold,
-          },
-        });
-        HD.state.settings = res;
-        pending.theme = HD.themeByKey(res.theme).key;
-        pending.font = HD.fontByKey(res.font).key;
-        pending.hotkey_again = String(res.hotkey_again).toLowerCase();
-        pending.hotkey_good = String(res.hotkey_good).toLowerCase();
-        pending.hotkey_word = String(res.hotkey_word).toLowerCase();
-        pending.hotkey_sentence = String(res.hotkey_sentence).toLowerCase();
-        pending.card_order = res.card_order;
-        pending.example_rate = rateOption(res.example_rate).value;
-        pending.new_limit = intOption(res.new_limit, DEFAULTS.new_limit, 0, LIMIT_MAX);
-        pending.review_limit = intOption(res.review_limit, DEFAULTS.review_limit, 0, LIMIT_MAX);
-        pending.leech_threshold = intOption(res.leech_threshold, DEFAULTS.leech_threshold, LEECH_MIN, LEECH_MAX);
-        themeSelect.value = pending.theme;
-        fontSelect.value = pending.font;
-        orderSelect.value = pending.card_order;
-        rateSelect.value = String(pending.example_rate);
-        newLimitInput.value = String(pending.new_limit);
-        reviewLimitInput.value = String(pending.review_limit);
-        leechInput.value = String(pending.leech_threshold);
-        HD.applyFont(res.font);
-        HD.applyTheme(res.theme);
-        refreshPreview();
-        refreshThemeDot();
-        refreshHotkeys();
-        successBox.textContent = "Сохранено.";
-        successBox.hidden = false;
-        HD.showToast("Настройки сохранены.", "ok");
-      } catch (err) {
-        errorBox.textContent = err.message || "Не удалось сохранить настройки.";
-        errorBox.hidden = false;
-      } finally {
-        saveBtn.disabled = false;
-        saveBtn.textContent = "Сохранить";
-      }
+      scheduleSave(0);
     });
 
     if (backupCreateBtn) {

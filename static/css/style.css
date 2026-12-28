@@ -1039,7 +1039,7 @@ a:focus-visible {
   margin-left: auto;
 }
 .say-btn-sm {
-  padding: 3px 9px 3px 7px;
+  padding: 3px 6px;
   font-size: 12px;
   gap: 5px;
 }
@@ -1048,7 +1048,7 @@ a:focus-visible {
   height: 18px;
   min-width: 18px;
   padding: 0 5px;
-  margin-left: 1px;
+  margin-left: 0;
   font-size: 10.5px;
   border-radius: 4px;
 }
@@ -1072,6 +1072,41 @@ a:focus-visible {
   font-size: 14px;
   line-height: 1.45;
   color: var(--text);
+}
+.context-spoiler {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 6px 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.context-spoiler:hover {
+  background: var(--surface);
+  border-color: var(--accent-border);
+  color: var(--text);
+}
+.context-spoiler:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.context-spoiler .context-ru {
+  display: block;
+  margin-top: 0;
+  color: var(--text);
+}
+.context-spoiler.is-open {
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
 }
 
 .prompt {
@@ -1243,6 +1278,17 @@ a:focus-visible {
 }
 .tool-btn:hover:not(:disabled) { color: var(--text); background: var(--surface); border-color: var(--border-strong); }
 .tool-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+.tool-btn .tool-key {
+  height: 17px;
+  padding: 0 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.04);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  line-height: 15px;
+  color: var(--muted);
+}
 
 .answer-form {
   padding: 14px 16px 16px;
@@ -1343,8 +1389,8 @@ textarea.text-input:focus {
 .say-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 11px 4px 8px;
+  gap: 5px;
+  padding: 4px 6px;
   border: 1px solid var(--border-strong);
   border-radius: 7px;
   background: transparent;
@@ -1371,10 +1417,18 @@ textarea.text-input:focus {
   color: var(--accent-text);
 }
 .say-btn.context-zhonga {
+  padding: 3px 4px;
   text-decoration: none;
   color: var(--accent-text);
   border-color: var(--accent-border);
   background: var(--accent-soft);
+}
+.say-btn.context-zhonga svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: none;
+  border-radius: 4px;
 }
 .say-btn.context-zhonga:hover {
   color: var(--accent-strong);
@@ -1968,6 +2022,47 @@ table.cards-table {
 .num-input:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.18);
+}
+.switch-input {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: 0 0 auto;
+  width: 40px;
+  height: 22px;
+  margin: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface-3);
+  cursor: pointer;
+  outline: none;
+  transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.switch-input::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #8a8a8a;
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+.switch-input:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.switch-input:checked::after {
+  transform: translateX(18px);
+  background: #fff;
+}
+.switch-input:focus-visible {
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.18);
+}
+.settings-auto-note {
+  font-size: 12.5px;
+  color: var(--muted);
 }
 
 .select-wrap { position: relative; }

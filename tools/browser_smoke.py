@@ -26,15 +26,25 @@ Drives the real UI in headless Microsoft Edge through Playwright:
   * rating undo: Z / Ctrl+Z and the always-visible «Отменить оценку» button with
     Ctrl+Z in the train bar (disabled while there is nothing to undo), plus the
     «Отменить последнюю оценку» Ctrl+Z button on the summary screens,
-  * configurable word / sentence listening hotkeys (defaults R and T) shown as
-    keycaps on «Прослушать» / «Прослушать предложение» and replayed on the
-    revealed card (sentence at the saved example_rate),
+  * icon-only audio buttons (speaker icon + keycap, no text) with configurable
+    word / sentence hotkeys (defaults R and T) replayed on the revealed card
+    (sentence at the saved example_rate), and an icon-only zhonga.ru button,
+  * Writing Backspace undo of the last drawn stroke (outside the pinyin field
+    or while it is empty; a non-empty pinyin field keeps text editing) and the
+    Backspace keycap on the «Отменить» button,
+  * context translation spoiler setting: hidden until clicked in Anki and
+    Writing, toggles back, auto-saved,
+  * plain Writing reveal has no verdict row and no «Ответ показан» label,
+  * Writing random card order: successive fresh sessions start with different
+    cards, not the deck order,
   * tab switching keeps the running session: leaving and returning to
     «Тренировка» restores the same card, phase, typed pinyin, strokes and hint;
     only explicitly opening another variant/deck starts a new session,
-  * settings: theme colour, sentence speed, font switching (Georgia), four
-    hotkey fields (Снова / Хорошо / Прослушать слово / Прослушать предложение)
-    with duplicate and pinned H/Z validation, card order, defaults,
+  * settings: auto-save on every change (no manual Save button), immediate
+    theme/font application, theme colour, sentence speed, font switching
+    (Georgia), spoiler switch, four hotkey fields (Снова / Хорошо / Прослушать
+    слово / Прослушать предложение) with duplicate and pinned H/Z validation,
+    card order, defaults that save themselves, limits validation,
   * help modal with all reference sections,
   * cards page: deck selector (including «Все колоды» with its deck column),
     meta line with only the right-aligned counter (no duplicate deck title or
@@ -167,6 +177,7 @@ DEFAULT_SETTINGS = {
     "hotkey_sentence": "t",
     "card_order": "random",
     "example_rate": 0.75,
+    "context_spoiler": False,
     "new_limit": 0,
     "review_limit": 0,
     "leech_threshold": 8,
@@ -276,6 +287,21 @@ def api(path: str, method: str = "GET", body=None):
     if status >= 400:
         raise urllib.error.HTTPError(BASE + path, status, str(payload), None, None)
     return payload
+
+
+def wait_settings(expected, timeout=5.0):
+    """Poll /api/settings until it equals expected (auto-save is asynchronous)."""
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        try:
+            last = api("/api/settings")
+        except Exception as err:  # pragma: no cover - only surfaces in failure detail
+            last = {"error": str(err)}
+        if last == expected:
+            return last
+        time.sleep(0.05)
+    return last
 
 
 def http_download(path: str):
@@ -542,6 +568,53 @@ def wait_audio_ended(page, idx, timeout=20000):
     page.wait_for_function("(i) => window.__audios[i].ended", arg=idx, timeout=timeout)
 
 
+def sound_button_meta(page, selector):
+    return page.evaluate(
+        """(sel) => {
+            const b = document.querySelector(sel);
+            if (!b) return null;
+            const key = b.querySelector('kbd.say-key');
+            return {
+                text: b.innerText.replace(/\\s+/g, ' ').trim(),
+                spans: b.querySelectorAll('span').length,
+                svg: b.querySelectorAll('svg').length,
+                key: key ? key.textContent.trim() : '',
+                title: b.getAttribute('title') || '',
+                aria: b.getAttribute('aria-label') || '',
+                tag: b.tagName,
+            };
+        }""",
+        selector,
+    )
+
+
+def zhonga_link_meta(page):
+    return page.evaluate(
+        """() => {
+            const link = document.querySelector('#example-zhonga-link');
+            if (!link) return null;
+            const url = new URL(link.getAttribute('href'));
+            const svg = link.querySelector('svg');
+            const rect = svg ? svg.querySelector('rect') : null;
+            const path = svg ? svg.querySelector('path') : null;
+            return {
+                href: link.getAttribute('href'),
+                q: url.searchParams.get('q'),
+                target: link.getAttribute('target'),
+                rel: link.getAttribute('rel') || '',
+                text: link.textContent.trim(),
+                spans: link.querySelectorAll('span').length,
+                svg: link.querySelectorAll('svg').length,
+                svgClass: svg ? (svg.getAttribute('class') || '') : '',
+                rectFill: rect ? rect.getAttribute('fill') : '',
+                pathStroke: path ? path.getAttribute('stroke') : '',
+                title: link.getAttribute('title') || '',
+                aria: link.getAttribute('aria-label') || '',
+            };
+        }"""
+    )
+
+
 def btn_state(page, idx, selector=".say-btn"):
     return page.evaluate(
         """([i, sel]) => {
@@ -689,7 +762,7 @@ def run_flow(page, state):
     # Default settings include the random card order, violet theme and 0.75x sentence audio.
     check(
         api("/api/settings") == DEFAULT_SETTINGS,
-        "default settings: violet, Bahnschrift, Q/E, random order, 0.75x audio, limits 0/0, leech threshold 8",
+        "default settings: violet, Bahnschrift, Q/E, random order, 0.75x audio, spoiler off, limits 0/0, leech threshold 8",
         api("/api/settings"),
     )
     all_card_ids = sorted(c["id"] for c in api("/api/cards?deck_id=1")["cards"])
@@ -751,6 +824,30 @@ def run_flow(page, state):
             f"home Writing deck option {title}: hotkey {deck_id}, {count} new cards, full title",
             (text(page, f"#home-deck-{deck_id} .home-option-title"), text(page, f"#home-deck-{deck_id} .home-option-key"), option_desc, norm(text(page, f"#home-deck-{deck_id} .home-option-sub"))),
         )
+
+    # Random card order in Writing works end-to-end: fresh sessions from the
+    # Writing deck step start with different cards instead of the deck order.
+    writing_first_cards = []
+    for attempt in range(5):
+        page.keyboard.press("1")
+        wait_visible(page, ".prompt-text")
+        writing_first_cards.append(norm(text(page, ".prompt-text")))
+        if attempt == 0:
+            check(
+                norm(text(page, ".train-count")) == "Осталось: 300"
+                and page.locator(".type-badge.is-writing").count() == 1,
+                "Writing random-order session contains all 300 cards",
+                text(page, ".train-count"),
+            )
+        page.click("#exit-session")
+        wait_home(page)
+        wait_visible(page, "#home-deck-1")
+    first_deck_ru = api("/api/cards?deck_id=1")["cards"][0]["ru"]
+    check(
+        len(set(writing_first_cards)) > 1 and writing_first_cards != [first_deck_ru] * 5,
+        "Writing random order: successive sessions start with different cards",
+        writing_first_cards,
+    )
 
     # Back navigation: Esc and the back button go straight to the variant step.
     page.keyboard.press("Escape")
@@ -1086,37 +1183,28 @@ def run_flow(page, state):
     check(page.locator(".context-hanzi .hz-plain").count() == 1 and text(page, ".context-hanzi .hz-plain") == "。", "punctuation stays plain text")
     check(text(page, ".context-pinyin") == c1["example"]["pinyin"], "context pinyin from the original deck", text(page, ".context-pinyin"))
     check(text(page, ".context-ru") == "Я купил одно яблоко.", "context translation in Russian", text(page, ".context-ru"))
-    exbtn = page.locator("#example-say-btn")
+    ex_meta = sound_button_meta(page, "#example-say-btn")
     check(
-        exbtn.count() == 1 and exbtn.locator("svg").count() == 1
-        and norm(text(page, "#example-say-btn span")) == "Прослушать предложение"
-        and text(page, "#example-say-btn kbd.say-key") == "T",
-        "example sentence has its own audio button with the default T key shown on it",
-        norm(exbtn.inner_text()),
+        ex_meta == {
+            "text": "T", "spans": 0, "svg": 1, "key": "T",
+            "title": "Прослушать предложение", "aria": "Прослушать предложение", "tag": "BUTTON",
+        },
+        "example sentence audio button is icon-only (speaker + T keycap, no text) with an accessible tooltip",
+        ex_meta,
     )
-    zhonga = page.evaluate(
-        """() => {
-          const link = document.querySelector('#example-zhonga-link');
-          if (!link) return null;
-          const url = new URL(link.getAttribute('href'));
-          return {
-            href: link.getAttribute('href'),
-            q: url.searchParams.get('q'),
-            target: link.getAttribute('target'),
-            rel: link.getAttribute('rel') || '',
-            text: ((link.querySelector('span') || {}).textContent || '').trim(),
-            svg: link.querySelectorAll('svg').length,
-          };
-        }"""
-    )
+    zhonga = zhonga_link_meta(page)
     check(
         zhonga is not None
         and zhonga["href"] == "https://zhonga.ru/search?q=" + urllib.parse.quote("我买了一个苹果。", safe="-_.!~*'()")
         and zhonga["q"] == "我买了一个苹果。"
         and zhonga["target"] == "_blank"
         and "noopener" in zhonga["rel"] and "noreferrer" in zhonga["rel"]
-        and zhonga["text"] == "Найти на zhonga.ru" and zhonga["svg"] == 1,
-        "context sentence has a zhonga.ru search button with the whole sentence as q",
+        and zhonga["text"] == "" and zhonga["spans"] == 0 and zhonga["svg"] == 1
+        and "zhonga-icon" in zhonga["svgClass"]
+        and zhonga["rectFill"] == "#B3261E" and zhonga["pathStroke"] == "#fff"
+        and zhonga["title"] == "Найти это предложение на zhonga.ru"
+        and zhonga["aria"] == "Найти это предложение на zhonga.ru",
+        "zhonga.ru button shows only the small site icon (no text) and searches the whole sentence",
         zhonga,
     )
 
@@ -1213,11 +1301,14 @@ def run_flow(page, state):
 
     # Word pronunciation plays the seeded MP3 and shows a playing state.
     check(page.locator("#say-btn").count() == 1, "answer has the pronunciation button")
+    say_meta = sound_button_meta(page, "#say-btn")
     check(
-        text(page, "#say-btn span") == "Прослушать" and text(page, "#say-btn kbd.say-key") == "R"
-        and page.locator("#say-btn svg").count() == 1,
-        "pronunciation button: speaker icon + Прослушать + default R keycap",
-        norm(text(page, "#say-btn")),
+        say_meta == {
+            "text": "R", "spans": 0, "svg": 1, "key": "R",
+            "title": "Прослушать произношение", "aria": "Прослушать произношение", "tag": "BUTTON",
+        },
+        "pronunciation button is icon-only (speaker + default R keycap, no text) with an accessible tooltip",
+        say_meta,
     )
     n0 = audio_count(page)
     page.click("#say-btn")
@@ -1598,7 +1689,11 @@ def run_flow(page, state):
     page.keyboard.press("Space")
     wait_visible(page, "#answer-panel")
     check(pin.input_value() == "", "Space is not inserted into the Writing pinyin field", pin.input_value())
-    check(norm(text(page, ".verdict-row")) == "Ответ показан", "Space in the Writing pinyin field reveals the answer", norm(text(page, ".verdict-row")))
+    check(
+        page.locator(".verdict-row").count() == 0
+        and "Ответ показан" not in norm(page.locator("#answer-panel").inner_text()),
+        "Space in the Writing pinyin field reveals the answer with no verdict row and no «Ответ показан» label",
+    )
     check(text(page, ".answer-hanzi") == "一" and text(page, ".answer-pinyin") == "yī", "Writing card 1 revealed answer 一 / yī")
     # R plays the revealed word recording (same recording as «Прослушать»).
     r_n = audio_count(page)
@@ -1844,16 +1939,56 @@ def run_flow(page, state):
         hint_after_clear,
     )
 
+    check(
+        page.locator("#undo-stroke kbd.tool-key").count() == 1
+        and text(page, "#undo-stroke kbd.tool-key") == "Backspace"
+        and page.locator("#undo-stroke").get_attribute("title") == "Отменить последний штрих (Backspace)",
+        "undo-stroke button shows the Backspace hotkey in its label and tooltip",
+    )
     draw_char(page, 0, "一")
     check(page.locator('.cell-box[data-cell="0"].has-strokes').count() == 1, "cell 0 marked as having strokes")
     check(page.locator("#undo-stroke").is_enabled() and page.locator("#clear-all").is_enabled(), "undo and clear enabled after drawing")
     page.click("#undo-stroke")
     check(page.locator('.cell-box[data-cell="0"].has-strokes').count() == 0 and page.locator("#undo-stroke").is_disabled(), "undo removed the stroke")
+    # Backspace hotkey removes the last drawn stroke (focus is outside the pinyin input).
+    draw_char(page, 0, "一")
+    check(page.locator("#undo-stroke").is_enabled(), "stroke redrawn before testing the Backspace hotkey")
+    page.keyboard.press("Backspace")
+    check(
+        page.locator('.cell-box[data-cell="0"].has-strokes').count() == 0
+        and page.locator("#undo-stroke").is_disabled() and page.locator("#clear-all").is_disabled(),
+        "Backspace undoes the last drawn stroke in Writing",
+    )
+    # Backspace also undoes a stroke when the focused pinyin field is empty
+    # (the pointerdown on the canvas keeps focus in the empty field).
+    draw_char(page, 0, "一")
+    pin = page.locator("#pinyin-input")
+    pin.click()
+    page.keyboard.press("Backspace")
+    check(
+        page.locator('.cell-box[data-cell="0"].has-strokes').count() == 0
+        and page.locator("#undo-stroke").is_disabled()
+        and pin.input_value() == ""
+        and page.evaluate("() => document.activeElement.id") == "pinyin-input",
+        "Backspace undoes the stroke while focus stays in the empty pinyin input",
+    )
     draw_char(page, 0, "一")
     draw_char(page, 1, "半")
     check(page.locator('.cell-box[data-cell="0"].has-strokes').count() == 1 and page.locator('.cell-box[data-cell="1"].has-strokes').count() == 1, "stroke redrawn in cell 0 and cell 1 drawn")
+    # A non-empty pinyin field keeps native Backspace text editing; strokes stay.
+    pin.click()
+    page.keyboard.type("ni")
+    check(pin.input_value() == "ni", "typing ni into the Writing pinyin field")
+    page.keyboard.press("Backspace")
+    check(
+        pin.input_value() == "n"
+        and page.locator('.cell-box[data-cell="0"].has-strokes').count() == 1
+        and page.locator('.cell-box[data-cell="1"].has-strokes').count() == 1
+        and page.locator("#undo-stroke").is_enabled(),
+        "Backspace in a non-empty pinyin field deletes text and leaves drawn strokes intact",
+    )
+    pin.fill("")
 
-    pin = page.locator("#pinyin-input")
     check(pin.get_attribute("placeholder") == "nǐ hǎo", "pinyin placeholder is the neutral example")
     pin.fill("ni3 hao3")
     check(
@@ -1919,30 +2054,33 @@ def run_flow(page, state):
     targets4 = page.eval_on_selector_all(".context-hanzi .hz-char.is-target", "els => els.map(e => e.dataset.hz).join('')")
     check(targets4 == "一半", "both characters of 一半 are highlighted in the context", targets4)
     check(text(page, ".context-pinyin") == c4["example"]["pinyin"], "Writing context pinyin")
+    w_say_meta = sound_button_meta(page, "#say-btn")
     check(
-        page.locator("#say-btn").count() == 1 and text(page, "#say-btn span") == "Прослушать"
-        and text(page, "#say-btn kbd.say-key") == "R" and page.locator("#say-btn svg").count() == 1,
-        "Writing pronunciation button: speaker icon + Прослушать + default R keycap",
+        w_say_meta == {
+            "text": "R", "spans": 0, "svg": 1, "key": "R",
+            "title": "Прослушать произношение", "aria": "Прослушать произношение", "tag": "BUTTON",
+        },
+        "Writing pronunciation button is icon-only (speaker + default R keycap, no text)",
+        w_say_meta,
     )
+    w_ex_meta = sound_button_meta(page, "#example-say-btn")
     check(
-        page.locator("#example-say-btn").count() == 1
-        and norm(text(page, "#example-say-btn span")) == "Прослушать предложение"
-        and text(page, "#example-say-btn kbd.say-key") == "T",
-        "Writing example sentence audio button shows «Прослушать предложение» with the default T keycap",
+        w_ex_meta == {
+            "text": "T", "spans": 0, "svg": 1, "key": "T",
+            "title": "Прослушать предложение", "aria": "Прослушать предложение", "tag": "BUTTON",
+        },
+        "Writing example audio button is icon-only (speaker + default T keycap, no text)",
+        w_ex_meta,
     )
-    zhonga4 = page.evaluate(
-        """() => {
-          const link = document.querySelector('#example-zhonga-link');
-          if (!link) return null;
-          const url = new URL(link.getAttribute('href'));
-          return { href: link.getAttribute('href'), q: url.searchParams.get('q'), target: link.getAttribute('target') };
-        }"""
-    )
+    zhonga4 = zhonga_link_meta(page)
     check(
         zhonga4 is not None
         and zhonga4["href"] == "https://zhonga.ru/search?q=" + urllib.parse.quote("我吃了一半的面包。", safe="-_.!~*'()")
-        and zhonga4["q"] == "我吃了一半的面包。" and zhonga4["target"] == "_blank",
-        "Writing context sentence has a zhonga.ru search button with the whole sentence as q",
+        and zhonga4["q"] == "我吃了一半的面包。" and zhonga4["target"] == "_blank"
+        and zhonga4["text"] == "" and zhonga4["spans"] == 0 and zhonga4["svg"] == 1
+        and zhonga4["rectFill"] == "#B3261E"
+        and zhonga4["title"] == "Найти это предложение на zhonga.ru",
+        "Writing context sentence has an icon-only zhonga.ru button with the whole sentence as q",
         zhonga4,
     )
     check(text(page, '.rate-btn[data-rating="again"] kbd') == "Q" and text(page, '.rate-btn[data-rating="good"] kbd') == "E", "default rating hotkeys Q/E in Writing")
@@ -2040,8 +2178,11 @@ def run_flow(page, state):
     page.click("#reveal-btn")
     wait_visible(page, "#answer-panel")
     check(text(page, ".answer-hanzi") == "七" and text(page, ".answer-pinyin") == "qī", "revealed answer 七 / qī")
-    verdicts = norm(text(page, ".verdict-row"))
-    check(verdicts == "Ответ показан", "reveal verdict is short", verdicts)
+    check(
+        page.locator("#answer-panel .verdict-row").count() == 0
+        and "Ответ показан" not in norm(page.locator("#answer-panel").inner_text()),
+        "plain reveal has no verdict row and no «Ответ показан» label",
+    )
     check(norm(text(page, ".cell-badge")) == "", "no per-cell badges on plain reveal")
     check(page.locator("#check-btn").is_hidden(), "check button hidden after reveal")
     check(page.locator(".writer-box").count() == 1, "one stroke-order writer for 七")
@@ -2326,11 +2467,18 @@ def run_flow(page, state):
     check(norm(text(page, ".home-crumbs")) == "Writing", "Завершить after Writing keeps home on Writing")
 
     # ------------------------------------------------------- 4. settings
-    log("[4] Settings: 14 fonts, theme color, sentence speed, order select, preview, defaults, four hotkeys (conflicts/reserved), save blue + Georgia + 0.5x + forward + A/D/G/Y")
+    log("[4] Settings: auto-save on every change, 14 fonts, theme, speed, order, spoiler switch, defaults, limits validation, four hotkeys (conflicts/reserved) -> blue + Georgia + 0.5x + forward + A/D/G/Y")
     nav(page, "settings")
     wait_visible(page, "#settings-form")
-    check(page.locator('meta[name="kai-version"]').get_attribute("content") == "1.1.2", "page meta carries app version 1.1.2", page.locator('meta[name="kai-version"]').get_attribute("content"))
-    check(text(page, "#settings-version") == "Kai · версия 1.1.2", "settings shows app version", text(page, "#settings-version"))
+    check(page.locator('meta[name="kai-version"]').get_attribute("content") == "1.2.0", "page meta carries app version 1.2.0", page.locator('meta[name="kai-version"]').get_attribute("content"))
+    check(text(page, "#settings-version") == "Kai · версия 1.2.0", "settings shows app version", text(page, "#settings-version"))
+    check(
+        page.locator("#settings-save").count() == 0
+        and page.locator("#settings-defaults").count() == 1
+        and norm(text(page, "#settings-auto-note")) == "Изменения сохраняются автоматически",
+        "settings have no manual Save button and explain that changes are saved automatically",
+        page.locator(".settings-actions").inner_text() if page.locator(".settings-actions").count() else "",
+    )
     check(page.locator("#set-font option").count() == 14, "font select lists 14 fonts")
     font_values = page.eval_on_selector_all("#set-font option", "els => els.map(e => e.value)")
     check(font_values == FONT_KEYS, "font select keys match the whitelist", font_values)
@@ -2351,6 +2499,21 @@ def run_flow(page, state):
     check(rate_values == RATES, "sentence speed option keys", rate_values)
     check(rate_labels == RATE_LABELS, "sentence speed option labels", rate_labels)
     check(page.locator("#set-example-rate").input_value() == "0.75", "default sentence speed is 0.75x")
+    check(
+        page.locator("#set-context-spoiler").count() == 1
+        and page.locator("#set-context-spoiler").get_attribute("type") == "checkbox"
+        and page.locator("#set-context-spoiler").get_attribute("role") == "switch"
+        and not page.locator("#set-context-spoiler").is_checked(),
+        "settings have the context translation spoiler switch, off by default",
+    )
+    spoiler_label = norm(text(page, 'label[for="set-context-spoiler"]'))
+    check(
+        "Скрывать перевод предложения под спойлером" in spoiler_label
+        and "Перевод в блоке «Контекст»" in spoiler_label
+        and "откроется только после нажатия на спойлер" in spoiler_label,
+        "spoiler switch label and hint explain what is hidden and how to reveal it",
+        spoiler_label,
+    )
     check(text(page, '[data-capture="hotkey_again"]') == "Q", "settings default Again = Q")
     check(text(page, '[data-capture="hotkey_good"]') == "E", "settings default Good = E")
     check(text(page, '[data-capture="hotkey_word"]') == "R", "settings default word audio = R")
@@ -2438,20 +2601,44 @@ def run_flow(page, state):
         leech_label,
     )
 
-    # Font change updates the preview immediately (before saving).
+    # Font, theme, sentence speed and order apply immediately and auto-save on change.
     page.select_option("#set-font", "georgia")
     preview_font = page.evaluate("getComputedStyle(document.querySelector('#font-preview')).fontFamily")
     check("Georgia" in preview_font, "preview switches to Georgia on select", preview_font)
-    check("Bahnschrift" in page.evaluate("getComputedStyle(document.body).fontFamily"), "app font not applied before save")
-    # Theme pick updates the dot immediately but is only applied after saving.
+    check(
+        "Georgia" in page.evaluate("getComputedStyle(document.body).fontFamily")
+        and page.evaluate("localStorage.getItem('kai-font')") == "georgia",
+        "font applies to the whole app immediately on select (no manual save step)",
+    )
+    expected_font = settings_with(card_order="forward", font="georgia")
+    check(
+        wait_settings(expected_font) == expected_font,
+        "changing the font auto-saves it via PUT /api/settings",
+        api("/api/settings"),
+    )
+    wait_visible(page, "#settings-success")
+    check(text(page, "#settings-success") == "Сохранено.", "auto-save shows the saved status", text(page, "#settings-success"))
     page.select_option("#set-theme", "rose")
     theme_dot = page.evaluate("getComputedStyle(document.querySelector('#theme-dot')).backgroundColor")
-    check(theme_dot == "rgb(217, 100, 154)", "theme dot follows the picked color before saving", theme_dot)
-    check(page.evaluate("document.documentElement.dataset.theme") == "violet", "theme is not applied to the page before saving")
+    check(theme_dot == "rgb(217, 100, 154)", "theme dot follows the picked rose color", theme_dot)
+    check(
+        page.evaluate("document.documentElement.dataset.theme") == "rose"
+        and page.evaluate("localStorage.getItem('kai-theme')") == "rose",
+        "theme is applied to the page immediately on select",
+    )
+    expected_theme = settings_with(card_order="forward", font="georgia", theme="rose")
+    check(wait_settings(expected_theme) == expected_theme, "changing the theme auto-saves it", api("/api/settings"))
     page.select_option("#set-example-rate", "1")
+    expected_rate = settings_with(card_order="forward", font="georgia", theme="rose", example_rate=1)
+    check(wait_settings(expected_rate) == expected_rate, "changing the sentence speed auto-saves it", api("/api/settings"))
+    page.select_option("#set-order", "reverse")
+    expected_order = settings_with(card_order="reverse", font="georgia", theme="rose", example_rate=1)
+    check(wait_settings(expected_order) == expected_order, "changing the card order auto-saves it", api("/api/settings"))
     page.fill("#set-new-limit", "5")
     page.fill("#set-review-limit", "4")
     page.fill("#set-leech-threshold", "7")
+    page.check("#set-context-spoiler")
+    check(page.locator("#set-context-spoiler").is_checked(), "spoiler switch turns on in the UI")
     page.click('[data-capture="hotkey_word"]')
     wait_exact(page, '[data-capture="hotkey_word"]', "Нажмите клавишу…")
     page.keyboard.press("g")
@@ -2460,17 +2647,42 @@ def run_flow(page, state):
     wait_exact(page, '[data-capture="hotkey_sentence"]', "Нажмите клавишу…")
     page.keyboard.press("y")
     wait_exact(page, '[data-capture="hotkey_sentence"]', "Y")
-    # Defaults button resets pending values (including all four hotkeys) and shows a toast.
+    pre_defaults = settings_with(
+        theme="rose", font="georgia", hotkey_again="q", hotkey_good="e", hotkey_word="g", hotkey_sentence="y",
+        card_order="reverse", example_rate=1, context_spoiler=True, new_limit=5, review_limit=4, leech_threshold=7,
+    )
+    check(
+        wait_settings(pre_defaults) == pre_defaults,
+        "limits, spoiler toggle and hotkeys auto-save without pressing any Save button",
+        api("/api/settings"),
+    )
+    # Defaults button resets all controls AND saves the defaults automatically.
     page.click("#settings-defaults")
-    toast_text(page, "Значения по умолчанию подставлены.")
-    check(page.locator("#set-font").input_value() == "bahnschrift", "defaults button resets font select")
-    check(page.locator("#set-theme").input_value() == "violet", "defaults button resets theme select")
-    check(page.locator("#set-example-rate").input_value() == "0.75", "defaults button resets sentence speed select to 0.75x")
+    check(
+        wait_settings(DEFAULT_SETTINGS) == DEFAULT_SETTINGS,
+        "«По умолчанию» resets all settings and saves them automatically",
+        api("/api/settings"),
+    )
+    toast_text(page, "Настройки сброшены по умолчанию.")
+    wait_exact(page, "#settings-success", "Сохранено.")
+    check(
+        page.locator("#set-font").input_value() == "bahnschrift" and page.locator("#set-theme").input_value() == "violet"
+        and page.locator("#set-example-rate").input_value() == "0.75"
+        and page.locator("#set-order").input_value() == "random"
+        and not page.locator("#set-context-spoiler").is_checked(),
+        "defaults button resets font, theme, speed, order and the spoiler switch",
+    )
     theme_dot = page.evaluate("getComputedStyle(document.querySelector('#theme-dot')).backgroundColor")
     check(theme_dot == "rgb(139, 115, 240)", "defaults button resets the theme dot", theme_dot)
-    check(page.locator("#set-order").input_value() == "random", "defaults button resets card order select to random")
     preview_font = page.evaluate("getComputedStyle(document.querySelector('#font-preview')).fontFamily")
     check("Bahnschrift" in preview_font, "defaults button resets preview")
+    check(
+        "Bahnschrift" in page.evaluate("getComputedStyle(document.body).fontFamily")
+        and page.evaluate("document.documentElement.dataset.theme") == "violet"
+        and page.evaluate("localStorage.getItem('kai-font')") == "bahnschrift"
+        and page.evaluate("localStorage.getItem('kai-theme')") == "violet",
+        "defaults button applies the default font and theme immediately",
+    )
     check(
         page.locator("#set-new-limit").input_value() == "0" and page.locator("#set-review-limit").input_value() == "0"
         and page.locator("#set-leech-threshold").input_value() == "8",
@@ -2487,11 +2699,6 @@ def run_flow(page, state):
         and page.locator(".hotkey-field.is-conflict").count() == 0,
         "defaults button resets all four hotkeys to Q/E/R/T",
     )
-    check(
-        api("/api/settings") == settings_with(card_order="forward"),
-        "defaults button does not save anything by itself",
-        api("/api/settings"),
-    )
 
     # Numeric validation runs before saving and keeps the stored settings.
     limit_new_error = "Лимит новых карточек: целое число от 0 до 9999 (0 — без ограничения)."
@@ -2502,13 +2709,12 @@ def run_flow(page, state):
         page.fill("#set-new-limit", new_value)
         page.fill("#set-review-limit", review_value)
         page.fill("#set-leech-threshold", leech_value)
-        page.click("#settings-save")
         wait_visible(page, "#settings-error")
         shown = norm(text(page, "#settings-error"))
         check(shown == expected_error, label, shown)
         check(
-            api("/api/settings") == settings_with(card_order="forward"),
-            "rejected limits are not saved: " + label,
+            api("/api/settings") == DEFAULT_SETTINGS,
+            "invalid limits are rejected automatically and not saved: " + label,
             api("/api/settings"),
         )
 
@@ -2524,9 +2730,11 @@ def run_flow(page, state):
     page.fill("#set-new-limit", "0")
     page.fill("#set-review-limit", "0")
     page.fill("#set-leech-threshold", "8")
+    page.wait_for_function("() => document.querySelector('#settings-error').hidden", timeout=5000)
     check(
-        api("/api/settings") == settings_with(card_order="forward"),
-        "invalid limit attempts left the stored settings unchanged",
+        api("/api/settings") == DEFAULT_SETTINGS and page.locator("#set-new-limit").input_value() == "0"
+        and page.locator("#set-review-limit").input_value() == "0" and page.locator("#set-leech-threshold").input_value() == "8",
+        "invalid limit attempts left the stored settings unchanged; valid values restore the inputs",
         api("/api/settings"),
     )
 
@@ -2547,16 +2755,15 @@ def run_flow(page, state):
         "duplicate E on Again/Good highlights both fields with the «клавиши совпадают» note",
         conflict_state,
     )
-    page.click("#settings-save")
     wait_visible(page, "#settings-error")
     check(
         text(page, "#settings-error") == "Клавиши «Снова» и «Хорошо» не должны совпадать.",
-        "settings duplicate error names «Снова» and «Хорошо»",
+        "duplicate E is rejected automatically with an error naming «Снова» and «Хорошо»",
         text(page, "#settings-error"),
     )
     check(
-        api("/api/settings") == settings_with(card_order="forward"),
-        "conflict was not saved",
+        api("/api/settings") == DEFAULT_SETTINGS,
+        "conflicting hotkeys are not saved automatically",
         api("/api/settings"),
     )
     # Restore Again = Q before testing the pinned keys, so the pending set has no duplicates.
@@ -2564,6 +2771,7 @@ def run_flow(page, state):
     wait_exact(page, '[data-capture="hotkey_again"]', "Нажмите клавишу…")
     page.keyboard.press("q")
     wait_exact(page, '[data-capture="hotkey_again"]', "Q")
+    page.wait_for_function("() => document.querySelector('#settings-error').hidden", timeout=5000)
 
     # Pinned training keys: H (Writing hint) and Z (rating undo) are highlighted and rejected.
     # Put Good on H: the note explains which fixed shortcut occupies the key.
@@ -2578,16 +2786,15 @@ def run_flow(page, state):
         "reserved H on Good is highlighted with the «занята: подсказка Writing» note",
         reserved_note,
     )
-    page.click("#settings-save")
     wait_visible(page, "#settings-error")
     check(
         text(page, "#settings-error") == "Клавиша оценки «Хорошо»: клавиша H уже используется (подсказка Writing).",
-        "reserved H error names the Good button, H and the Writing hint",
+        "reserved H is rejected automatically with an error naming the Good button, H and the Writing hint",
         text(page, "#settings-error"),
     )
     check(
-        api("/api/settings") == settings_with(card_order="forward"),
-        "reserved H was not saved",
+        api("/api/settings") == DEFAULT_SETTINGS,
+        "reserved H is not saved automatically",
         api("/api/settings"),
     )
     # Restore Good = E before testing the next pinned key.
@@ -2595,6 +2802,7 @@ def run_flow(page, state):
     wait_exact(page, '[data-capture="hotkey_good"]', "Нажмите клавишу…")
     page.keyboard.press("e")
     wait_exact(page, '[data-capture="hotkey_good"]', "E")
+    page.wait_for_function("() => document.querySelector('#settings-error').hidden", timeout=5000)
     # Z is pinned for rating undo: it is rejected on the sentence-audio hotkey.
     page.click('[data-capture="hotkey_sentence"]')
     wait_exact(page, '[data-capture="hotkey_sentence"]', "Нажмите клавишу…")
@@ -2607,16 +2815,15 @@ def run_flow(page, state):
         "reserved Z on the sentence hotkey is highlighted with the «занята: отмена оценки» note",
         reserved_note,
     )
-    page.click("#settings-save")
     wait_visible(page, "#settings-error")
     check(
         text(page, "#settings-error") == "Клавиша «Прослушать предложение»: клавиша Z уже используется (отмена оценки).",
-        "reserved Z error names the sentence-audio hotkey, Z and rating undo",
+        "reserved Z is rejected automatically with an error naming the sentence-audio hotkey, Z and rating undo",
         text(page, "#settings-error"),
     )
     check(
-        api("/api/settings") == settings_with(card_order="forward"),
-        "reserved Z was not saved",
+        api("/api/settings") == DEFAULT_SETTINGS,
+        "reserved Z is not saved automatically",
         api("/api/settings"),
     )
     # Restore the sentence key to T so the checks below start from the default Q/E/R/T.
@@ -2624,6 +2831,7 @@ def run_flow(page, state):
     wait_exact(page, '[data-capture="hotkey_sentence"]', "Нажмите клавишу…")
     page.keyboard.press("t")
     wait_exact(page, '[data-capture="hotkey_sentence"]', "T")
+    page.wait_for_function("() => document.querySelector('#settings-error').hidden", timeout=5000)
     check(
         page.locator(".hotkey-field.is-conflict").count() == 0
         and text(page, '[data-capture="hotkey_again"]') == "Q" and text(page, '[data-capture="hotkey_good"]') == "E"
@@ -2648,9 +2856,11 @@ def run_flow(page, state):
     page.fill("#set-review-limit", "4")
     page.fill("#set-leech-threshold", "5")
     page.click('[data-capture="hotkey_again"]')
+    wait_exact(page, '[data-capture="hotkey_again"]', "Нажмите клавишу…")
     page.keyboard.press("a")
     wait_exact(page, '[data-capture="hotkey_again"]', "A")
     page.click('[data-capture="hotkey_good"]')
+    wait_exact(page, '[data-capture="hotkey_good"]', "Нажмите клавишу…")
     page.keyboard.press("d")
     wait_exact(page, '[data-capture="hotkey_good"]', "D")
     page.click('[data-capture="hotkey_word"]')
@@ -2662,18 +2872,17 @@ def run_flow(page, state):
     page.keyboard.press("y")
     wait_exact(page, '[data-capture="hotkey_sentence"]', "Y")
     check(page.locator(".hotkey-field.is-conflict").count() == 0, "no conflict for A/D/G/Y")
-    page.click("#settings-save")
-    wait_visible(page, "#settings-success")
-    check(text(page, "#settings-success") == "Сохранено.", "settings saved message", text(page, "#settings-success"))
-    toast_text(page, "Настройки сохранены.")
-    settings = api("/api/settings")
-    check(
-        settings == settings_with(
-            theme="blue", font="georgia", hotkey_again="a", hotkey_good="d", hotkey_word="g", hotkey_sentence="y",
-            card_order="forward", example_rate=0.5, new_limit=3, review_limit=4, leech_threshold=5,
-        ),
-        "API settings = blue, Georgia, A/D/G/Y, forward, 0.5x, limits 3/4, leech threshold 5", settings,
+    final_with_limits = settings_with(
+        theme="blue", font="georgia", hotkey_again="a", hotkey_good="d", hotkey_word="g", hotkey_sentence="y",
+        card_order="forward", example_rate=0.5, new_limit=3, review_limit=4, leech_threshold=5,
     )
+    check(
+        wait_settings(final_with_limits) == final_with_limits,
+        "every control auto-saved: blue, Georgia, A/D/G/Y, forward, 0.5x, limits 3/4, leech threshold 5",
+        api("/api/settings"),
+    )
+    wait_exact(page, "#settings-success", "Сохранено.")
+    toast_text(page, "Настройки сохранены.")
     check(
         text(page, '[data-capture="hotkey_word"]') == "G" and text(page, '[data-capture="hotkey_sentence"]') == "Y",
         "settings UI keeps the saved G/Y audio hotkeys after saving",
@@ -2690,20 +2899,17 @@ def run_flow(page, state):
         ),
     )
     # Put the limits back to "unlimited" (0/0) and the default threshold (8)
-    # through the same form, so the following sections run without limits.
+    # through the same form (auto-saved), so the following sections run without limits.
     page.fill("#set-new-limit", "0")
     page.fill("#set-review-limit", "0")
     page.fill("#set-leech-threshold", "8")
-    page.click("#settings-save")
-    page.wait_for_function(
-        "() => { const b = document.querySelector('#settings-save'); return !!b && !b.disabled && b.textContent.trim() === 'Сохранить'; }"
+    base_blue = settings_with(
+        theme="blue", font="georgia", hotkey_again="a", hotkey_good="d", hotkey_word="g", hotkey_sentence="y",
+        card_order="forward", example_rate=0.5,
     )
     check(
-        api("/api/settings") == settings_with(
-            theme="blue", font="georgia", hotkey_again="a", hotkey_good="d", hotkey_word="g", hotkey_sentence="y",
-            card_order="forward", example_rate=0.5,
-        ),
-        "daily limits saved back to 0/0 and threshold 8 via the settings form",
+        wait_settings(base_blue) == base_blue,
+        "daily limits auto-save back to 0/0 and threshold 8",
         api("/api/settings"),
     )
     applied = page.evaluate(
@@ -2723,8 +2929,117 @@ def run_flow(page, state):
     check(applied["dataTheme"] == "blue" and applied["savedTheme"] == "blue", "blue theme applied and stored in localStorage", applied)
     check(applied["accent"] == "rgb(91, 141, 239)" and applied["themeDot"] == "rgb(91, 141, 239)" and applied["themeVar"] == "#5b8def", "accent switches to blue", applied)
 
+    # ------------------------------------------- 4a. context translation spoiler
+    log("[4a] Context spoiler setting: auto-saves, hides translation in Anki and Writing until clicked")
+    spoiler_probe_js = """(root) => {
+        const panel = document.querySelector(root);
+        const btn = panel ? panel.querySelector('#context-spoiler') : null;
+        if (!panel || !btn) return null;
+        const ru = panel.querySelector('.context-ru');
+        return {
+            aria: btn.getAttribute('aria-expanded'),
+            hint: btn.innerText.replace(/\\s+/g, ' ').trim(),
+            title: btn.title,
+            text: btn.dataset.text || '',
+            ru: ru ? ru.textContent.trim() : null,
+            fullText: panel.innerText,
+            contextHanzi: panel.querySelector('.context-hanzi') ? panel.querySelector('.context-hanzi').innerText.trim() : '',
+        };
+    }"""
+
+    def check_spoiler_cycle(root, prefix):
+        hidden = page.evaluate(spoiler_probe_js, root)
+        check(
+            hidden is not None and bool(hidden["text"]) and hidden["ru"] is None
+            and hidden["aria"] == "false"
+            and hidden["hint"] == "Перевод скрыт · нажмите, чтобы показать"
+            and hidden["title"] == "Нажмите, чтобы показать перевод"
+            and hidden["text"] not in hidden["fullText"]
+            and bool(hidden["contextHanzi"]),
+            prefix + ": spoiler hides the Russian translation while the sentence and hint stay visible",
+            hidden,
+        )
+        page.click(root + " #context-spoiler")
+        opened = page.evaluate(spoiler_probe_js, root)
+        check(
+            opened["ru"] == hidden["text"] and opened["aria"] == "true"
+            and opened["title"] == "Нажмите, чтобы скрыть перевод"
+            and opened["text"] in opened["fullText"]
+            and norm(opened["hint"]) == norm(hidden["text"]),
+            prefix + ": clicking the spoiler reveals the translation",
+            opened,
+        )
+        page.click(root + " #context-spoiler")
+        closed = page.evaluate(spoiler_probe_js, root)
+        check(
+            closed["ru"] is None and closed["aria"] == "false"
+            and closed["text"] not in closed["fullText"]
+            and closed["hint"] == "Перевод скрыт · нажмите, чтобы показать",
+            prefix + ": clicking the spoiler again hides the translation",
+            closed,
+        )
+
+    spoiler_on = settings_with(
+        theme="blue", font="georgia", hotkey_again="a", hotkey_good="d", hotkey_word="g", hotkey_sentence="y",
+        card_order="forward", example_rate=0.5, context_spoiler=True,
+    )
+    page.check("#set-context-spoiler")
+    check(page.locator("#set-context-spoiler").is_checked(), "context spoiler switch can be checked on")
+    check(
+        wait_settings(spoiler_on) == spoiler_on,
+        "enabling the context spoiler auto-saves context_spoiler=true",
+        api("/api/settings"),
+    )
+    nav(page, "home")
+    wait_home(page)
+    if page.locator("#home-type-anki").count():
+        page.keyboard.press("1")
+    elif norm(text(page, ".home-crumbs")) != "Anki/Quizlet":
+        page.keyboard.press("Escape")
+        wait_visible(page, "#home-type-anki")
+        page.keyboard.press("1")
+    wait_visible(page, "#home-deck-1")
+    check(norm(text(page, ".home-crumbs")) == "Anki/Quizlet", "home switched to Anki/Quizlet for the spoiler check")
+    page.keyboard.press("1")
+    wait_visible(page, "#flashcard")
+    page.click("#show-answer")
+    wait_visible(page, "#flash-back")
+    wait_visible(page, "#flash-back #context-spoiler")
+    check_spoiler_cycle("#flash-back", "Anki")
+    page.click("#exit-session")
+    wait_home(page)
+    wait_visible(page, "#home-deck-1")
+    page.keyboard.press("Escape")
+    wait_visible(page, "#home-type-writing")
+    page.keyboard.press("2")
+    wait_visible(page, "#home-deck-1")
+    page.keyboard.press("1")
+    wait_visible(page, ".prompt-text")
+    check(
+        page.locator(".type-badge.is-writing").count() == 1,
+        "entered Writing for the spoiler check",
+    )
+    page.click("#reveal-btn")
+    wait_visible(page, "#answer-panel")
+    wait_visible(page, "#answer-panel #context-spoiler")
+    check_spoiler_cycle("#answer-panel", "Writing")
+    page.click("#exit-session")
+    wait_home(page)
+    wait_visible(page, "#home-deck-1")
+    check(norm(text(page, ".home-crumbs")) == "Writing", "spoiler check leaves home on the Writing deck step")
+    nav(page, "settings")
+    wait_visible(page, "#settings-form")
+    check(page.locator("#set-context-spoiler").is_checked(), "settings page reloads the saved spoiler switch as checked")
+    page.uncheck("#set-context-spoiler")
+    check(not page.locator("#set-context-spoiler").is_checked(), "context spoiler switch can be unchecked")
+    check(
+        wait_settings(base_blue) == base_blue,
+        "disabling the context spoiler auto-saves context_spoiler=false",
+        api("/api/settings"),
+    )
+
     # ---------------------------------------------------------- 4b. help
-    log("[4b] Help modal with all reference sections (stats, undo button, configurable audio hotkeys)")
+    log("[4b] Help modal with all reference sections (stats, undo button, icon-only audio/zhonga buttons, spoiler, Backspace undo, auto-save)")
     page.click("#help-btn")
     wait_visible(page, ".help-modal")
     check(text(page, ".help-modal .modal-head h2") == "Справка", "help modal title")
@@ -2795,16 +3110,42 @@ def run_flow(page, state):
     check(
         "по умолчанию r — слово, t — предложение" in help_text
         and "по умолчанию r и t" in help_text and "по умолчанию t, меняется в «настройках»" in help_text
-        and "показывают свои горячие клавиши" in help_text and "указана прямо на кнопке" in help_text,
-        "help explains configurable word/sentence listening hotkeys (default R/T) shown on the buttons",
+        and "показывают только иконку и свою горячую клавишу" in help_text
+        and "без текста" in help_text and "текстовой подписи у кнопки нет" in help_text
+        and "указана прямо на кнопке" in help_text
+        and "показывают свои горячие клавиши" not in help_text,
+        "help explains icon-only audio buttons: speaker icon + configurable R/T keycaps, no text labels",
+    )
+    check(
+        "маленькая кнопка с иконкой zhonga.ru" in help_text
+        and "открывает поиск этого предложения на zhonga.ru" in help_text,
+        "help explains the icon-only zhonga.ru search button",
+    )
+    check(
+        "скрывать перевод предложения под спойлером" in help_text
+        and "пока не нажать на спойлер" in help_text
+        and "повторное нажатие снова прячет перевод" in help_text,
+        "help explains the context translation spoiler setting",
+    )
+    check(
+        "отменить последнюю нарисованную черту" in help_text
+        and "клавишей backspace" in help_text
+        and "пока в поле есть текст, backspace удаляет символы" in help_text,
+        "help explains Backspace undo for the last drawn Writing stroke",
+    )
+    check(
+        "все изменения сохраняются автоматически сразу после изменения настройки" in help_text
+        and "кнопка «сохранить» не нужна" in help_text
+        and "сбрасывает все настройки к исходным значениям и сразу сохраняет их" in help_text,
+        "help explains automatic settings saving and that «По умолчанию» saves defaults immediately",
     )
     check(
         "для горячих клавиш оценок и прослушивания" in help_text
         and "«снова», «хорошо», «прослушать слово», «прослушать предложение»" in help_text
         and "все четыре клавиши не должны совпадать" in help_text
-        and "клавиши h (подсказка writing) и z (отмена оценки) закреплены за тренировкой и не переназначаются" in help_text
+        and "клавиши h (подсказка writing), z (отмена оценки) и backspace (отмена последней черты writing) закреплены за тренировкой и не переназначаются" in help_text
         and "назначенные клавиши показываются прямо на кнопках тренировки" in help_text,
-        "help explains the four configurable hotkeys, their uniqueness, the pinned H/Z keys and key labels on buttons",
+        "help explains the four configurable hotkeys, their uniqueness, the pinned H/Z/Backspace keys and key labels on buttons",
     )
     check("клавиши r (звук)" not in help_text, "help no longer lists R as a reserved training key")
     check(
@@ -5102,16 +5443,27 @@ def run_flow(page, state):
     page.click("#reveal-btn")
     wait_visible(page, "#answer-panel")
     check(text(page, ".answer-hanzi") == "三" and text(page, ".answer-pinyin") == "sān", "card 7 answer 三 / sān", (text(page, ".answer-hanzi"), text(page, ".answer-pinyin")))
-    check(norm(text(page, ".verdict-row")) == "Ответ показан", "revealed verdict shown")
+    check(
+        page.locator("#answer-panel .verdict-row").count() == 0
+        and "Ответ показан" not in norm(page.locator("#answer-panel").inner_text()),
+        "revealed answer has no verdict row and no «Ответ показан» label",
+    )
     check(text(page, ".context-hanzi") == c7["example"]["hanzi"] and text(page, ".context-ru") == c7["example"]["ru"], "card 7 context in Writing", (text(page, ".context-hanzi"), text(page, ".context-ru")))
     check(page.locator('.answer-hanzi .hz-char[data-hz="三"]').count() == 1, "三 is clickable in the revealed answer")
     check(text(page, '.rate-btn[data-rating="again"] kbd') == "A" and text(page, '.rate-btn[data-rating="good"] kbd') == "D", "rating buttons show custom A/D keys")
+    c7_say_meta = sound_button_meta(page, "#say-btn")
+    c7_ex_meta = sound_button_meta(page, "#example-say-btn")
     check(
-        text(page, "#say-btn kbd.say-key") == "G" and text(page, "#example-say-btn kbd.say-key") == "Y"
-        and norm(text(page, "#say-btn span")) == "Прослушать"
-        and norm(text(page, "#example-say-btn span")) == "Прослушать предложение",
-        "card 7 audio buttons show the saved custom G/Y hotkeys",
-        (norm(text(page, "#say-btn")), norm(text(page, "#example-say-btn"))),
+        c7_say_meta == {
+            "text": "G", "spans": 0, "svg": 1, "key": "G",
+            "title": "Прослушать произношение", "aria": "Прослушать произношение", "tag": "BUTTON",
+        }
+        and c7_ex_meta == {
+            "text": "Y", "spans": 0, "svg": 1, "key": "Y",
+            "title": "Прослушать предложение", "aria": "Прослушать предложение", "tag": "BUTTON",
+        },
+        "card 7 icon-only audio buttons show the saved custom G/Y hotkeys (no text)",
+        (c7_say_meta, c7_ex_meta),
     )
     n4 = audio_count(page)
     page.keyboard.press("g")
@@ -5185,17 +5537,18 @@ def run_flow(page, state):
     check(new_card["audio"] is None and new_card["example"] == {"hanzi": "", "pinyin": "", "ru": "", "en": "", "audio": None}, "new card has no audio and no context", new_card)
     check(new_card["char_count"] == 1, "new card is one character")
 
-    # Switch the card order to "reverse" through the settings UI.
+    # Switch the card order to "reverse" through the settings UI (auto-saved).
     nav(page, "settings")
     wait_visible(page, "#settings-form")
     page.select_option("#set-order", "reverse")
-    page.click("#settings-save")
-    wait_visible(page, "#settings-success")
-    toast_text(page, "Настройки сохранены.")
-    s_rev = api("/api/settings")
+    rev_expected = settings_with(
+        theme="blue", font="georgia", hotkey_again="a", hotkey_good="d", hotkey_word="g", hotkey_sentence="y",
+        card_order="reverse", example_rate=0.5,
+    )
     check(
-        s_rev == settings_with(theme="blue", font="georgia", hotkey_again="a", hotkey_good="d", hotkey_word="g", hotkey_sentence="y", card_order="reverse", example_rate=0.5),
-        "settings saved with reverse card order", s_rev,
+        wait_settings(rev_expected) == rev_expected,
+        "changing card order to reverse auto-saves the settings",
+        api("/api/settings"),
     )
 
     # Home keeps the last chosen mode (Writing); Esc -> variant -> Anki shows
@@ -5779,35 +6132,52 @@ def run_flow(page, state):
     limit_review_error = "Лимит повторений: целое число от 0 до 9999 (0 — без ограничения)."
     leech_error = "Порог трудных карточек: целое число от 1 до 99."
 
-    def ui_invalid_limits(new_value, review_value, leech_value, expected_error, label):
-        page.fill("#set-new-limit", new_value)
-        page.fill("#set-review-limit", review_value)
-        page.fill("#set-leech-threshold", leech_value)
-        page.click("#settings-save")
+    def ui_valid_baseline():
+        # With auto-save, a valid intermediate value is saved immediately, so each
+        # invalid probe starts from the valid stored baseline (0 / 0 / 8).
+        page.fill("#set-new-limit", "0")
+        page.fill("#set-review-limit", "0")
+        page.fill("#set-leech-threshold", "8")
+        page.wait_for_function(
+            "() => { const s = document.querySelector('#settings-success'); const e = document.querySelector('#settings-error');"
+            " return !!s && !s.hidden && s.textContent.trim() === 'Сохранено.' && !!e && e.hidden; }",
+            timeout=5000,
+        )
+        check(wait_settings(base_blue) == base_blue, "valid limits 0/0/8 auto-save back to the stored baseline", api("/api/settings"))
+
+    def ui_invalid_limits(field_selector, bad_value, expected_error, label):
+        ui_valid_baseline()
+        page.fill(field_selector, bad_value)
         wait_visible(page, "#settings-error")
         shown = norm(text(page, "#settings-error"))
         check(shown == expected_error, label, shown)
+        page.wait_for_timeout(650)
         check(
             api("/api/settings") == base_blue,
-            "rejected limits are not saved: " + label,
+            "rejected limits are not saved automatically: " + label,
             api("/api/settings"),
         )
 
-    ui_invalid_limits("-1", "0", "8", limit_new_error, "settings UI rejects new limit -1")
-    ui_invalid_limits("10000", "2", "8", limit_new_error, "settings UI rejects new limit 10000")
-    ui_invalid_limits("2.5", "2", "8", limit_new_error, "settings UI rejects fractional new limit")
-    ui_invalid_limits("", "2", "8", limit_new_error, "settings UI rejects empty new limit")
-    ui_invalid_limits("2", "-1", "8", limit_review_error, "settings UI rejects review limit -1")
-    ui_invalid_limits("2", "10000", "8", limit_review_error, "settings UI rejects review limit 10000")
-    ui_invalid_limits("2", "1", "0", leech_error, "settings UI rejects leech threshold 0")
-    ui_invalid_limits("2", "1", "100", leech_error, "settings UI rejects leech threshold 100")
-    ui_invalid_limits("2", "1", "5.5", leech_error, "settings UI rejects fractional leech threshold")
-    page.fill("#set-new-limit", "0")
-    page.fill("#set-review-limit", "0")
-    page.fill("#set-leech-threshold", "8")
-    check(api("/api/settings") == base_blue, "invalid limit attempts from the UI left settings untouched", api("/api/settings"))
+    ui_invalid_limits("#set-new-limit", "-1", limit_new_error, "settings UI rejects new limit -1")
+    ui_invalid_limits("#set-new-limit", "10000", limit_new_error, "settings UI rejects new limit 10000")
+    ui_invalid_limits("#set-new-limit", "2.5", limit_new_error, "settings UI rejects fractional new limit")
+    ui_invalid_limits("#set-new-limit", "", limit_new_error, "settings UI rejects empty new limit")
+    ui_invalid_limits("#set-review-limit", "-1", limit_review_error, "settings UI rejects review limit -1")
+    ui_invalid_limits("#set-review-limit", "10000", limit_review_error, "settings UI rejects review limit 10000")
+    ui_invalid_limits("#set-leech-threshold", "0", leech_error, "settings UI rejects leech threshold 0")
+    ui_invalid_limits("#set-leech-threshold", "100", leech_error, "settings UI rejects leech threshold 100")
+    ui_invalid_limits("#set-leech-threshold", "5.5", leech_error, "settings UI rejects fractional leech threshold")
+    ui_valid_baseline()
+    check(
+        api("/api/settings") == base_blue
+        and page.locator("#set-new-limit").input_value() == "0"
+        and page.locator("#set-review-limit").input_value() == "0"
+        and page.locator("#set-leech-threshold").input_value() == "8",
+        "invalid limit attempts from the UI left settings untouched; valid values clear the error",
+        api("/api/settings"),
+    )
 
-    # «По умолчанию» resets numbers too (pending only, nothing is saved).
+    # «По умолчанию» resets every control and auto-saves the defaults.
     page.fill("#set-new-limit", "9")
     page.fill("#set-review-limit", "7")
     page.fill("#set-leech-threshold", "6")
@@ -5815,8 +6185,9 @@ def run_flow(page, state):
     page.select_option("#set-font", "segoe")
     page.select_option("#set-order", "forward")
     page.select_option("#set-example-rate", "1")
+    page.check("#set-context-spoiler")
     page.click("#settings-defaults")
-    toast_text(page, "Значения по умолчанию подставлены.")
+    toast_text(page, "Настройки сброшены по умолчанию.")
     check(
         page.locator("#set-new-limit").input_value() == "0"
         and page.locator("#set-review-limit").input_value() == "0"
@@ -5825,13 +6196,18 @@ def run_flow(page, state):
         and page.locator("#set-font").input_value() == "bahnschrift"
         and page.locator("#set-order").input_value() == "random"
         and page.locator("#set-example-rate").input_value() == "0.75"
+        and not page.locator("#set-context-spoiler").is_checked()
         and text(page, '[data-capture="hotkey_again"]') == "Q"
         and text(page, '[data-capture="hotkey_good"]') == "E"
         and text(page, '[data-capture="hotkey_word"]') == "R"
         and text(page, '[data-capture="hotkey_sentence"]') == "T",
-        "«По умолчанию» resets limits to 0/0/8, all four hotkeys to Q/E/R/T and every other control to defaults",
+        "«По умолчанию» resets limits to 0/0/8, the spoiler switch, all four hotkeys to Q/E/R/T and every other control to defaults",
     )
-    check(api("/api/settings") == base_blue, "«По умолчанию» does not save anything by itself", api("/api/settings"))
+    check(
+        wait_settings(DEFAULT_SETTINGS) == DEFAULT_SETTINGS,
+        "«По умолчанию» auto-saves the default settings",
+        api("/api/settings"),
+    )
 
     # Save blue/Georgia/A-D/G-Y/reverse/0.5 with limits 2 new / 1 review and leech threshold 4.
     page.select_option("#set-theme", "blue")
@@ -5858,19 +6234,17 @@ def run_flow(page, state):
     page.fill("#set-review-limit", "1")
     page.fill("#set-leech-threshold", "4")
     check(page.locator(".hotkey-field.is-conflict").count() == 0, "no hotkey conflict for A/D/G/Y with limits")
-    page.click("#settings-save")
-    wait_visible(page, "#settings-success")
-    check(text(page, "#settings-success") == "Сохранено.", "settings saved message with limits", text(page, "#settings-success"))
-    toast_text(page, "Настройки сохранены.")
     limit_settings = settings_with(
         theme="blue", font="georgia", hotkey_again="a", hotkey_good="d", hotkey_word="g", hotkey_sentence="y",
         card_order="reverse", example_rate=0.5, new_limit=2, review_limit=1, leech_threshold=4,
     )
     check(
-        api("/api/settings") == limit_settings,
-        "API settings = blue, Georgia, A/D/G/Y, reverse, 0.5x, limits 2/1, leech threshold 4",
+        wait_settings(limit_settings) == limit_settings,
+        "auto-save stores blue, Georgia, A/D/G/Y, reverse, 0.5x, limits 2/1, leech threshold 4",
         api("/api/settings"),
     )
+    wait_exact(page, "#settings-success", "Сохранено.")
+    toast_text(page, "Настройки сохранены.")
     check(
         page.locator("#set-new-limit").input_value() == "2"
         and page.locator("#set-review-limit").input_value() == "1"
@@ -6630,15 +7004,12 @@ def run_flow(page, state):
     page.fill("#set-new-limit", "0")
     page.fill("#set-review-limit", "0")
     page.fill("#set-leech-threshold", "8")
-    page.click("#settings-save")
-    wait_visible(page, "#settings-success")
-    toast_text(page, "Настройки сохранены.")
     check(
-        api("/api/settings") == base_blue
+        wait_settings(base_blue) == base_blue
         and page.locator("#set-new-limit").input_value() == "0"
         and page.locator("#set-review-limit").input_value() == "0"
         and page.locator("#set-leech-threshold").input_value() == "8",
-        "limits restored to 0/0 and threshold 8 through the settings form (other settings kept)",
+        "limits auto-saved back to 0/0 and threshold 8 through the settings form (other settings kept)",
         api("/api/settings"),
     )
     unlim = api("/api/session?deck_id=1")

@@ -165,11 +165,55 @@
   }
 
   const ZHONGA_SEARCH = "https://zhonga.ru/search?q=";
-  const SEARCH_ICON =
-    '<svg viewBox="0 0 24 24" aria-hidden="true">' +
-      '<circle cx="10.5" cy="10.5" r="6.5"/>' +
-      '<path d="m15.5 15.5 5 5"/>' +
+  // Small zhonga.ru site icon (the same white 中-like mark on red as favicon.svg).
+  const ZHONGA_ICON =
+    '<svg class="zhonga-icon" viewBox="0 0 32 32" aria-hidden="true" focusable="false">' +
+      '<rect width="32" height="32" rx="6.5" fill="#B3261E" stroke="none"/>' +
+      '<path d="M8.3 11.3h15.4v9.4H8.3zM16 4.5v23" fill="none" stroke="#fff" stroke-width="2.6"/>' +
     "</svg>";
+
+  function contextSpoilerEnabled() {
+    return !!(HD.state.settings && HD.state.settings.context_spoiler);
+  }
+
+  function contextRuHtml(meaning) {
+    if (!meaning) return "";
+    if (!contextSpoilerEnabled()) {
+      return '<div class="context-ru">' + esc(meaning) + "</div>";
+    }
+    return (
+      '<button type="button" class="context-spoiler" id="context-spoiler" aria-expanded="false" data-text="' +
+        esc(meaning) +
+        '" title="Нажмите, чтобы показать перевод">' +
+        '<span class="context-spoiler-hint">Перевод скрыт · нажмите, чтобы показать</span>' +
+      "</button>"
+    );
+  }
+
+  function bindContextSpoiler(root) {
+    const btn = root && root.querySelector ? root.querySelector("#context-spoiler") : null;
+    if (!btn) return;
+    const render = (open) => {
+      btn.classList.toggle("is-open", open);
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+      btn.title = open ? "Нажмите, чтобы скрыть перевод" : "Нажмите, чтобы показать перевод";
+      btn.innerHTML = "";
+      if (open) {
+        const span = document.createElement("span");
+        span.className = "context-ru";
+        span.textContent = btn.dataset.text || "";
+        btn.appendChild(span);
+      } else {
+        const hint = document.createElement("span");
+        hint.className = "context-spoiler-hint";
+        hint.textContent = "Перевод скрыт · нажмите, чтобы показать";
+        btn.appendChild(hint);
+      }
+    };
+    btn.addEventListener("click", () => {
+      render(btn.getAttribute("aria-expanded") !== "true");
+    });
+  }
 
   function exampleBlockHtml(answer) {
     const ex = answer && answer.example;
@@ -182,21 +226,21 @@
           '<span class="context-label">Контекст</span>' +
           '<div class="context-actions">' +
             (ex.audio
-              ? '<button type="button" class="say-btn say-btn-sm" id="example-say-btn" title="Прослушать предложение" aria-label="Прослушать предложение">' + HD.SAY_ICON + "<span>Прослушать предложение</span>" + sayKeyHtml("hotkey_sentence", "t") + "</button>"
+              ? '<button type="button" class="say-btn say-btn-sm" id="example-say-btn" title="Прослушать предложение" aria-label="Прослушать предложение">' + HD.SAY_ICON + sayKeyHtml("hotkey_sentence", "t") + "</button>"
               : "") +
-            '<a class="say-btn say-btn-sm context-zhonga" id="example-zhonga-link" href="' + esc(zhongaUrl) + '" target="_blank" rel="noopener noreferrer" title="Найти это предложение на zhonga.ru" aria-label="Найти это предложение на zhonga.ru">' + SEARCH_ICON + "<span>Найти на zhonga.ru</span></a>" +
+            '<a class="say-btn say-btn-sm context-zhonga" id="example-zhonga-link" href="' + esc(zhongaUrl) + '" target="_blank" rel="noopener noreferrer" title="Найти это предложение на zhonga.ru" aria-label="Найти это предложение на zhonga.ru">' + ZHONGA_ICON + "</a>" +
           "</div>" +
         "</div>" +
         '<div class="context-hanzi" lang="zh">' + HD.hanziHtml(ex.hanzi, { target: answer.hanzi, words: answer.context_words || null }) + "</div>" +
         (ex.pinyin ? '<div class="context-pinyin">' + esc(ex.pinyin) + "</div>" : "") +
-        (meaning ? '<div class="context-ru">' + esc(meaning) + "</div>" : "") +
+        contextRuHtml(meaning) +
       "</div>"
     );
   }
 
   function sayButtonHtml(audio) {
     return audio
-      ? '<button type="button" class="say-btn" id="say-btn" title="Прослушать произношение">' + HD.SAY_ICON + "<span>Прослушать</span>" + sayKeyHtml("hotkey_word", "r") + "</button>"
+      ? '<button type="button" class="say-btn" id="say-btn" title="Прослушать произношение" aria-label="Прослушать произношение">' + HD.SAY_ICON + sayKeyHtml("hotkey_word", "r") + "</button>"
       : "";
   }
 
@@ -460,6 +504,7 @@
         playAudioUrl(cur, cur.answer && cur.answer.example && cur.answer.example.audio, exSay, "example")
       );
     }
+    bindContextSpoiler(view);
     if (cur.phase === "revealed") {
       if (document.activeElement && typeof document.activeElement.blur === "function") document.activeElement.blur();
       try { view.focus({ preventScroll: true }); } catch (_err) { /* ignore */ }
@@ -523,7 +568,7 @@
           '<div class="cells" id="cells">' + cellsHtml + "</div>" +
           '<div class="draw-tools">' +
             '<button type="button" class="tool-btn" id="hint-btn" title="Показать подсказку по штрихам">Подсказка</button>' +
-            '<button type="button" class="tool-btn" id="undo-stroke" disabled title="Отменить последний штрих">↶ Отменить</button>' +
+            '<button type="button" class="tool-btn" id="undo-stroke" disabled title="Отменить последний штрих (Backspace)">↶ Отменить<kbd class="tool-key">Backspace</kbd></button>' +
             '<button type="button" class="tool-btn" id="clear-all" disabled title="Очистить все клетки">Очистить</button>' +
           "</div>" +
         "</div>" +
@@ -1014,9 +1059,7 @@
   function answerPanelHtml(cur) {
     const answer = cur.answer || { hanzi: "", pinyin: "", audio: null, example: null };
     let verdicts = "";
-    if (cur.revealOnly) {
-      verdicts = '<span class="verdict info">Ответ показан</span>';
-    } else if (cur.evaluation) {
+    if (cur.evaluation) {
       const ev = cur.evaluation;
       const statuses = ev.cells.map((cell) => cell.status);
       let hClass = "bad";
@@ -1062,7 +1105,7 @@
             '<div class="writers" id="writers"></div>' +
           "</div>" +
         "</div>" +
-        '<div class="verdict-row">' + verdicts + "</div>" +
+        (verdicts ? '<div class="verdict-row">' + verdicts + "</div>" : "") +
         ratingRowHtml() +
       "</section>"
     );
@@ -1165,6 +1208,7 @@
         playAudioUrl(cur, cur.answer && cur.answer.example && cur.answer.example.audio, exSay, "example")
       );
     }
+    bindContextSpoiler(panel);
     $$(".writer-box", panel).forEach((box, idx) => {
       box.addEventListener("click", () => {
         const writer = cur.writers && cur.writers[idx];
@@ -1478,7 +1522,18 @@
     const isEnter = event.key === "Enter";
     const control = target && target.closest ? target.closest("button, a") : null;
 
-    // Fixed Writing shortcut: H — next hint stroke.
+    // Fixed Writing shortcuts: H — next hint stroke; Backspace — undo the last
+    // drawn stroke. Backspace still edits the pinyin field while it has text.
+    if (s.type === "writing" && cur.phase === "answer" && event.key === "Backspace") {
+      if (editable && !(target && target.id === "pinyin-input" && String(target.value || "").length === 0)) return;
+      if (cur.strokeOrder && cur.strokeOrder.length) {
+        event.preventDefault();
+        undoStroke(cur);
+      } else if (!editable) {
+        event.preventDefault();
+      }
+      return;
+    }
     if (!editable && key === "h" && s.type === "writing" && cur.phase === "answer") {
       event.preventDefault();
       showNextHint(cur);

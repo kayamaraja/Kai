@@ -61,6 +61,7 @@ DEFAULT_SETTINGS = {
     "hotkey_sentence": "t",
     "card_order": "random",
     "example_rate": 0.75,
+    "context_spoiler": False,
     "new_limit": 0,
     "review_limit": 0,
     "leech_threshold": 8,
@@ -744,6 +745,38 @@ class ApiTests(unittest.TestCase):
         random.seed(20260301)
         free = self.client.get("/api/session?mode=free").get_json()
         self.assertEqual([item["id"] for item in free["queue"]], expected)
+
+    def test_random_card_order_differs_between_writing_sessions(self):
+        all_ids = [c["id"] for c in self._cards()]
+        first_cards = set()
+        orders = []
+        for _ in range(6):
+            data = self.client.get("/api/session?type=writing").get_json()
+            self.assertEqual(data["type"], "writing")
+            self.assertEqual(data["settings"]["card_order"], "random")
+            order = [item["id"] for item in data["queue"]]
+            self.assertEqual(sorted(order), sorted(all_ids))
+            self.assertNotEqual(order, all_ids)
+            self.assertNotEqual(order, all_ids[::-1])
+            first_cards.add(order[0])
+            orders.append(tuple(order))
+        self.assertGreater(len(set(orders)), 1)
+        self.assertGreater(len(first_cards), 1)
+        # Explicitly requesting the random order (even with mode=srs) still shuffles.
+        explicit = [
+            tuple(
+                item["id"]
+                for item in self.client.get("/api/session?type=writing&mode=srs").get_json()["queue"]
+            )
+            for _ in range(3)
+        ]
+        self.assertGreater(len(set(explicit)), 1)
+        # Anki/Quizlet also shuffles by default.
+        anki_orders = [
+            tuple(item["id"] for item in self.client.get("/api/session?type=anki").get_json()["queue"])
+            for _ in range(3)
+        ]
+        self.assertGreater(len(set(anki_orders)), 1)
 
     def test_card_order_forward_reverse_and_reviews(self):
         all_ids = [c["id"] for c in self._cards()]
@@ -2729,6 +2762,7 @@ class ApiTests(unittest.TestCase):
             "hotkey_sentence": "t",
             "card_order": "reverse",
             "example_rate": 0.5,
+            "context_spoiler": False,
             "new_limit": 0,
             "review_limit": 0,
             "leech_threshold": 8,
@@ -2781,6 +2815,12 @@ class ApiTests(unittest.TestCase):
             {"example_rate": "0.5"},
             {"example_rate": "fast"},
             {"example_rate": [0.5]},
+            {"context_spoiler": "true"},
+            {"context_spoiler": "false"},
+            {"context_spoiler": 1},
+            {"context_spoiler": 0},
+            {"context_spoiler": None},
+            {"context_spoiler": [True]},
             {"new_limit": -1},
             {"new_limit": 10000},
             {"new_limit": 1.5},
@@ -2826,6 +2866,10 @@ class ApiTests(unittest.TestCase):
                 "Клавиша «Прослушать предложение»: клавиша Z уже используется (отмена оценки).",
             ),
             ({"example_rate": 0.9}, "Выберите скорость озвучки предложений из списка."),
+            (
+                {"context_spoiler": "true"},
+                "Настройка спойлера принимает только значение «включено» или «выключено».",
+            ),
             ({"new_limit": -1}, "Лимит новых карточек: целое число от 0 до 9999 (0 — без ограничения)."),
             ({"review_limit": 10000}, "Лимит повторений: целое число от 0 до 9999 (0 — без ограничения)."),
             ({"leech_threshold": 0}, "Порог трудных карточек: целое число от 1 до 99."),
@@ -2879,6 +2923,23 @@ class ApiTests(unittest.TestCase):
             (res.get_json()["new_limit"], res.get_json()["review_limit"], res.get_json()["leech_threshold"]),
             (15, 0, 8),
         )
+        # Context translation spoiler is a strict boolean, updates partially and persists.
+        self.assertFalse(res.get_json()["context_spoiler"])
+        res = self.client.put("/api/settings", json={"context_spoiler": True})
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.get_json()["context_spoiler"])
+        self.assertEqual(res.get_json()["new_limit"], 15)
+        res = self.client.put("/api/settings", json={"new_limit": 12})
+        self.assertTrue(res.get_json()["context_spoiler"])
+        self.assertEqual(res.get_json()["new_limit"], 12)
+        app2 = create_app(db_path=self.db_path)
+        client2 = app2.test_client()
+        self.assertTrue(client2.get("/api/settings").get_json()["context_spoiler"])
+        res = client2.put("/api/settings", json={"context_spoiler": False})
+        self.assertEqual(res.status_code, 200)
+        self.assertFalse(res.get_json()["context_spoiler"])
+        # Put new_limit back to 15 for the following assertions.
+        self.client.put("/api/settings", json={"new_limit": 15})
         res = self.client.put("/api/settings", json={"review_limit": 120, "leech_threshold": 3})
         self.assertEqual(res.status_code, 200)
         self.assertEqual(
@@ -2946,6 +3007,7 @@ class ApiTests(unittest.TestCase):
                 "hotkey_sentence": "t",
                 "card_order": "random",
                 "example_rate": 0.75,
+                "context_spoiler": False,
                 "new_limit": 0,
                 "review_limit": 0,
                 "leech_threshold": 8,
@@ -2959,8 +3021,21 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(
             keys,
             {"theme", "font", "hotkey_again", "hotkey_good", "hotkey_word", "hotkey_sentence",
-             "card_order", "example_rate", "new_limit", "review_limit", "leech_threshold"},
+             "card_order", "example_rate", "context_spoiler", "new_limit", "review_limit", "leech_threshold"},
         )
+        # Legacy/garbled raw values for the spoiler fall back to "off".
+        conn = sqlite3.connect(self.db_path)
+        with conn:
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('context_spoiler', 'maybe')")
+        conn.close()
+        app3 = create_app(db_path=self.db_path)
+        self.assertIs(app3.test_client().get("/api/settings").get_json()["context_spoiler"], False)
+        conn = sqlite3.connect(self.db_path)
+        with conn:
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('context_spoiler', 'true')")
+        conn.close()
+        app4 = create_app(db_path=self.db_path)
+        self.assertIs(app4.test_client().get("/api/settings").get_json()["context_spoiler"], True)
 
     def test_legacy_audio_hotkeys_pick_free_keys_around_saved_ones(self):
         # Older databases had no word/sentence audio keys, and a rating key
@@ -4308,6 +4383,7 @@ class ApiTests(unittest.TestCase):
                 "hotkey_sentence": "y",
                 "card_order": "reverse",
                 "example_rate": 0.5,
+                "context_spoiler": False,
                 "new_limit": 0,
                 "review_limit": 0,
                 "leech_threshold": 8,

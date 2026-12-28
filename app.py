@@ -69,7 +69,7 @@ BASE_DIR = (
         else Path(__file__).resolve().parent
     )
 )
-APP_VERSION = (os.environ.get("KAI_VERSION") or "1.1.2").strip()
+APP_VERSION = (os.environ.get("KAI_VERSION") or "1.2.0").strip()
 DATA_DIR = BASE_DIR / "data"
 DEFAULT_DB = DATA_DIR / "app.db"
 VENDOR_DIR = BASE_DIR / "static" / "vendor"
@@ -121,6 +121,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "hotkey_sentence": "t",
     "card_order": "random",
     "example_rate": 0.75,
+    "context_spoiler": False,
     "new_limit": 0,
     "review_limit": 0,
     "leech_threshold": 8,
@@ -649,6 +650,12 @@ def load_settings(conn: sqlite3.Connection) -> dict[str, Any]:
         example_rate = DEFAULT_SETTINGS["example_rate"]
     if not any(abs(example_rate - rate) < 1e-6 for rate in ALLOWED_EXAMPLE_RATES):
         example_rate = DEFAULT_SETTINGS["example_rate"]
+    context_spoiler = str(raw.get("context_spoiler", DEFAULT_SETTINGS["context_spoiler"])).strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
     try:
         new_limit = int(raw.get("new_limit", DEFAULT_SETTINGS["new_limit"]))
     except (TypeError, ValueError):
@@ -696,6 +703,7 @@ def load_settings(conn: sqlite3.Connection) -> dict[str, Any]:
         "hotkey_sentence": sentence_hotkey,
         "card_order": card_order,
         "example_rate": example_rate,
+        "context_spoiler": context_spoiler,
         "new_limit": new_limit,
         "review_limit": review_limit,
         "leech_threshold": leech_threshold,
@@ -2733,6 +2741,13 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                 return jsonify({"error": "Выберите скорость озвучки предложений из списка."}), 400
             example_rate = match
 
+        context_spoiler = current["context_spoiler"]
+        if "context_spoiler" in data:
+            value = data["context_spoiler"]
+            if not isinstance(value, bool):
+                return jsonify({"error": "Настройка спойлера принимает только значение «включено» или «выключено»."}), 400
+            context_spoiler = value
+
         new_limit = current["new_limit"]
         if "new_limit" in data:
             value = parse_int_setting(data["new_limit"], 0, DAILY_LIMIT_MAX)
@@ -2763,6 +2778,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             save_setting(conn, "hotkey_sentence", hotkey_sentence)
             save_setting(conn, "card_order", card_order)
             save_setting(conn, "example_rate", example_rate)
+            save_setting(conn, "context_spoiler", context_spoiler)
             save_setting(conn, "new_limit", new_limit)
             save_setting(conn, "review_limit", review_limit)
             save_setting(conn, "leech_threshold", leech_threshold)
