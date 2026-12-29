@@ -281,8 +281,8 @@
         '<section class="data-panel panel" id="backup-panel" aria-labelledby="backup-title">' +
           '<div class="data-panel-head">' +
             "<div>" +
-              '<h2 id="backup-title">Резервные копии базы</h2>' +
-              '<p class="data-panel-note">Копия базы данных (карточки, прогресс, история и настройки) сохраняется в папку <code>backups</code> рядом с базой. Перед восстановлением текущая база автоматически сохраняется в новую копию.</p>' +
+              '<h2 id="backup-title">Резервные копии базы и медиа</h2>' +
+              '<p class="data-panel-note">Архив <code>kai-backup-….zip</code> содержит базу данных (карточки, прогресс, история и настройки), аудио импортированных колод и <code>manifest.json</code> с контрольными суммами SHA-256. Копии сохраняются в папку <code>backups</code> рядом с базой; перед восстановлением текущие база и медиа автоматически сохраняются в новую копию.</p>' +
             "</div>" +
             '<button type="button" class="btn btn-secondary btn-sm" id="backup-create">Создать резервную копию</button>' +
           "</div>" +
@@ -352,11 +352,12 @@
       if (!backupList || !backupEmpty) return;
       backupList.innerHTML = backupState.backups.map((item) => {
         const name = String(item.name || "");
+        const kindLabel = item.kind === "legacy" ? "только база (.db)" : "база и медиа (.zip)";
         return (
-          '<div class="data-row" data-backup="' + esc(name) + '">' +
+          '<div class="data-row" data-backup="' + esc(name) + '" data-kind="' + esc(item.kind || "archive") + '">' +
             '<div class="data-row-main">' +
               '<div class="data-row-name">' + esc(name) + "</div>" +
-              '<div class="data-row-meta">' + esc(formatBytes(item.size)) + " · " + esc(formatStamp(item.created_at)) + "</div>" +
+              '<div class="data-row-meta">' + esc(kindLabel) + " · " + esc(formatBytes(item.size)) + " · " + esc(formatStamp(item.created_at)) + "</div>" +
             "</div>" +
             '<div class="data-row-actions">' +
               '<a class="btn btn-secondary btn-sm data-download" href="' + esc(backupUrl(name, "/download")) + '" download="' + esc(name) + '">Скачать</a>' +
@@ -444,13 +445,18 @@
 
     function askRestoreBackup(name) {
       HD.stopAudio();
+      const legacy = /\.db$/i.test(name);
+      const mediaText = legacy
+        ? "Это старая копия только с базой данных: аудио импортированных колод останется без изменений."
+        : "Вместе с базой из архива восстановится аудио импортированных колод.";
       const html =
         '<div class="modal-backdrop">' +
           '<div class="modal is-small" role="alertdialog" aria-modal="true" aria-labelledby="modal-title">' +
-            '<div class="modal-head"><h2 id="modal-title">Восстановить базу из копии?</h2><button type="button" class="icon-btn" data-close-modal aria-label="Закрыть">×</button></div>' +
+            '<div class="modal-head"><h2 id="modal-title">' + (legacy ? "Восстановить базу из копии?" : "Восстановить базу и медиа из копии?") + '</h2><button type="button" class="icon-btn" data-close-modal aria-label="Закрыть">×</button></div>' +
             '<div class="modal-body">' +
-              '<p class="modal-text">База из копии <b>' + esc(name) + '</b> заменит текущие карточки, прогресс, историю и настройки.</p>' +
-              '<p class="modal-note">Перед восстановлением текущая база автоматически сохранится в новую резервную копию.</p>' +
+              '<p class="modal-text">Данные из копии <b>' + esc(name) + '</b> заменят текущие карточки, прогресс, историю и настройки.</p>' +
+              '<p class="modal-note">' + esc(mediaText) + '</p>' +
+              '<p class="modal-note">Перед восстановлением текущие база и медиа автоматически сохранятся в новую резервную копию.</p>' +
               '<div class="modal-actions">' +
                 '<button type="button" class="btn btn-ghost" data-close-modal data-autofocus>Отмена</button>' +
                 '<button type="button" class="btn btn-primary" id="confirm-backup-restore">Восстановить</button>' +
@@ -467,15 +473,16 @@
         try {
           const res = await HD.api(backupUrl(name, "/restore"), { method: "POST" });
           const autoName = res && res.auto_backup && res.auto_backup.name ? res.auto_backup.name : "";
+          const restoredLabel = res && res.media_restored ? "База и медиа восстановлены из копии " : "База восстановлена из копии ";
           const notice =
-            "База восстановлена из копии " + name + "." +
+            restoredLabel + name + "." +
             (autoName ? " Перед восстановлением сохранена копия " + autoName + "." : "");
           try { sessionStorage.setItem("kai.data.notice", notice); } catch (_err) { /* ignore */ }
           location.reload();
         } catch (err) {
           btn.disabled = false;
           btn.textContent = "Восстановить";
-          const message = (err && err.message) || "Не удалось восстановить базу из копии.";
+          const message = (err && err.message) || "Не удалось восстановить базу и медиа из копии.";
           setDataMessage(backupMessage, message, "error");
           HD.showToast(message, "error");
         }

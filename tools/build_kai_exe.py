@@ -75,6 +75,8 @@ def main() -> int:
         "--hidden-import",
         "apkg_import",
         "--hidden-import",
+        "backup_service",
+        "--hidden-import",
         "context_words",
         "--hidden-import",
         "kai_dictionary",

@@ -17,6 +17,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import tempfile
 import time
 import unicodedata
 import urllib.error
@@ -32,6 +33,14 @@ from flask import Flask, Response, current_app, g, has_app_context, jsonify, red
 from flask.config import Config
 
 from apkg_import import ApkgError, parse_apkg
+from backup_service import (
+    BACKUP_NAME_RE,
+    BackupError,
+    create_backup,
+    list_backups,
+    restore_backup,
+    verify_backup_file,
+)
 from context_words import (
     CJK_ANY_RE,
     CJK_RE,
@@ -96,7 +105,7 @@ BASE_DIR = (
         else Path(__file__).resolve().parent
     )
 )
-APP_VERSION = (os.environ.get("KAI_VERSION") or "1.3.0").strip()
+APP_VERSION = (os.environ.get("KAI_VERSION") or "1.3.1").strip()
 DATA_DIR = BASE_DIR / "data"
 DEFAULT_DB = DATA_DIR / "app.db"
 VENDOR_DIR = BASE_DIR / "static" / "vendor"
@@ -1761,19 +1770,22 @@ def _new_deck_slug() -> str:
 def import_apkg_into_db(
     conn: sqlite3.Connection,
     app: Flask,
-    blob: bytes,
+    source: bytes | str | Path,
     filename: str,
 ) -> dict[str, Any]:
     """Parse an Anki package, store it as a new deck and write its media.
 
-    Raises ApkgError for user-facing problems; raises OSError when the media
-    cannot be written to disk (the transaction is rolled back by the caller).
+    ``source`` is either the raw archive bytes or a path to a temporary file
+    with the uploaded package.  Raises ApkgError for user-facing problems;
+    raises OSError when the media cannot be written to disk (the transaction
+    is rolled back by the caller).
     """
     parsed = parse_apkg(
-        blob,
+        source,
         filename,
         translations=app.config.get("RU_TRANSLATIONS") or {},
         supported_chars=app.config["SUPPORTED_CHARS"],
+        tmp_root=DATA_DIR / "tmp",
     )
     stamp = now_ms()
     media_dir: Path | None = None
@@ -1789,11 +1801,11 @@ def import_apkg_into_db(
             if parsed.media:
                 media_dir = DECKS_AUDIO_DIR / str(deck_id)
                 media_dir.mkdir(parents=True, exist_ok=True)
-                for rel, data in parsed.media.items():
+                for rel, staged in parsed.media.items():
                     name = Path(rel).name
                     if not name or name != rel or ".." in Path(rel).parts:
                         continue
-                    (media_dir / name).write_bytes(data)
+                    shutil.copyfile(staged, media_dir / name)
             for card in parsed.cards:
                 word_name = card.get("audio_name")
                 example_name = card.get("example_audio_name")
@@ -1827,6 +1839,8 @@ def import_apkg_into_db(
         if media_dir is not None and media_dir.exists():
             shutil.rmtree(media_dir, ignore_errors=True)
         raise
+    finally:
+        parsed.cleanup()
     row = get_deck(conn, deck_id)
     cache = app.config.get("AUDIO_FILE_CACHE")
     if isinstance(cache, dict):
@@ -1844,7 +1858,6 @@ def import_apkg_into_db(
 # Backups and CSV export
 # --------------------------------------------------------------------------
 
-BACKUP_NAME_RE = re.compile(r"^kai-backup-\d{8}-\d{6}(?:-\d+)?\.db$")
 EXPORT_NAME_RE = re.compile(r"^kai-cards-(?:all|deck-\d+)-\d{8}-\d{6}(?:-\d+)?\.csv$")
 CSV_DELIMITER = ";"
 CSV_HEADERS = (
@@ -1917,10 +1930,6 @@ def _list_dated_files(directory: str | Path, pattern: re.Pattern[str]) -> list[d
     return entries
 
 
-def list_backups(directory: str | Path) -> list[dict[str, Any]]:
-    return _list_dated_files(directory, BACKUP_NAME_RE)
-
-
 def list_exports(directory: str | Path) -> list[dict[str, Any]]:
     return _list_dated_files(directory, EXPORT_NAME_RE)
 
@@ -1930,67 +1939,6 @@ def _dated_file_path(directory: str | Path, name: str, pattern: re.Pattern[str])
         return None
     path = Path(directory) / name
     return path if path.is_file() else None
-
-
-def create_database_backup(conn: sqlite3.Connection, backup_dir: str | Path) -> dict[str, Any]:
-    """Write a consistent standalone SQLite copy next to the database."""
-    target = _unique_dated_path(Path(backup_dir), "kai-backup", ".db")
-    dest = sqlite3.connect(str(target))
-    try:
-        conn.backup(dest)
-        try:
-            dest.execute("PRAGMA journal_mode = DELETE")
-        except sqlite3.Error:
-            pass
-        row = dest.execute("PRAGMA integrity_check").fetchone()
-        ok = bool(row) and row[0] == "ok"
-    except Exception:
-        dest.close()
-        try:
-            target.unlink()
-        except OSError:
-            pass
-        raise
-    dest.close()
-    if not ok:
-        try:
-            target.unlink()
-        except OSError:
-            pass
-        raise sqlite3.DatabaseError("backup integrity check failed")
-    return _file_entry(target)
-
-
-def verify_backup_file(path: str | Path) -> str | None:
-    """Return a problem description for an unusable backup, or None."""
-    try:
-        uri = Path(path).resolve().as_uri() + "?mode=ro"
-        conn = sqlite3.connect(uri, uri=True)
-    except (OSError, sqlite3.Error) as exc:
-        return str(exc)
-    try:
-        row = conn.execute("PRAGMA integrity_check").fetchone()
-        if not row or row[0] != "ok":
-            return "проверка целостности не пройдена"
-        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        missing = sorted({"cards", "decks", "progress", "reviews", "settings", "meta"} - tables)
-        if missing:
-            return "нет таблиц: " + ", ".join(missing)
-        return None
-    except sqlite3.Error as exc:
-        return str(exc)
-    finally:
-        conn.close()
-
-
-def restore_database_backup(conn: sqlite3.Connection, source_path: str | Path) -> None:
-    """Overwrite the live database with the pages of a backup file."""
-    uri = Path(source_path).resolve().as_uri() + "?mode=ro"
-    source = sqlite3.connect(uri, uri=True)
-    try:
-        source.backup(conn)
-    finally:
-        source.close()
 
 
 def _csv_number(value: Any) -> str:
@@ -2102,6 +2050,113 @@ def create_cards_export(
 
 
 # --------------------------------------------------------------------------
+# Host / Origin guard for the local API
+# --------------------------------------------------------------------------
+
+PUBLIC_HOSTS = {"xn--80aqe.site", "www.xn--80aqe.site", "каи.site", "www.каи.site"}
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+SAFE_HTTP_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def _configured_allowed_hosts() -> set[str]:
+    raw = os.environ.get("KAI_ALLOWED_HOSTS") or ""
+    return {item.strip().lower().rstrip(".") for item in raw.split(",") if item.strip()}
+
+
+def _host_only(value: str | None) -> str:
+    text = (value or "").strip().lower()
+    if not text:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(text if "://" in text else "//" + text)
+        return (parsed.hostname or "").rstrip(".")
+    except ValueError:
+        return ""
+
+
+def _host_port(value: str | None) -> int | None:
+    text = (value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(text if "://" in text else "//" + text)
+        return parsed.port
+    except ValueError:
+        return None
+
+
+def _proxy_requested(headers) -> bool:
+    # Cloudflare Tunnel and similar reverse proxies add their own headers;
+    # a browser page doing DNS rebinding cannot forge them without a CORS
+    # preflight, which this server never approves.
+    return bool(headers.get("CF-Ray") or headers.get("CF-Connecting-IP") or headers.get("X-Forwarded-Host"))
+
+
+def _allowed_request_host(hostname: str, headers) -> bool:
+    if not hostname:
+        return False
+    if hostname in LOCAL_HOSTS or hostname in PUBLIC_HOSTS or hostname in _configured_allowed_hosts():
+        return True
+    # Cloudflare quick tunnels use random *.trycloudflare.com hostnames.
+    if hostname.endswith(".trycloudflare.com"):
+        return True
+    return _proxy_requested(headers)
+
+
+def _same_site_host(origin_host: str, request_host: str, origin_port: int | None, request_port: int | None) -> bool:
+    if not origin_host or not request_host:
+        return False
+    # Explicit ports on both sides must match; a missing port usually means a
+    # default port or a proxy that terminated HTTPS, so it is not compared.
+    if origin_port is not None and request_port is not None and origin_port != request_port:
+        return False
+    if origin_host == request_host:
+        return True
+    if origin_host.removeprefix("www.") == request_host.removeprefix("www."):
+        return True
+    if origin_host in LOCAL_HOSTS and request_host in LOCAL_HOSTS:
+        return True
+    return False
+
+
+def guard_host_and_origin(req) -> str | None:
+    """Return a Russian error for a forbidden Host/Origin, or None.
+
+    Host must be loopback, the canonical public domain, a Cloudflare tunnel
+    hostname or listed in ``KAI_ALLOWED_HOSTS``.  State-changing requests
+    with Origin/Referer must come from the same site; local tools that send
+    neither header (tests, curl) and same-origin app requests pass.
+    """
+    request_host = _host_only(req.host)
+    if not _allowed_request_host(request_host, req.headers):
+        return "Запрос с недопустимого адреса хоста отклонён."
+    if req.method.upper() in SAFE_HTTP_METHODS:
+        return None
+    fetch_site = (req.headers.get("Sec-Fetch-Site") or "").strip().lower()
+    if fetch_site == "cross-site":
+        return "Межсайтовый запрос отклонён."
+    source = (req.headers.get("Origin") or req.headers.get("Referer") or "").strip()
+    if not source:
+        return None
+    if source.lower() == "null":
+        return "Запрос из неизвестного источника отклонён."
+    try:
+        parsed = urllib.parse.urlsplit(source)
+    except ValueError:
+        return "Некорректный источник запроса."
+    if parsed.scheme not in ("http", "https"):
+        return "Недопустимый источник запроса."
+    origin_host = (parsed.hostname or "").lower().rstrip(".")
+    if _same_site_host(origin_host, request_host, parsed.port, _host_port(req.host)):
+        return None
+    # Proxies that rewrite Host: allow our public hostnames when the request
+    # actually passed through a tunnel/reverse proxy.
+    if _proxy_requested(req.headers) and origin_host in (PUBLIC_HOSTS | _configured_allowed_hosts()):
+        return None
+    return "Запрос с чужого сайта отклонён."
+
+
+# --------------------------------------------------------------------------
 # App factory & routes
 # --------------------------------------------------------------------------
 
@@ -2161,6 +2216,12 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             target = "https://" + host[4:] + request.full_path.rstrip("?")
             return redirect(target, code=308)
 
+    @app.before_request
+    def protect_local_api():
+        problem = guard_host_and_origin(request)
+        if problem:
+            return jsonify({"error": problem}), 403
+
     # ------------------------------------------------------------------ pages
     @app.get("/")
     def index():
@@ -2196,20 +2257,39 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         filename = Path(upload.filename).name.strip()
         if not filename.lower().endswith(".apkg"):
             return jsonify({"error": "Выберите файл колоды Anki (.apkg)."}), 400
-        blob = upload.stream.read(MAX_IMPORT_BYTES + 1)
-        if not blob:
-            return jsonify({"error": "Файл пустой."}), 400
-        if len(blob) > MAX_IMPORT_BYTES:
-            return jsonify({"error": "Файл слишком большой (максимум 150 МБ)."}), 400
-        conn = get_db()
+        # Stream the upload to a temporary file instead of keeping the whole
+        # (up to 150 MB) archive in memory.
+        upload_dir = DATA_DIR / "tmp"
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix="kai_upload_", suffix=".apkg", dir=upload_dir)
+        tmp_path = Path(tmp_name)
         try:
-            result = import_apkg_into_db(conn, app, blob, filename)
-        except ApkgError as exc:
-            return jsonify({"error": str(exc)}), 400
-        except OSError:
-            app.logger.exception("Не удалось сохранить файлы импортированной колоды")
-            return jsonify({"error": "Не удалось сохранить файлы колоды на диск."}), 500
-        return jsonify(result), 201
+            total = 0
+            with os.fdopen(fd, "wb") as out:
+                while True:
+                    chunk = upload.stream.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_IMPORT_BYTES:
+                        return jsonify({"error": "Файл слишком большой (максимум 150 МБ)."}), 400
+                    out.write(chunk)
+            if total == 0:
+                return jsonify({"error": "Файл пустой."}), 400
+            conn = get_db()
+            try:
+                result = import_apkg_into_db(conn, app, tmp_path, filename)
+            except ApkgError as exc:
+                return jsonify({"error": str(exc)}), 400
+            except OSError:
+                app.logger.exception("Не удалось сохранить файлы импортированной колоды")
+                return jsonify({"error": "Не удалось сохранить файлы колоды на диск."}), 500
+            return jsonify(result), 201
+        finally:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     @app.delete("/api/decks/<int:deck_id>")
     def api_decks_delete(deck_id: int):
@@ -2275,7 +2355,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
     def api_backups_create():
         folder = Path(current_app.config["BACKUP_DIR"])
         try:
-            entry = create_database_backup(get_db(), folder)
+            entry = create_backup(get_db(), folder, DECKS_AUDIO_DIR, app_version=APP_VERSION)
         except (OSError, sqlite3.Error):
             app.logger.exception("Не удалось создать резервную копию базы")
             return jsonify({"error": "Не удалось создать резервную копию базы."}), 500
@@ -2325,16 +2405,23 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             }), 400
         conn = get_db()
         try:
-            auto_backup = create_database_backup(conn, folder)
+            auto_backup = create_backup(conn, folder, DECKS_AUDIO_DIR, app_version=APP_VERSION)
         except (OSError, sqlite3.Error):
             app.logger.exception("Не удалось сохранить базу перед восстановлением")
             return jsonify({"error": "Не удалось сохранить текущую базу перед восстановлением."}), 500
         try:
-            restore_database_backup(conn, path)
+            restored = restore_backup(conn, path, DECKS_AUDIO_DIR)
+        except BackupError as exc:
+            return jsonify({
+                "error": "Резервная копия повреждена или не является базой Kai: " + str(exc)
+            }), 400
         except (OSError, sqlite3.Error):
             app.logger.exception("Не удалось восстановить базу из копии %s", name)
-            return jsonify({"error": "Не удалось восстановить базу из резервной копии."}), 500
+            return jsonify({"error": "Не удалось восстановить базу и медиафайлы из резервной копии."}), 500
         close_db()
+        cache = app.config.get("AUDIO_FILE_CACHE")
+        if isinstance(cache, dict):
+            cache.clear()
         try:
             init_db(current_app.config["DB_PATH"])
         except Exception:
@@ -2345,6 +2432,8 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         return jsonify({
             "restored": name,
             "auto_backup": auto_backup,
+            "media_restored": restored["media_restored"],
+            "media_files": restored["media_files"],
             "backups": list_backups(folder),
             "dir": str(folder),
         })

@@ -384,7 +384,10 @@ def build_windows_update_script(
 
     ``source_dir`` is the extracted ``Kai-<version>-win64`` folder.  User data
     (``data/``) is never touched; ``robocopy /E`` keeps imported deck audio
-    and other extra files inside ``static/``.
+    and other extra files inside ``static/``.  Replaced files and folders are
+    copied to a ``rollback-*`` folder inside ``updates_dir`` first; if any
+    replacement fails, the previous state is restored from that copy and the
+    failure is written to ``update.log``.
     """
     dirs_ps = ", ".join(_ps_quote(name) for name in WINDOWS_DIRS)
     files_ps = ", ".join(_ps_quote(name) for name in WINDOWS_FILES)
@@ -402,6 +405,7 @@ $PidToWait = {int(pid)}
 $FromVersion = {_ps_quote(from_version)}
 $ToVersion = {_ps_quote(to_version)}
 $Relaunch = {relaunch_ps}
+$BackupDir = Join-Path $UpdatesDir ('rollback-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + $PidToWait)
 
 function Write-UpdateLog([string]$Message) {{
     try {{
@@ -418,7 +422,27 @@ if ($old) {{
 Start-Sleep -Milliseconds 600
 
 $failed = $false
+$backedUp = $false
+$keepBackup = $false
 try {{
+    New-Item -ItemType Directory -Force -Path $BackupDir | Out-Null
+    foreach ($name in @({dirs_ps})) {{
+        $src = Join-Path $Source $name
+        $dst = Join-Path $AppDir $name
+        if ((Test-Path -LiteralPath $src) -and (Test-Path -LiteralPath $dst)) {{
+            Copy-Item -LiteralPath $dst -Destination (Join-Path $BackupDir $name) -Recurse -Force
+        }}
+    }}
+    foreach ($name in @({files_ps})) {{
+        $src = Join-Path $Source $name
+        $dst = Join-Path $AppDir $name
+        if ((Test-Path -LiteralPath $src) -and (Test-Path -LiteralPath $dst)) {{
+            Copy-Item -LiteralPath $dst -Destination (Join-Path $BackupDir $name) -Force
+        }}
+    }}
+    $backedUp = $true
+    Write-UpdateLog "Backup saved to $BackupDir"
+
     foreach ($name in @({dirs_ps})) {{
         $src = Join-Path $Source $name
         if (Test-Path -LiteralPath $src) {{
@@ -449,6 +473,43 @@ try {{
 }} catch {{
     $failed = $true
     Write-UpdateLog ("Update failed: " + $_.Exception.Message)
+    if ($backedUp) {{
+        Write-UpdateLog ("Restoring previous files from " + $BackupDir)
+        try {{
+            foreach ($name in @({dirs_ps})) {{
+                $src = Join-Path $Source $name
+                if (Test-Path -LiteralPath $src) {{
+                    $dst = Join-Path $AppDir $name
+                    $saved = Join-Path $BackupDir $name
+                    if (Test-Path -LiteralPath $saved) {{
+                        if (Test-Path -LiteralPath $dst) {{ Remove-Item -LiteralPath $dst -Recurse -Force }}
+                        Copy-Item -LiteralPath $saved -Destination $dst -Recurse -Force
+                    }} elseif (Test-Path -LiteralPath $dst) {{
+                        Remove-Item -LiteralPath $dst -Recurse -Force
+                    }}
+                }}
+            }}
+            foreach ($name in @({files_ps})) {{
+                $src = Join-Path $Source $name
+                if (Test-Path -LiteralPath $src) {{
+                    $dst = Join-Path $AppDir $name
+                    $saved = Join-Path $BackupDir $name
+                    if (Test-Path -LiteralPath $saved) {{
+                        Copy-Item -LiteralPath $saved -Destination $dst -Force
+                    }} elseif (Test-Path -LiteralPath $dst) {{
+                        Remove-Item -LiteralPath $dst -Force
+                    }}
+                }}
+            }}
+            Write-UpdateLog 'Rollback completed.'
+        }} catch {{
+            $keepBackup = $true
+            try {{
+                Set-Content -LiteralPath (Join-Path $BackupDir 'keep-backup.txt') -Value 'Rollback failed; previous files are kept here.' -Encoding UTF8
+            }} catch {{ }}
+            Write-UpdateLog ("Rollback failed: " + $_.Exception.Message + " (backup kept at " + $BackupDir + ")")
+        }}
+    }}
 }}
 
 try {{
@@ -458,6 +519,14 @@ try {{
     }}
 }} catch {{ }}
 
+if (-not $keepBackup) {{
+    try {{
+        if ($BackupDir -and (Test-Path -LiteralPath $BackupDir)) {{
+            Remove-Item -LiteralPath $BackupDir -Recurse -Force -ErrorAction SilentlyContinue
+        }}
+    }} catch {{ }}
+}}
+
 if (-not $failed) {{
     try {{
         $stamp = '{{0}}|{{1}}|{{2}}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $FromVersion, $ToVersion
@@ -465,7 +534,7 @@ if (-not $failed) {{
     }} catch {{ }}
 }}
 
-if ($Relaunch) {{
+if ($Relaunch -and -not $keepBackup) {{
     $exe = Join-Path $AppDir 'Kai.exe'
     if (Test-Path -LiteralPath $exe) {{
         try {{
@@ -717,7 +786,14 @@ class UpdateService:
         for entry in entries:
             if entry.name in (keep_name, keep_name + ".part", "update.log", "last_update.txt", "attempt.json"):
                 continue
-            if entry.name.startswith("staging-") or entry.name == "apply_update.ps1":
+            if entry.name.startswith("rollback-") and entry.is_dir():
+                # The updater keeps the snapshot when its automatic rollback
+                # failed, so the user can restore files manually.
+                if (entry / "keep-backup.txt").is_file():
+                    continue
+                shutil.rmtree(entry, ignore_errors=True)
+                continue
+            if entry.name.startswith(("staging-", "rollback-")) or entry.name == "apply_update.ps1":
                 if entry.is_dir():
                     shutil.rmtree(entry, ignore_errors=True)
                 else:

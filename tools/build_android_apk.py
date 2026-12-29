@@ -54,6 +54,7 @@ KEY_DNAME = "CN=Kai Android, OU=Kai, O=Kai, C=RU"
 PYTHON_MODULES = (
     "app.py",
     "apkg_import.py",
+    "backup_service.py",
     "context_words.py",
     "settings_store.py",
     "srs.py",

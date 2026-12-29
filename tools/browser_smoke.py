@@ -79,6 +79,7 @@ Run:  .venv\\Scripts\\python.exe -X utf8 tools\\browser_smoke.py
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import os
@@ -92,6 +93,7 @@ import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -101,6 +103,7 @@ PORT = 8793
 BASE = f"http://127.0.0.1:{PORT}"
 DB = ROOT / "data" / "tmp" / "ui_smoke.db"
 BACKUP_DIR = DB.parent / "backups"
+BACKUP_CHECK_DB = DB.parent / "ui_smoke_backup_check.db"
 EXPORT_DIR = DB.parent / "exports"
 SERVER_LOG = ROOT / "data" / "smoke_server.log"
 TMP_DIR = ROOT / "data" / "tmp"
@@ -270,10 +273,10 @@ def check_update_panel_states(page, tag: str) -> None:
     check(
         status.get("platform") == "windows"
         and status.get("can_install") is False
-        and status.get("current_version") == "1.3.0"
+        and status.get("current_version") == "1.3.1"
         and status.get("state") == "available"
         and "auto_blocked" in status,
-        f"{tag}: source-mode update status reports Windows, version 1.3.0, no in-app install",
+        f"{tag}: source-mode update status reports Windows, version 1.3.1, no in-app install",
         status,
     )
 
@@ -311,14 +314,14 @@ def check_update_panel_states(page, tag: str) -> None:
     )
 
     # Release equal to the current version -> up-to-date state without action buttons.
-    write_update_feed(payload=update_feed_payload(version="1.3.0", with_asset=False))
+    write_update_feed(payload=update_feed_payload(version="1.3.1", with_asset=False))
     page.click("#update-check-btn")
     page.wait_for_function(
         "() => document.querySelector('#update-status').textContent.includes('У вас последняя версия Kai')",
         timeout=15000,
     )
     check(
-        norm(text(page, "#update-status")) == "У вас последняя версия Kai (1.3.0)."
+        norm(text(page, "#update-status")) == "У вас последняя версия Kai (1.3.1)."
         and page.locator("#update-actions").inner_text().strip() == ""
         and page.locator("#update-message").is_hidden()
         and page.locator("#update-progress").is_hidden(),
@@ -2802,8 +2805,8 @@ def run_flow(page, state):
     log("[4] Settings: auto-save on every change, 14 fonts, theme, speed, order, spoiler switch, defaults, limits validation, nine hotkeys (conflicts, special keys, combos) -> blue + Georgia + 0.5x + forward + A/D/G/Y")
     nav(page, "settings")
     wait_visible(page, "#settings-form")
-    check(page.locator('meta[name="kai-version"]').get_attribute("content") == "1.3.0", "page meta carries app version 1.3.0", page.locator('meta[name="kai-version"]').get_attribute("content"))
-    check(text(page, "#settings-version") == "Kai · версия 1.3.0", "settings shows app version", text(page, "#settings-version"))
+    check(page.locator('meta[name="kai-version"]').get_attribute("content") == "1.3.1", "page meta carries app version 1.3.1", page.locator('meta[name="kai-version"]').get_attribute("content"))
+    check(text(page, "#settings-version") == "Kai · версия 1.3.1", "settings shows app version", text(page, "#settings-version"))
     check(
         page.locator("#settings-save").count() == 0
         and page.locator("#settings-defaults").count() == 1
@@ -2879,7 +2882,7 @@ def run_flow(page, state):
     check(
         page.locator("#update-panel").count() == 1
         and page.locator("#update-title").count() == 1
-        and text(page, "#update-current") == "1.3.0"
+        and text(page, "#update-current") == "1.3.1"
         and text(page, "#update-platform") == "Windows"
         and page.locator("#update-check-btn").count() == 1
         and norm(text(page, "#update-status")) == "Нажмите «Проверить обновления», чтобы узнать о новой версии.",
@@ -3667,7 +3670,11 @@ def run_flow(page, state):
     check("anki/quizlet" in help_text and "флеш-карточки" in help_text and "показать ответ" in help_text, "help explains Anki/Quizlet flashcards")
     check("контекст" in help_text and "предложени" in help_text and "озвучка предложения" in help_text, "help explains the context sentence and its audio")
     check("состав" in help_text and "графем" in help_text and "make me a hanzi" in help_text and "lgplv3" in help_text, "help explains character composition and its source")
-    check(".apkg" in help_text and "collection.anki21b" in help_text and "zstd" in help_text, "help explains .apkg import and the zstd limitation")
+    check(
+        ".apkg" in help_text and "collection.anki21b" in help_text and "zstd" in help_text
+        and "файл до 150 мб" in help_text and "аномальные архивы отклоняются" in help_text,
+        "help explains .apkg import, size/archive limits and the zstd limitation",
+    )
     check("для writing импорт пока недоступен" in help_text, "help notes that Writing has no import")
     check(
         "два независимых статуса" in help_text and "в состояние «новая»" in help_text
@@ -3843,10 +3850,13 @@ def run_flow(page, state):
         "help explains badge tooltips with due, interval, reps, lapses and ease",
     )
     check(
-        "резервные копии базы" in help_text and "kai-backup" in help_text
-        and "проверяет целостность выбранного файла" in help_text
-        and "автоматически сохраняет текущую базу" in help_text,
-        "help documents database backups, integrity check and the automatic pre-restore copy",
+        "резервные копии и экспорт карточек" in help_text and "kai-backup" in help_text
+        and "аудио импортированных колод" in help_text
+        and "контрольными суммами sha-256" in help_text
+        and "проверяет архив (пути, манифест, контрольные суммы, целостность sqlite)" in help_text
+        and "автоматически сохраняет текущие базу и медиа" in help_text
+        and "старые копии .db" in help_text,
+        "help documents full backups (DB + media + manifest), archive verification and the automatic pre-restore copy",
     )
     check(
         "экспортировать в csv" in help_text and "utf-8" in help_text and "разделителем «;»" in help_text
@@ -7681,7 +7691,7 @@ def run_flow(page, state):
     )
 
     # --------------------------------------- 11d. backups and CSV export
-    log("[11d] Data: database backups (create/download/restore with auto backup/delete) and CSV export")
+    log("[11d] Data: full backups (DB + media + manifest), restore with auto backup and CSV export")
     snap_settings = api("/api/settings")
     snap_overview = api("/api/overview")
     snap_cards = api("/api/cards?deck_id=1&compact=1")["cards"]
@@ -7703,7 +7713,7 @@ def run_flow(page, state):
     wait_visible(page, "#backup-panel")
     wait_visible(page, "#export-panel")
     check(
-        text(page, "#backup-panel h2") == "Резервные копии базы"
+        text(page, "#backup-panel h2") == "Резервные копии базы и медиа"
         and text(page, "#export-panel h2") == "Экспорт карточек в CSV"
         and page.locator("#backup-list .data-row").count() == 0
         and page.locator("#export-list .data-row").count() == 0
@@ -7719,7 +7729,7 @@ def run_flow(page, state):
         (backup_dir_text, export_dir_text),
     )
 
-    # --- Create a backup and inspect the standalone SQLite file.
+    # --- Create a backup archive and inspect its manifest and SQLite database.
     page.click("#backup-create")
     wait_visible(page, "#backup-message")
     page.locator("#backup-list .data-row").first.wait_for(state="visible")
@@ -7739,18 +7749,38 @@ def run_flow(page, state):
     backup_name = backup_entry["name"]
     backup_path = BACKUP_DIR / backup_name
     check(
-        re.fullmatch(r"kai-backup-\d{8}-\d{6}\.db", backup_name) is not None
+        re.fullmatch(r"kai-backup-\d{8}-\d{6}\.zip", backup_name) is not None
+        and backup_entry.get("kind") == "archive"
         and backup_path.is_file() and backup_entry["size"] == backup_path.stat().st_size
-        and backup_entry["size"] > 1_000_000,
-        "backup has the kai-backup-YYYYMMDD-HHMMSS.db name and a real SQLite file on disk",
+        and backup_entry["size"] > 100_000,
+        "backup has the kai-backup-YYYYMMDD-HHMMSS.zip name and a real archive on disk",
         backup_entry,
     )
     check(
         sorted(p.name for p in BACKUP_DIR.iterdir()) == [backup_name],
-        "backup folder contains only the standalone .db (no -wal/-shm sidecars)",
+        "backup folder contains only the new .zip archive (no -wal/-shm sidecars)",
         sorted(p.name for p in BACKUP_DIR.iterdir()),
     )
-    bconn = sqlite_ro(backup_path)
+    with zipfile.ZipFile(backup_path) as bzip:
+        zip_names = sorted(bzip.namelist())
+        zip_test = bzip.testzip()
+        b_manifest = json.loads(bzip.read("manifest.json").decode("utf-8"))
+        b_db_bytes = bzip.read("app.db")
+    check(
+        zip_names == ["app.db", "manifest.json"] and zip_test is None
+        and b_manifest.get("format") == "kai-backup" and b_manifest.get("version") == 1
+        and b_manifest.get("app_version") == "1.3.1"
+        and str(b_manifest.get("created_at", "")).endswith("Z")
+        and b_manifest.get("database") == {
+            "path": "app.db", "size": len(b_db_bytes),
+            "sha256": hashlib.sha256(b_db_bytes).hexdigest(),
+        }
+        and b_manifest.get("media") == {"count": 0, "size": 0, "files": []},
+        "backup archive holds manifest.json with SHA-256 and an intact app.db",
+        b_manifest,
+    )
+    BACKUP_CHECK_DB.write_bytes(b_db_bytes)
+    bconn = sqlite_ro(BACKUP_CHECK_DB)
     try:
         b_integrity = bconn.execute("PRAGMA integrity_check").fetchone()[0]
         b_journal = bconn.execute("PRAGMA journal_mode").fetchone()[0]
@@ -7761,6 +7791,7 @@ def run_flow(page, state):
         b_custom_ru = b_custom["ru"] if b_custom else None
     finally:
         bconn.close()
+        BACKUP_CHECK_DB.unlink(missing_ok=True)
     check(
         b_integrity == "ok" and b_journal == "delete" and b_cards == total_cards_now
         and b_decks == BUNDLED_COUNT and b_custom_ru == "слово без записи",
@@ -7785,11 +7816,11 @@ def run_flow(page, state):
     action_texts = [norm(t) for t in page.locator("#backup-list .data-row-actions > *").all_inner_texts()]
     check(
         f"Резервная копия создана: {backup_name}" in backup_msg
-        and backup_name in row_text and "МБ" in row_text
+        and backup_name in row_text and "база и медиа (.zip)" in row_text and "МБ" in row_text
         and download_href == f"/api/backups/{backup_name}/download" and download_attr == backup_name
         and action_texts == ["Скачать", "Восстановить", "Удалить"]
         and page.locator("#backup-empty").is_hidden(),
-        "backup panel shows name, size/date, download link, all three actions and the created message",
+        "backup panel shows name, kind/size/date, download link, all three actions and the created message",
         (backup_msg, row_text, download_href, action_texts),
     )
     dl_status, dl_bytes, dl_ct, dl_disp = http_download(f"/api/backups/{backup_name}/download")
@@ -7797,11 +7828,12 @@ def run_flow(page, state):
         dl_status == 200 and dl_bytes == backup_path.read_bytes()
         and "application/octet-stream" in dl_ct
         and "attachment" in dl_disp and backup_name in dl_disp,
-        "backup download returns the exact .db file as an attachment",
+        "backup download returns the exact .zip file as an attachment",
         (dl_status, len(dl_bytes), dl_ct, dl_disp),
     )
     check(
         api_error("/api/backups/app.db/download")[0] == 404
+        and api_error("/api/backups/kai-backup-20260101-000000.zip/restore", "POST")[0] == 404
         and api_error("/api/backups/kai-backup-20260101-000000.db/restore", "POST")[0] == 404
         and api_error("/api/backups/app.db", "DELETE")[0] == 404,
         "backup API rejects foreign names and missing backups with 404",
@@ -7832,11 +7864,12 @@ def run_flow(page, state):
     wait_visible(page, ".modal.is-small[role='alertdialog']")
     restore_modal = norm(page.locator(".modal.is-small").inner_text())
     check(
-        text(page, ".modal.is-small .modal-head h2") == "Восстановить базу из копии?"
+        text(page, ".modal.is-small .modal-head h2") == "Восстановить базу и медиа из копии?"
         and backup_name in restore_modal
-        and "заменит текущие карточки, прогресс, историю и настройки" in restore_modal
-        and "автоматически сохранится в новую резервную копию" in restore_modal,
-        "restore modal names the copy, warns about replacement and mentions the automatic backup",
+        and "заменят текущие карточки, прогресс, историю и настройки" in restore_modal
+        and "Вместе с базой из архива восстановится аудио импортированных колод." in restore_modal
+        and "Перед восстановлением текущие база и медиа автоматически сохранятся в новую резервную копию." in restore_modal,
+        "restore modal names the copy, warns about replacement of DB and media, mentions the automatic backup",
         restore_modal,
     )
     page.locator(".modal.is-small .modal-actions [data-close-modal]").click()
@@ -7864,9 +7897,9 @@ def run_flow(page, state):
     auto_name = auto_entry["name"] if auto_entry else ""
     check(
         len(backups_after) == 2 and auto_entry is not None
-        and re.fullmatch(r"kai-backup-\d{8}-\d{6}(?:-\d+)?\.db", auto_name) is not None
+        and re.fullmatch(r"kai-backup-\d{8}-\d{6}(?:-\d+)?\.zip", auto_name) is not None
         and auto_name != backup_name,
-        "restore creates an automatic pre-restore backup beside the original copy",
+        "restore creates an automatic pre-restore backup archive beside the original copy",
         [b["name"] for b in backups_after],
     )
     restore_msg = norm(text(page, "#backup-message"))
@@ -7875,7 +7908,7 @@ def run_flow(page, state):
         "#backup-list .data-row", "els => els.map(e => e.dataset.backup)"
     )
     check(
-        f"База восстановлена из копии {backup_name}." in restore_msg
+        f"База и медиа восстановлены из копии {backup_name}." in restore_msg
         and f"Перед восстановлением сохранена копия {auto_name}." in restore_msg
         and "is-ok" in msg_class
         and len(row_names_ui) == 2 and set(row_names_ui) == {backup_name, auto_name},
@@ -7913,7 +7946,18 @@ def run_flow(page, state):
         "backup folder holds both the original and the automatic copy, with no sidecars",
         sorted(p.name for p in BACKUP_DIR.iterdir()),
     )
-    aconn = sqlite_ro(auto_path)
+    with zipfile.ZipFile(auto_path) as azip:
+        a_manifest = json.loads(azip.read("manifest.json").decode("utf-8"))
+        a_db_bytes = azip.read("app.db")
+    check(
+        a_manifest.get("format") == "kai-backup"
+        and a_manifest.get("database", {}).get("sha256") == hashlib.sha256(a_db_bytes).hexdigest()
+        and a_manifest.get("database", {}).get("size") == len(a_db_bytes),
+        "automatic backup is a verified archive whose manifest matches its database",
+        a_manifest.get("database"),
+    )
+    BACKUP_CHECK_DB.write_bytes(a_db_bytes)
+    aconn = sqlite_ro(BACKUP_CHECK_DB)
     try:
         a_integrity = aconn.execute("PRAGMA integrity_check").fetchone()[0]
         a_journal = aconn.execute("PRAGMA journal_mode").fetchone()[0]
@@ -7923,6 +7967,7 @@ def run_flow(page, state):
         a_temp_ru = a_temp["ru"] if a_temp else None
     finally:
         aconn.close()
+        BACKUP_CHECK_DB.unlink(missing_ok=True)
     check(
         a_integrity == "ok" and a_journal == "delete" and a_cards == total_cards_now + 1
         and a_temp_ru == temp_ru,
@@ -7941,20 +7986,27 @@ def run_flow(page, state):
         a_settings,
     )
 
-    # --- A corrupt backup file is rejected without touching the live database.
+    # --- Corrupt backups (legacy .db and archive .zip) are rejected without
+    # touching the live database.
     bad_backup = BACKUP_DIR / "kai-backup-20200101-000000.db"
     bad_backup.write_bytes(b"this is not a sqlite database")
-    bad_status, bad_payload = api_error(f"/api/backups/{bad_backup.name}/restore", "POST")
+    bad_zip = BACKUP_DIR / "kai-backup-20200102-000000.zip"
+    bad_zip.write_bytes(b"this is not a zip archive")
+    for corrupt in (bad_backup, bad_zip):
+        bad_status, bad_payload = api_error(f"/api/backups/{corrupt.name}/restore", "POST")
+        check(
+            bad_status == 400 and "повреждена" in bad_payload.get("error", "")
+            and api("/api/settings") == base_blue
+            and len(api("/api/backups")["backups"]) == 4,
+            f"restore API rejects corrupt backup {corrupt.suffix} with 400 and leaves the database unchanged",
+            (bad_status, bad_payload),
+        )
+    for corrupt in (bad_backup, bad_zip):
+        api(f"/api/backups/{corrupt.name}", "DELETE")
     check(
-        bad_status == 400 and "повреждена" in bad_payload.get("error", "")
-        and api("/api/settings") == base_blue,
-        "restore API rejects a corrupt backup with 400 and leaves the database unchanged",
-        (bad_status, bad_payload),
-    )
-    api(f"/api/backups/{bad_backup.name}", "DELETE")
-    check(
-        not bad_backup.exists() and len(api("/api/backups")["backups"]) == 2,
-        "the corrupt probe backup was removed through the API",
+        not bad_backup.exists() and not bad_zip.exists()
+        and len(api("/api/backups")["backups"]) == 2,
+        "the corrupt probe backups were removed through the API",
     )
 
     # --- Delete backups through the confirmation modal (cancel, then confirm).
@@ -9163,9 +9215,9 @@ def focus_settings(page, state):
     nav(page, "settings")
     wait_visible(page, "#settings-form")
     check(
-        page.locator('meta[name="kai-version"]').get_attribute("content") == "1.3.0"
-        and text(page, "#settings-version") == "Kai · версия 1.3.0",
-        "focus[settings]: app version 1.3.0 is shown",
+        page.locator('meta[name="kai-version"]').get_attribute("content") == "1.3.1"
+        and text(page, "#settings-version") == "Kai · версия 1.3.1",
+        "focus[settings]: app version 1.3.1 is shown",
     )
     check(
         page.locator("#settings-save").count() == 0
@@ -9180,9 +9232,9 @@ def focus_settings(page, state):
         page.locator("#set-auto-update").count() == 1
         and not page.locator("#set-auto-update").is_checked()
         and page.locator("#update-panel").count() == 1
-        and text(page, "#update-current") == "1.3.0"
+        and text(page, "#update-current") == "1.3.1"
         and text(page, "#update-platform") == "Windows",
-        "focus[settings]: update panel, auto-update switch off and version 1.3.0 are shown",
+        "focus[settings]: update panel, auto-update switch off and version 1.3.1 are shown",
     )
     page.click("#update-check-btn")
     page.wait_for_function(
@@ -9425,6 +9477,13 @@ def focus_help(page, state):
         ("sha-256", "SHA-256 verification"),
         ("автообновление", "auto-update switch"),
         ("папка data", "user data folder is kept during updates"),
+        ("резервную копию заменяемых файлов", "update rollback backup"),
+        ("прежние файлы автоматически восстанавливаются", "update rollback on failure"),
+        ("файл до 150 мб", "apkg import size limit"),
+        ("аномальные архивы отклоняются", "apkg archive validation"),
+        ("контрольными суммами sha-256", "backup manifest checksums"),
+        ("kai-backup-", "backup archive name"),
+        ("старые копии .db", "legacy .db backups"),
     ):
         check(phrase in help_text, "focus[help]: help explains " + label)
     page.keyboard.press("Escape")
@@ -9523,6 +9582,10 @@ def reset_state_files(remove_fail_shot: bool = True) -> None:
             Path(str(DB) + suffix).unlink()
         except FileNotFoundError:
             pass
+    try:
+        BACKUP_CHECK_DB.unlink()
+    except FileNotFoundError:
+        pass
     for folder in (BACKUP_DIR, EXPORT_DIR):
         if folder.is_dir():
             shutil.rmtree(folder, ignore_errors=True)

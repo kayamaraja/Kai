@@ -325,6 +325,12 @@ class UpdaterLogicTests(unittest.TestCase):
         self.assertIn("Start-Process -FilePath $exe", script)
         self.assertIn(r"D:\Kai app\data\updates\staging-1.3.0\Kai-1.3.0-win64", script)
         self.assertNotIn("D:\\Kai app\\data'", script)
+        self.assertIn("$BackupDir = Join-Path $UpdatesDir ('rollback-'", script)
+        self.assertIn("Restoring previous files from", script)
+        self.assertIn("Rollback completed.", script)
+        self.assertIn("Rollback failed:", script)
+        self.assertIn("keep-backup.txt", script)
+        self.assertIn("if ($Relaunch -and -not $keepBackup)", script)
 
     @unittest.skipUnless(os.name == "nt", "Windows PowerShell is required")
     def test_windows_update_script_replaces_files_and_keeps_data(self):
@@ -373,9 +379,101 @@ class UpdaterLogicTests(unittest.TestCase):
             self.assertEqual((app_dir / "docs" / "notes.txt").read_text(encoding="utf-8"), "new docs")
             self.assertEqual((app_dir / "data" / "app.db").read_bytes(), b"user-db")
             self.assertFalse(staging.exists())
+            self.assertEqual([p.name for p in updates.iterdir() if p.name.startswith("rollback-")], [])
             self.assertIn(version, (updates / "last_update.txt").read_text(encoding="utf-8-sig"))
             log = (updates / "update.log").read_text(encoding="utf-8-sig")
+            self.assertIn("Backup saved to", log)
             self.assertIn("Files replaced successfully", log)
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell is required")
+    def test_windows_update_script_rolls_back_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Kai rollback"
+            app_dir = root
+            updates = app_dir / "data" / "updates"
+            version = "9.9.1"
+            staging = updates / f"staging-{version}"
+            src = staging / f"Kai-{version}-win64"
+            (src / "static" / "js").mkdir(parents=True)
+            (src / "templates").mkdir()
+            (src / "docs").mkdir()
+            (src / "Kai.exe").write_bytes(b"new-exe")
+            (src / "README.md").write_text("new readme", encoding="utf-8")
+            (src / "static" / "js" / "update.js").write_text("new js", encoding="utf-8")
+            (src / "templates" / "index.html").write_text("new index", encoding="utf-8")
+            (src / "docs" / "notes.txt").write_text("new docs", encoding="utf-8")
+            (app_dir / "data").mkdir(parents=True, exist_ok=True)
+            (app_dir / "data" / "app.db").write_bytes(b"user-db")
+            (app_dir / "static" / "js").mkdir(parents=True)
+            (app_dir / "static" / "extra.js").write_text("user extra", encoding="utf-8")
+            (app_dir / "static" / "js" / "update.js").write_text("old js", encoding="utf-8")
+            (app_dir / "Kai.exe").write_bytes(b"old-exe")
+            (app_dir / "README.md").write_text("old readme", encoding="utf-8")
+            # A plain file where the new release has a directory makes the
+            # replacement fail after static/ was already updated.
+            (app_dir / "templates").write_text("old templates file", encoding="utf-8")
+            script = updater.build_windows_update_script(
+                src, app_dir, updates, 999999, "1.3.1", version, relaunch=False
+            )
+            script_path = updater.write_windows_update_script(updates / "apply_update.ps1", script)
+            result = subprocess.run(
+                [
+                    updater.powershell_executable(),
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(script_path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            # Everything the updater touched is rolled back to the old state.
+            self.assertEqual((app_dir / "Kai.exe").read_bytes(), b"old-exe")
+            self.assertEqual((app_dir / "README.md").read_text(encoding="utf-8"), "old readme")
+            self.assertEqual((app_dir / "static" / "js" / "update.js").read_text(encoding="utf-8"), "old js")
+            self.assertEqual((app_dir / "static" / "extra.js").read_text(encoding="utf-8"), "user extra")
+            self.assertTrue((app_dir / "templates").is_file())
+            self.assertEqual((app_dir / "templates").read_text(encoding="utf-8"), "old templates file")
+            self.assertFalse((app_dir / "docs").exists())
+            self.assertEqual((app_dir / "data" / "app.db").read_bytes(), b"user-db")
+            self.assertFalse(staging.exists())
+            self.assertFalse((updates / "last_update.txt").exists())
+            self.assertEqual([p.name for p in updates.iterdir() if p.name.startswith("rollback-")], [])
+            log = (updates / "update.log").read_text(encoding="utf-8-sig")
+            self.assertIn("Backup saved to", log)
+            self.assertIn("Update failed", log)
+            self.assertIn("Rollback completed", log)
+
+    def test_cleanup_old_files_keeps_failed_rollback_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            updates = Path(tmp) / "updates"
+            updates.mkdir()
+            keep_zip = updates / "Kai-9.9.9-win64.zip"
+            keep_zip.write_bytes(b"new")
+            (updates / "old.apk").write_bytes(b"old")
+            (updates / "apply_update.ps1").write_text("old", encoding="utf-8")
+            (updates / "staging-old").mkdir()
+            (updates / "rollback-old").mkdir()
+            keep_dir = updates / "rollback-20260101-000000-123"
+            keep_dir.mkdir()
+            (keep_dir / "keep-backup.txt").write_text("keep", encoding="utf-8")
+            for name in ("update.log", "last_update.txt", "attempt.json"):
+                (updates / name).write_text("{}", encoding="utf-8")
+            service = updater.UpdateService(
+                "1.3.1",
+                platform="windows",
+                can_install=True,
+                updates_dir=updates,
+                app_dir=Path(tmp),
+            )
+            service._cleanup_old_files(keep_zip.name)
+            self.assertEqual(
+                sorted(p.name for p in updates.iterdir()),
+                sorted([keep_zip.name, "update.log", "last_update.txt", "attempt.json", keep_dir.name]),
+            )
 
     def test_context_words_segments_without_flask(self):
         data = context_words.build_word_data(

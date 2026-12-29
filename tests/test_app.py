@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import os
@@ -29,6 +30,8 @@ TMP_ROOT.mkdir(parents=True, exist_ok=True)
 tempfile.tempdir = str(TMP_ROOT)
 
 import app as app_module  # noqa: E402
+import apkg_import  # noqa: E402
+import backup_service  # noqa: E402
 from app import (  # noqa: E402
     ALLOWED_CARD_ORDERS,
     ALLOWED_EXAMPLE_RATES,
@@ -142,6 +145,19 @@ def make_apkg(notes: list[dict], media: dict[str, bytes] | None = None, deck_nam
         return buf.getvalue()
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def unpack_backup_zip(path: Path, dest_dir: Path) -> tuple[dict, Path]:
+    """Return (manifest, extracted app.db path) for a Kai backup archive."""
+    with zipfile.ZipFile(path) as zf:
+        manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        db_path = dest_dir / (path.stem + "-app.db")
+        db_path.write_bytes(zf.read("app.db"))
+    return manifest, db_path
 
 
 class PinyinTests(unittest.TestCase):
@@ -628,6 +644,93 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(res.headers["Location"], "https://xn--80aqe.site/")
         res = self.client.get("/api/overview", base_url="http://xn--80aqe.site")
         self.assertEqual(res.status_code, 200)
+
+    def test_host_and_origin_guard(self):
+        backups_dir = Path(self.app.config["BACKUP_DIR"])
+        # DNS rebinding / unknown hostnames are rejected for reads and writes.
+        for method, path in (("get", "/api/overview"), ("post", "/api/backups")):
+            res = getattr(self.client, method)(path, base_url="http://evil.example")
+            self.assertEqual(res.status_code, 403, (method, path))
+            self.assertIn("недопустимого адреса хоста", res.get_json()["error"])
+        self.assertFalse(backups_dir.exists() and any(backups_dir.iterdir()))
+        # Local test/tool requests without Origin or Referer are allowed.
+        self.assertEqual(self.client.get("/api/overview").status_code, 200)
+        # Same-origin mutations are allowed (www/apex and loopback aliases too).
+        res = self.client.post(
+            "/api/backups",
+            base_url="http://localhost:8765",
+            headers={"Origin": "http://localhost:8765"},
+        )
+        self.assertEqual(res.status_code, 201)
+        res = self.client.post(
+            "/api/backups",
+            base_url="http://127.0.0.1:8765",
+            headers={"Origin": "http://localhost:8765"},
+        )
+        self.assertEqual(res.status_code, 201)
+        res = self.client.post(
+            "/api/backups",
+            base_url="http://xn--80aqe.site",
+            headers={"Origin": "https://www.xn--80aqe.site"},
+        )
+        self.assertEqual(res.status_code, 201)
+        res = self.client.put(
+            "/api/settings",
+            json={"theme": "teal"},
+            base_url="http://localhost",
+            headers={"Referer": "http://localhost/settings"},
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(self.client.put("/api/settings", json={"theme": "violet"}).status_code, 200)
+        # Cross-site mutations are refused for Origin, Referer, null origin and Sec-Fetch-Site.
+        before = {p.name for p in backups_dir.iterdir()}
+        bad_headers = [
+            {"Origin": "http://evil.example"},
+            {"Origin": "null"},
+            {"Origin": "http://localhost:9999"},
+            {"Referer": "http://evil.example/page"},
+            {"Sec-Fetch-Site": "cross-site"},
+        ]
+        for headers in bad_headers:
+            with self.subTest(headers=headers):
+                res = self.client.post(
+                    "/api/backups", base_url="http://localhost:8765", headers=headers
+                )
+                self.assertEqual(res.status_code, 403)
+                self.assertIn("отклон", res.get_json()["error"])
+        self.assertEqual({p.name for p in backups_dir.iterdir()}, before)
+        self.assertEqual(len(before), 3)
+        # Cloudflare Tunnel hosts: quick tunnels and proxied custom domains.
+        res = self.client.get("/api/overview", base_url="https://demo-name.trycloudflare.com")
+        self.assertEqual(res.status_code, 200)
+        res = self.client.post(
+            "/api/backups",
+            base_url="https://demo-name.trycloudflare.com",
+            headers={"Origin": "https://demo-name.trycloudflare.com"},
+        )
+        self.assertEqual(res.status_code, 201)
+        res = self.client.get(
+            "/api/overview", base_url="http://kai.example", headers={"CF-Ray": "abc123"}
+        )
+        self.assertEqual(res.status_code, 200)
+        res = self.client.post(
+            "/api/backups",
+            base_url="http://kai.example",
+            headers={"CF-Ray": "abc123", "Origin": "https://kai.example"},
+        )
+        self.assertEqual(res.status_code, 201)
+        # Custom reverse-proxy hostnames without Cloudflare headers need KAI_ALLOWED_HOSTS.
+        res = self.client.get("/api/overview", base_url="http://kai.example")
+        self.assertEqual(res.status_code, 403)
+        with mock.patch.dict(os.environ, {"KAI_ALLOWED_HOSTS": "kai.example"}):
+            res = self.client.get("/api/overview", base_url="http://kai.example")
+            self.assertEqual(res.status_code, 200)
+            res = self.client.post(
+                "/api/backups",
+                base_url="http://kai.example",
+                headers={"Origin": "http://kai.example"},
+            )
+            self.assertEqual(res.status_code, 201)
 
     # ---- overview & session
     def test_overview_initial(self):
@@ -3954,6 +4057,65 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(len(self.client.get("/api/decks").get_json()["decks"]), BUNDLED_COUNT)
         self.assertEqual(len(self._cards()), 300)
 
+    def test_import_apkg_rejects_oversized_and_anomalous_archives(self):
+        names = ["Hanzi", "Pinyin", "Russian", "Audio", "Example Audio"]
+        blob = make_apkg(
+            [
+                {"names": names, "fields": ["水", "shuǐ", "вода", "[sound:w.mp3]", "[sound:e.mp3]"]},
+                {"names": names, "fields": ["火", "huǒ", "огонь"]},
+                {"names": names, "fields": ["山", "shān", "гора"]},
+            ],
+            media={"w.mp3": b"ID3word", "e.mp3": b"ID3example"},
+            deck_name="Лимиты",
+        )
+        tmp_before = {p.name for p in TMP_ROOT.glob("kai_import_*")}
+        upload_before = {p.name for p in TMP_ROOT.glob("kai_upload_*")}
+        cases = [
+            ("MAX_ZIP_ENTRIES", 2, "слишком много файлов"),
+            ("MAX_ZIP_UNCOMPRESSED_BYTES", 200, "Распакованный размер"),
+            ("MAX_COLLECTION_BYTES", 200, "слишком большая"),
+            ("MAX_COLLECTION_NOTES", 2, "слишком много заметок"),
+            ("MAX_MEDIA_MAP_BYTES", 4, "Слишком большой список медиафайлов"),
+            ("MAX_MEDIA_FILES", 1, "слишком много медиафайлов"),
+            ("MAX_MEDIA_TOTAL_BYTES", 10, "Общий размер медиафайлов"),
+        ]
+        for constant, value, needle in cases:
+            with self.subTest(constant=constant):
+                with mock.patch.object(apkg_import, constant, value):
+                    res = self._import_file(blob, "limits.apkg")
+                self.assertEqual(res.status_code, 400, res.get_data(as_text=True))
+                self.assertIn(needle, res.get_json()["error"])
+        # A zip-bomb style archive: a huge highly-compressible entry plus a
+        # tiny collection; rejected by declared sizes without unpacking.
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("collection.anki2", b"not sqlite")
+            zf.writestr("bomb.bin", b"\x00" * (4 * 1024 * 1024))
+        self.assertLess(len(buf.getvalue()), 64 * 1024)
+        with mock.patch.object(apkg_import, "MAX_ZIP_UNCOMPRESSED_BYTES", 1024 * 1024):
+            res = self._import_file(buf.getvalue(), "bomb.apkg")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("Распакованный размер", res.get_json()["error"])
+        # Too many entries in a real archive.
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("collection.anki2", b"x")
+            for i in range(5):
+                zf.writestr(f"extra-{i}.bin", b"x")
+        with mock.patch.object(apkg_import, "MAX_ZIP_ENTRIES", 4):
+            res = self._import_file(buf.getvalue(), "many.apkg")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("слишком много файлов", res.get_json()["error"])
+        # Oversized upload stream is rejected and its temporary file removed.
+        with mock.patch.object(app_module, "MAX_IMPORT_BYTES", 64):
+            res = self._import_file(b"x" * 128, "big.apkg")
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res.get_json(), {"error": "Файл слишком большой (максимум 150 МБ)."})
+        self.assertEqual(len(self.client.get("/api/decks").get_json()["decks"]), BUNDLED_COUNT)
+        self.assertEqual(len(self._cards()), 300)
+        self.assertEqual({p.name for p in TMP_ROOT.glob("kai_import_*")}, tmp_before)
+        self.assertEqual({p.name for p in TMP_ROOT.glob("kai_upload_*")}, upload_before)
+
     def test_migration_of_old_database_preserves_progress(self):
         old_db = Path(self._tmp.name) / "old.db"
         conn = sqlite3.connect(old_db)
@@ -4771,17 +4933,31 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(created.status_code, 201)
         payload = created.get_json()
         entry = payload["backup"]
-        self.assertRegex(entry["name"], r"^kai-backup-\d{8}-\d{6}\.db$")
+        self.assertRegex(entry["name"], r"^kai-backup-\d{8}-\d{6}\.zip$")
+        self.assertEqual(entry["kind"], "archive")
         self.assertEqual(payload["backups"], [entry])
         self.assertEqual(payload["dir"], str(backups_dir))
         path = backups_dir / entry["name"]
         self.assertTrue(path.is_file())
         self.assertEqual(entry["size"], path.stat().st_size)
-        self.assertGreater(entry["size"], 1_000_000)
+        self.assertGreater(entry["size"], 50_000)
         self.assertIsInstance(entry["created_at"], int)
         self.assertEqual(sorted(p.name for p in backups_dir.iterdir()), [entry["name"]])
 
-        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+        manifest, db_path = unpack_backup_zip(path, Path(self._tmp.name))
+        self.assertEqual(manifest["format"], "kai-backup")
+        self.assertEqual(manifest["version"], 1)
+        self.assertEqual(manifest["app_version"], app_module.APP_VERSION)
+        self.assertTrue(manifest["created_at"].endswith("Z"))
+        self.assertEqual(manifest["database"]["path"], "app.db")
+        self.assertEqual(manifest["database"]["size"], db_path.stat().st_size)
+        self.assertEqual(manifest["database"]["sha256"], sha256_bytes(db_path.read_bytes()))
+        self.assertEqual(manifest["media"], {"count": 0, "size": 0, "files": []})
+        with zipfile.ZipFile(path) as zf:
+            self.assertEqual(sorted(zf.namelist()), ["app.db", "manifest.json"])
+            self.assertIsNone(zf.testzip())
+
+        conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
         try:
             self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(conn.execute("PRAGMA journal_mode").fetchone()[0], "delete")
@@ -4825,7 +5001,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(second.status_code, 201)
         other = second.get_json()["backup"]
         self.assertNotEqual(other["name"], entry["name"])
-        self.assertRegex(other["name"], r"^kai-backup-\d{8}-\d{6}(?:-\d+)?\.db$")
+        self.assertRegex(other["name"], r"^kai-backup-\d{8}-\d{6}(?:-\d+)?\.zip$")
         names = {item["name"] for item in self.client.get("/api/backups").get_json()["backups"]}
         self.assertEqual(names, {entry["name"], other["name"]})
 
@@ -4851,15 +5027,15 @@ class ApiTests(unittest.TestCase):
             exp1 = self.client.post("/api/exports/cards", json={"deck_id": 1}).get_json()["export"]
             exp2 = self.client.post("/api/exports/cards", json={"deck_id": 1}).get_json()["export"]
             exp3 = self.client.post("/api/exports/cards", json={}).get_json()["export"]
-        self.assertEqual(first["name"], "kai-backup-20260102-030405.db")
-        self.assertEqual(second["name"], "kai-backup-20260102-030405-2.db")
+        self.assertEqual(first["name"], "kai-backup-20260102-030405.zip")
+        self.assertEqual(second["name"], "kai-backup-20260102-030405-2.zip")
         self.assertEqual(exp1["name"], "kai-cards-deck-1-20260102-030405.csv")
         self.assertEqual(exp2["name"], "kai-cards-deck-1-20260102-030405-2.csv")
         self.assertEqual(exp3["name"], "kai-cards-all-20260102-030405.csv")
         backups_dir = Path(self.app.config["BACKUP_DIR"])
         self.assertEqual(
             sorted(p.name for p in backups_dir.iterdir()),
-            ["kai-backup-20260102-030405-2.db", "kai-backup-20260102-030405.db"],
+            ["kai-backup-20260102-030405-2.zip", "kai-backup-20260102-030405.zip"],
         )
         exports_dir = Path(self.app.config["EXPORT_DIR"])
         self.assertEqual(
@@ -4912,7 +5088,9 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(body["restored"], backup["name"])
         auto_backup = body["auto_backup"]
         self.assertNotEqual(auto_backup["name"], backup["name"])
-        self.assertRegex(auto_backup["name"], r"^kai-backup-\d{8}-\d{6}(?:-\d+)?\.db$")
+        self.assertRegex(auto_backup["name"], r"^kai-backup-\d{8}-\d{6}(?:-\d+)?\.zip$")
+        self.assertTrue(body["media_restored"])
+        self.assertEqual(body["media_files"], 0)
         self.assertEqual(
             {item["name"] for item in body["backups"]}, {backup["name"], auto_backup["name"]}
         )
@@ -4940,7 +5118,9 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(len(session["queue"]), 3)
 
         # The automatic copy holds the database as it was right before restoring.
-        conn = sqlite3.connect(auto_path.resolve().as_uri() + "?mode=ro", uri=True)
+        auto_manifest, auto_db = unpack_backup_zip(auto_path, Path(self._tmp.name))
+        self.assertEqual(auto_manifest["database"]["sha256"], sha256_bytes(auto_db.read_bytes()))
+        conn = sqlite3.connect(auto_db.resolve().as_uri() + "?mode=ro", uri=True)
         try:
             self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM cards").fetchone()[0], BUNDLED_TOTAL + 2)
@@ -4970,8 +5150,20 @@ class ApiTests(unittest.TestCase):
         alien_conn.close()
         garbage = backups_dir / "kai-backup-20200101-000000.db"
         garbage.write_bytes(b"this is not a sqlite database")
+        tampered = backups_dir / "kai-backup-20200103-000000.zip"
+        with zipfile.ZipFile(good_path) as src_zip, zipfile.ZipFile(tampered, "w") as dst_zip:
+            for info in src_zip.infolist():
+                blob = src_zip.read(info.filename)
+                if info.filename == "app.db" and blob:
+                    blob = blob[:-1] + bytes([blob[-1] ^ 0xFF])
+                dst_zip.writestr(info.filename, blob)
+        no_manifest = backups_dir / "kai-backup-20200104-000000.zip"
+        with zipfile.ZipFile(good_path) as src_zip, zipfile.ZipFile(no_manifest, "w") as dst_zip:
+            dst_zip.writestr("app.db", src_zip.read("app.db"))
+        truncated = backups_dir / "kai-backup-20200105-000000.zip"
+        truncated.write_bytes(good_path.read_bytes()[: max(64, good_path.stat().st_size // 3)])
         before = {item["name"] for item in self.client.get("/api/backups").get_json()["backups"]}
-        for bad in (alien, garbage):
+        for bad in (alien, garbage, tampered, no_manifest, truncated):
             res = self.client.post(f"/api/backups/{bad.name}/restore")
             self.assertEqual(res.status_code, 400, bad.name)
             self.assertIn("повреждена", res.get_json()["error"])
@@ -4980,8 +5172,11 @@ class ApiTests(unittest.TestCase):
             {item["name"] for item in self.client.get("/api/backups").get_json()["backups"]}, before
         )
 
-        # Simulate an older copy that lacks settings keys added by later versions.
-        conn = sqlite3.connect(good_path)
+        # A legacy .db copy from an older version lacks settings keys added later.
+        _manifest, good_db = unpack_backup_zip(good_path, Path(self._tmp.name))
+        legacy_path = backups_dir / "kai-backup-20200106-000000.db"
+        shutil.copyfile(good_db, legacy_path)
+        conn = sqlite3.connect(legacy_path)
         with conn:
             conn.execute(
                 "DELETE FROM settings WHERE key IN ('leech_threshold', 'new_limit', 'review_limit', "
@@ -4989,10 +5184,15 @@ class ApiTests(unittest.TestCase):
                 "'hotkey_undo_stroke', 'hotkey_clear_strokes', 'hotkey_replay_strokes')"
             )
         conn.close()
-        res = self.client.post(f"/api/backups/{good['name']}/restore")
+        listing = {item["name"]: item for item in self.client.get("/api/backups").get_json()["backups"]}
+        self.assertEqual(listing[legacy_path.name]["kind"], "legacy")
+        self.assertEqual(listing[good["name"]]["kind"], "archive")
+        res = self.client.post(f"/api/backups/{legacy_path.name}/restore")
         self.assertEqual(res.status_code, 200)
         body = res.get_json()
         self.assertTrue(body["auto_backup"]["name"].startswith("kai-backup-"))
+        self.assertFalse(body["media_restored"])
+        self.assertEqual(body["media_files"], 0)
         settings = self.client.get("/api/settings").get_json()
         self.assertEqual(settings["theme"], "rose")
         self.assertEqual(settings["font"], "georgia")
@@ -5008,6 +5208,114 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(settings["leech_threshold"], 8)
         self.assertEqual(self.client.get("/api/decks").get_json()["decks"][0]["slug"], "hskstory-hsk1")
         self.assertEqual(self.client.get("/api/overview").get_json()["total_cards"], 300)
+
+    def test_backup_zip_holds_imported_deck_media_and_restores_it(self):
+        names = ["Hanzi", "Pinyin", "Russian", "Audio", "Example Audio"]
+        blob = make_apkg(
+            [{"names": names, "fields": ["你好", "nǐ hǎo", "привет", "[sound:w1.mp3]", "[sound:e1.mp3]"]}],
+            media={"w1.mp3": b"ID3word", "e1.mp3": b"ID3example"},
+            deck_name="Медиа-колода",
+        )
+        res = self._import_file(blob, "media.apkg")
+        self.assertEqual(res.status_code, 201)
+        deck_id = res.get_json()["deck"]["id"]
+        deck_media = DECKS_AUDIO_DIR / str(deck_id)
+        self.assertEqual(sorted(p.name for p in deck_media.iterdir()), ["e-001.mp3", "w-001.mp3"])
+
+        backup = self.client.post("/api/backups").get_json()["backup"]
+        backups_dir = Path(self.app.config["BACKUP_DIR"])
+        backup_path = backups_dir / backup["name"]
+        self.assertRegex(backup["name"], r"^kai-backup-\d{8}-\d{6}\.zip$")
+        manifest, db_path = unpack_backup_zip(backup_path, Path(self._tmp.name))
+        self.assertEqual(manifest["media"]["count"], 2)
+        self.assertGreater(manifest["media"]["size"], 0)
+        entries = {item["path"]: item for item in manifest["media"]["files"]}
+        expected = {
+            f"media/decks/{deck_id}/w-001.mp3": b"ID3word",
+            f"media/decks/{deck_id}/e-001.mp3": b"ID3example",
+        }
+        self.assertEqual(set(entries), set(expected))
+        with zipfile.ZipFile(backup_path) as zf:
+            self.assertIsNone(zf.testzip())
+            for arcname, payload in expected.items():
+                self.assertEqual(zf.read(arcname), payload)
+                self.assertEqual(entries[arcname]["size"], len(payload))
+                self.assertEqual(entries[arcname]["sha256"], sha256_bytes(payload))
+        conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM cards WHERE deck_id = ?", (deck_id,)).fetchone()[0],
+                1,
+            )
+        finally:
+            conn.close()
+
+        # Delete the imported deck (its media folder disappears), leave stale
+        # audio around and change a setting, then restore the archive.
+        self.assertEqual(self.client.delete(f"/api/decks/{deck_id}").status_code, 200)
+        self.assertFalse(deck_media.exists())
+        self.assertEqual(self.client.put("/api/settings", json={"theme": "teal"}).status_code, 200)
+        deck_media.mkdir(parents=True, exist_ok=True)
+        (deck_media / "stale.mp3").write_bytes(b"stale")
+        stray = DECKS_AUDIO_DIR / "999999"
+        stray.mkdir(parents=True, exist_ok=True)
+        (stray / "old.mp3").write_bytes(b"old")
+        self.app.config["AUDIO_FILE_CACHE"]["cached.mp3"] = "cached"
+        try:
+            restored = self.client.post(f"/api/backups/{backup['name']}/restore")
+            self.assertEqual(restored.status_code, 200)
+            body = restored.get_json()
+            self.assertTrue(body["media_restored"])
+            self.assertEqual(body["media_files"], 2)
+            self.assertEqual(self.app.config["AUDIO_FILE_CACHE"], {})
+            self.assertEqual(self.client.get("/api/settings").get_json()["theme"], "violet")
+            self.assertEqual(sorted(p.name for p in deck_media.iterdir()), ["e-001.mp3", "w-001.mp3"])
+            self.assertEqual((deck_media / "w-001.mp3").read_bytes(), b"ID3word")
+            self.assertEqual((deck_media / "e-001.mp3").read_bytes(), b"ID3example")
+            self.assertFalse(stray.exists())
+            decks = {d["id"]: d for d in self.client.get("/api/decks").get_json()["decks"]}
+            self.assertIn(deck_id, decks)
+            self.assertEqual(decks[deck_id]["title"], "Медиа-колода")
+            self.assertEqual(decks[deck_id]["cards_count"], 1)
+            card = self._cards(deck_id=deck_id)[0]
+            self.assertEqual(card["audio"], f"/static/audio/decks/{deck_id}/w-001.mp3")
+            self.assertEqual(self._static_file(card["audio"]).read_bytes(), b"ID3word")
+            self.assertEqual([p.name for p in AUDIO_DIR.glob(".kai-restore*")], [])
+        finally:
+            self._deck_dirs.append(deck_id)
+            shutil.rmtree(stray, ignore_errors=True)
+
+    def test_backup_restore_rolls_back_media_when_database_fails(self):
+        names = ["Hanzi", "Pinyin", "Russian", "Audio"]
+        blob = make_apkg(
+            [{"names": names, "fields": ["水", "shuǐ", "вода", "[sound:w.mp3]"]}],
+            media={"w.mp3": b"ID3keep"},
+            deck_name="Откат",
+        )
+        res = self._import_file(blob, "rollback.apkg")
+        self.assertEqual(res.status_code, 201)
+        deck_id = res.get_json()["deck"]["id"]
+        media_root = DECKS_AUDIO_DIR / str(deck_id)
+        backup_dir = Path(self._tmp.name) / "rollback-backups"
+        conn = sqlite3.connect(self.db_path)
+        try:
+            backup = backup_service.create_backup(conn, backup_dir, DECKS_AUDIO_DIR)
+            manifest, _db = unpack_backup_zip(backup_dir / backup["name"], Path(self._tmp.name))
+            self.assertEqual(manifest["media"]["count"], 1)
+            (media_root / "w-001.mp3").write_bytes(b"changed")
+            (media_root / "new.mp3").write_bytes(b"new")
+            with mock.patch.object(
+                backup_service,
+                "restore_database_backup",
+                side_effect=sqlite3.OperationalError("disk I/O error"),
+            ):
+                with self.assertRaises(sqlite3.OperationalError):
+                    backup_service.restore_backup(conn, backup_dir / backup["name"], DECKS_AUDIO_DIR)
+            self.assertEqual((media_root / "w-001.mp3").read_bytes(), b"changed")
+            self.assertEqual((media_root / "new.mp3").read_bytes(), b"new")
+            self.assertEqual([p.name for p in AUDIO_DIR.glob(".kai-restore*")], [])
+        finally:
+            conn.close()
 
     def test_cards_csv_export_content_and_progress_columns(self):
         self.assertEqual(self.client.put("/api/settings", json={"leech_threshold": 3}).status_code, 200)
