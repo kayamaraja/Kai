@@ -15,11 +15,13 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
+import android.webkit.JavascriptInterface;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
@@ -35,6 +37,8 @@ import android.widget.FrameLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import androidx.core.content.FileProvider;
 
 import com.chaquo.python.PyObject;
 import com.chaquo.python.Python;
@@ -92,6 +96,7 @@ public class MainActivity extends Activity {
     private String pendingDownloadUserAgent;
     private String pendingDownloadContentDisposition;
     private String pendingDownloadMime;
+    private String pendingInstallApk;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -218,6 +223,108 @@ public class MainActivity extends Activity {
                 requestDownload(url, userAgent, contentDisposition, mimetype);
             }
         });
+
+        webView.addJavascriptInterface(new UpdateBridge(), "KaiAndroid");
+    }
+
+    /** JS bridge (window.KaiAndroid) for installing an in-app update APK. */
+    private class UpdateBridge {
+        @JavascriptInterface
+        public void installApk(final String fileName) {
+            mainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (destroyed) {
+                        return;
+                    }
+                    try {
+                        File dir = new File(getFilesDir(), "kai/updates");
+                        File apk = resolveUpdateApk(dir, fileName);
+                        if (apk == null) {
+                            Toast.makeText(MainActivity.this, R.string.update_missing, Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+                            pendingInstallApk = apk.getAbsolutePath();
+                            Toast.makeText(MainActivity.this, R.string.update_permission, Toast.LENGTH_LONG).show();
+                            try {
+                                Intent intent = new Intent(
+                                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                        Uri.parse("package:" + getPackageName()));
+                                startActivity(intent);
+                            } catch (ActivityNotFoundException e) {
+                                Log.e(TAG, "Cannot open install permission settings", e);
+                            }
+                            return;
+                        }
+                        startApkInstaller(apk);
+                    } catch (Exception e) {
+                        Log.e(TAG, "Cannot install update APK", e);
+                        Toast.makeText(MainActivity.this, R.string.update_failed, Toast.LENGTH_LONG).show();
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openUrl(final String url) {
+            mainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (destroyed || url == null) {
+                        return;
+                    }
+                    if (url.startsWith("https://") || url.startsWith("http://")) {
+                        openExternal(Uri.parse(url));
+                    }
+                }
+            });
+        }
+    }
+
+    private static File resolveUpdateApk(File dir, String fileName) {
+        if (dir == null || !dir.isDirectory()) {
+            return null;
+        }
+        if (fileName != null) {
+            String name = fileName.trim();
+            boolean safe = !name.isEmpty()
+                    && !name.contains("/")
+                    && !name.contains("\\")
+                    && !name.contains("..")
+                    && name.toLowerCase(Locale.ROOT).endsWith(".apk");
+            if (safe) {
+                File direct = new File(dir, name);
+                if (direct.isFile()) {
+                    return direct;
+                }
+            }
+        }
+        File[] files = dir.listFiles();
+        File newest = null;
+        if (files != null) {
+            for (File file : files) {
+                if (file.isFile()
+                        && file.getName().toLowerCase(Locale.ROOT).endsWith(".apk")
+                        && (newest == null || file.lastModified() > newest.lastModified())) {
+                    newest = file;
+                }
+            }
+        }
+        return newest;
+    }
+
+    private void startApkInstaller(File apk) {
+        Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", apk);
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setDataAndType(uri, "application/vnd.android.package-archive");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivity(intent);
+        } catch (ActivityNotFoundException e) {
+            Log.e(TAG, "No package installer available", e);
+            Toast.makeText(this, R.string.update_failed, Toast.LENGTH_LONG).show();
+        }
     }
 
     private void startKai() {
@@ -583,6 +690,22 @@ public class MainActivity extends Activity {
         super.onResume();
         if (webView != null) {
             webView.onResume();
+        }
+        if (pendingInstallApk != null && !destroyed) {
+            boolean allowed = Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls();
+            if (allowed) {
+                String path = pendingInstallApk;
+                pendingInstallApk = null;
+                File apk = new File(path);
+                if (apk.isFile()) {
+                    try {
+                        startApkInstaller(apk);
+                    } catch (Exception e) {
+                        Log.e(TAG, "Cannot install update APK after permission", e);
+                        Toast.makeText(this, R.string.update_failed, Toast.LENGTH_LONG).show();
+                    }
+                }
+            }
         }
     }
 

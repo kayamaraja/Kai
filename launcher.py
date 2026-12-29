@@ -22,7 +22,9 @@ import os
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
+import webbrowser
 from pathlib import Path
 
 ROOT = (
@@ -134,6 +136,41 @@ def webview_debug_port() -> int | None:
     return None
 
 
+class LauncherApi:
+    """Methods exposed to the page as ``window.pywebview.api``."""
+
+    def __init__(self) -> None:
+        self._window = None
+
+    def attach(self, window) -> None:
+        self._window = window
+
+    def quit_for_update(self) -> bool:
+        """Close the window so the update script can replace files and relaunch Kai."""
+        window = self._window
+        if window is None:
+            return False
+        log.info("Update install requested from UI; closing window for restart")
+        try:
+            window.destroy()
+        except Exception:  # noqa: BLE001
+            log.exception("Cannot close window for update")
+            return False
+        return True
+
+    def open_external(self, url: str) -> bool:
+        """Open an http(s) link (for example the GitHub release) in the system browser."""
+        parsed = urllib.parse.urlparse(str(url or ""))
+        if parsed.scheme not in ("http", "https"):
+            return False
+        try:
+            webbrowser.open(str(url))
+            return True
+        except Exception:  # noqa: BLE001
+            log.exception("Cannot open external URL %r", url)
+            return False
+
+
 def run_webview(url: str) -> None:
     import webview
 
@@ -141,7 +178,8 @@ def run_webview(url: str) -> None:
     if debug_port is not None:
         webview.settings["REMOTE_DEBUGGING_PORT"] = debug_port
     WEBVIEW_PROFILE.mkdir(parents=True, exist_ok=True)
-    webview.create_window(
+    api = LauncherApi()
+    window = webview.create_window(
         "Kai",
         url,
         width=1320,
@@ -150,7 +188,9 @@ def run_webview(url: str) -> None:
         resizable=True,
         background_color="#1e1e1e",
         text_select=True,
+        js_api=api,
     )
+    api.attach(window)
     start_kwargs: dict[str, object] = {
         "gui": "edgechromium",
         "private_mode": False,

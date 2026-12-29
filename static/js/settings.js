@@ -20,6 +20,7 @@
     example_rate: 0.75,
     context_spoiler: false,
     context_spoiler_pinyin: false,
+    auto_update: false,
     new_limit: 0,
     review_limit: 0,
     leech_threshold: 8,
@@ -139,6 +140,7 @@
       example_rate: savedRate.value,
       context_spoiler: settings.context_spoiler === true,
       context_spoiler_pinyin: settings.context_spoiler_pinyin === true,
+      auto_update: settings.auto_update === true,
       new_limit: intOption(settings.new_limit, DEFAULTS.new_limit, 0, LIMIT_MAX),
       review_limit: intOption(settings.review_limit, DEFAULTS.review_limit, 0, LIMIT_MAX),
       leech_threshold: intOption(settings.leech_threshold, DEFAULTS.leech_threshold, LEECH_MIN, LEECH_MAX),
@@ -240,6 +242,13 @@
               '<input id="set-leech-threshold" class="num-input" type="number" inputmode="numeric" min="1" max="99" step="1" autocomplete="off" aria-label="Порог трудных карточек" value="' + pending.leech_threshold + '">' +
             "</div>" +
           "</div>" +
+          '<div class="settings-heading">Обновления</div>' +
+          '<div class="setting-row">' +
+            '<label class="setting-label" for="set-auto-update">Автообновление<span class="setting-hint">При запуске проверять, скачивать и устанавливать новую версию Kai (в приложении для Windows и Android)</span></label>' +
+            '<div class="setting-control">' +
+              '<input id="set-auto-update" class="switch-input" type="checkbox" role="switch" aria-label="Автоматически устанавливать обновления"' + (pending.auto_update ? " checked" : "") + ">" +
+            "</div>" +
+          "</div>" +
           '<div class="settings-heading">Горячие клавиши</div>' +
           HOTKEYS.map((item) =>
             '<div class="setting-row hotkey-field" data-key="' + esc(item.key) + '">' +
@@ -254,6 +263,20 @@
             '<span class="settings-auto-note" id="settings-auto-note">Изменения сохраняются автоматически</span>' +
           "</div>" +
         "</form>" +
+        '<section class="data-panel panel update-panel" id="update-panel" aria-labelledby="update-title">' +
+          '<div class="data-panel-head">' +
+            "<div>" +
+              '<h2 id="update-title">Обновление приложения</h2>' +
+              '<p class="data-panel-note">Текущая версия: <b id="update-current"></b> · <span id="update-platform"></span>. Обновление скачивается с GitHub и проверяется по контрольной сумме SHA-256; база, прогресс и настройки сохраняются.</p>' +
+            "</div>" +
+            '<button type="button" class="btn btn-secondary btn-sm" id="update-check-btn">Проверить обновления</button>' +
+          "</div>" +
+          '<div class="update-status" id="update-status" role="status" aria-live="polite"></div>' +
+          '<div class="update-progress" id="update-progress" hidden><div class="update-progress-bar" id="update-progress-bar"></div></div>' +
+          '<div class="update-progress-meta" id="update-progress-text" hidden></div>' +
+          '<div class="data-message" id="update-message" role="alert" hidden></div>' +
+          '<div class="update-actions" id="update-actions"></div>' +
+        "</section>" +
         '<div class="settings-heading">Данные</div>' +
         '<section class="data-panel panel" id="backup-panel" aria-labelledby="backup-title">' +
           '<div class="data-panel-head">' +
@@ -299,6 +322,7 @@
     const rateSelect = $("#set-example-rate", view);
     const spoilerToggle = $("#set-context-spoiler", view);
     const pinyinSpoilerToggle = $("#set-context-spoiler-pinyin", view);
+    const autoUpdateToggle = $("#set-auto-update", view);
     const newLimitInput = $("#set-new-limit", view);
     const reviewLimitInput = $("#set-review-limit", view);
     const leechInput = $("#set-leech-threshold", view);
@@ -570,6 +594,7 @@
       rateSelect.value = String(pending.example_rate);
       spoilerToggle.checked = pending.context_spoiler === true;
       pinyinSpoilerToggle.checked = pending.context_spoiler_pinyin === true;
+      if (autoUpdateToggle) autoUpdateToggle.checked = pending.auto_update === true;
       newLimitInput.value = String(pending.new_limit);
       reviewLimitInput.value = String(pending.review_limit);
       leechInput.value = String(pending.leech_threshold);
@@ -588,6 +613,7 @@
       pending.example_rate = rateOption(res.example_rate).value;
       pending.context_spoiler = res.context_spoiler === true;
       pending.context_spoiler_pinyin = res.context_spoiler_pinyin === true;
+      pending.auto_update = res.auto_update === true;
       pending.new_limit = intOption(res.new_limit, DEFAULTS.new_limit, 0, LIMIT_MAX);
       pending.review_limit = intOption(res.review_limit, DEFAULTS.review_limit, 0, LIMIT_MAX);
       pending.leech_threshold = intOption(res.leech_threshold, DEFAULTS.leech_threshold, LEECH_MIN, LEECH_MAX);
@@ -604,6 +630,7 @@
         example_rate: pending.example_rate,
         context_spoiler: pending.context_spoiler === true,
         context_spoiler_pinyin: pending.context_spoiler_pinyin === true,
+        auto_update: pending.auto_update === true,
         new_limit: pending.new_limit,
         review_limit: pending.review_limit,
         leech_threshold: pending.leech_threshold,
@@ -747,6 +774,14 @@
       });
     }
 
+    if (autoUpdateToggle) {
+      autoUpdateToggle.addEventListener("change", () => {
+        pending.auto_update = !!autoUpdateToggle.checked;
+        markEdited();
+        scheduleSave(0);
+      });
+    }
+
     [newLimitInput, reviewLimitInput, leechInput].forEach((input) => {
       input.addEventListener("input", () => {
         if (!input) return;
@@ -818,6 +853,7 @@
         pending.example_rate = DEFAULTS.example_rate;
         pending.context_spoiler = DEFAULTS.context_spoiler;
         pending.context_spoiler_pinyin = DEFAULTS.context_spoiler_pinyin;
+        pending.auto_update = DEFAULTS.auto_update;
         pending.new_limit = DEFAULTS.new_limit;
         pending.review_limit = DEFAULTS.review_limit;
         pending.leech_threshold = DEFAULTS.leech_threshold;
@@ -931,6 +967,7 @@
     renderExportDecks();
     renderBackups();
     renderExports();
+    if (HD.update && typeof HD.update.attachPanel === "function") HD.update.attachPanel();
     if (initialNotice) setDataMessage(backupMessage, initialNotice, "ok");
 
     refreshPreview();

@@ -3422,3 +3422,125 @@ table.cards-table {
   font-size: 12px;
   text-align: center;
 }
+
+/* ------------------------------------------------------------------ updates */
+
+.data-message.is-warn {
+  border-color: var(--warn-border);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.update-panel { margin-top: 12px; }
+.update-status {
+  margin-top: 12px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.update-progress {
+  margin-top: 10px;
+  height: 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: #1a1a1a;
+  overflow: hidden;
+}
+.update-progress[hidden] { display: none; }
+.update-progress-bar {
+  width: 0%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-hover));
+  transition: width 0.2s ease;
+}
+.update-progress-meta {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.update-progress-meta[hidden] { display: none; }
+.update-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.update-actions:empty { display: none; }
+.update-actions .btn { text-decoration: none; }
+.update-meta {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.update-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(10, 10, 10, 0.78);
+  backdrop-filter: blur(3px);
+}
+.update-overlay[hidden] { display: none; }
+.update-overlay-card {
+  width: min(430px, 100%);
+  padding: 24px 22px 20px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  text-align: center;
+}
+.update-overlay-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 46px;
+  margin: 0 auto 12px;
+  border: 1px solid var(--accent-border);
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.update-overlay-mark svg {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.update-overlay-card h2 {
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+.update-overlay-text {
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.update-overlay-card .data-message { text-align: left; }
+.update-overlay-actions {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+.update-overlay-actions:empty { display: none; }
+@media (max-width: 520px) {
+  .update-actions .btn { flex: 1 1 auto; }
+  .update-overlay-card { padding: 20px 16px 16px; }
+  .update-overlay-actions { flex-direction: column; }
+  .update-overlay-actions .btn { width: 100%; }
+}

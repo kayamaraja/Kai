@@ -1,0 +1,221 @@
+"""User settings: defaults, validation and SQLite persistence.
+
+Kept separate from the Flask routes in ``app.py`` so the settings schema and
+hotkey rules can be changed and tested without touching the HTTP layer.
+"""
+from __future__ import annotations
+
+import sqlite3
+from typing import Any
+
+ALLOWED_FONTS = (
+    "bahnschrift",
+    "segoe",
+    "calibri",
+    "candara",
+    "corbel",
+    "franklin",
+    "trebuchet",
+    "verdana",
+    "tahoma",
+    "arial",
+    "georgia",
+    "palatino",
+    "consolas",
+    "lucida",
+)
+ALLOWED_THEMES = ("violet", "blue", "teal", "green", "rose", "amber")
+ALLOWED_EXAMPLE_RATES = (0.5, 0.75, 1.0)
+ALLOWED_CARD_ORDERS = ("random", "forward", "reverse")
+DAILY_LIMIT_MAX = 9999
+LEECH_THRESHOLD_MIN = 1
+LEECH_THRESHOLD_MAX = 99
+
+# Every training action with its own button has a rebindable keyboard shortcut.
+# Values are canonical strings such as "q", "backspace" or "ctrl+z".
+HOTKEY_LABELS: tuple[tuple[str, str], ...] = (
+    ("hotkey_again", "Снова"),
+    ("hotkey_good", "Хорошо"),
+    ("hotkey_word", "Прослушать слово"),
+    ("hotkey_sentence", "Прослушать предложение"),
+    ("hotkey_undo_rating", "Отменить оценку"),
+    ("hotkey_hint", "Подсказка Writing"),
+    ("hotkey_undo_stroke", "Отменить последний штрих Writing"),
+    ("hotkey_clear_strokes", "Очистить все клетки Writing"),
+    ("hotkey_replay_strokes", "Повторить порядок черт Writing"),
+)
+HOTKEY_MODIFIERS = ("ctrl", "alt", "shift")
+HOTKEY_NAMED_KEYS = ("backspace", "delete", "insert", "home", "end", "pageup", "pagedown") + tuple(
+    f"f{i}" for i in range(1, 13)
+)
+HOTKEY_FALLBACKS = (
+    "t", "s", "g", "f", "k", "l", "y", "u", "i", "o", "p", "b", "v", "c",
+    "n", "m", "x", "j", "w", "a", "d", "h", "q", "e", "r", "z",
+)
+DEFAULT_SETTINGS: dict[str, Any] = {
+    "theme": "violet",
+    "font": "bahnschrift",
+    "hotkey_again": "q",
+    "hotkey_good": "e",
+    "hotkey_word": "r",
+    "hotkey_sentence": "t",
+    "hotkey_undo_rating": "ctrl+z",
+    "hotkey_hint": "h",
+    "hotkey_undo_stroke": "backspace",
+    "hotkey_clear_strokes": "delete",
+    "hotkey_replay_strokes": "p",
+    "card_order": "random",
+    "example_rate": 0.75,
+    "context_spoiler": False,
+    "context_spoiler_pinyin": False,
+    "auto_update": False,
+    "new_limit": 0,
+    "review_limit": 0,
+    "leech_threshold": 8,
+}
+SETTING_KEYS = tuple(DEFAULT_SETTINGS)
+
+
+def canonical_hotkey(value: Any) -> str | None:
+    """Return the canonical hotkey string or None if it cannot be bound.
+
+    A hotkey is either one printable non-space character, a named editing key
+    (Backspace, Delete, Insert, Home, End, PageUp, PageDown) or one of those
+    keys combined with Ctrl, Alt and/or Shift in that canonical order, e.g.
+    ``"ctrl+z"`` or ``"shift+backspace"``.
+    """
+    if not isinstance(value, str):
+        return None
+    raw = value.strip().lower()
+    if not raw:
+        return None
+    if raw in HOTKEY_NAMED_KEYS:
+        return raw
+    if len(raw) == 1:
+        if raw == "+" or raw.isspace() or ord(raw) < 33:
+            return None
+        return raw
+    if "+" not in raw:
+        return None
+    parts = [part.strip() for part in raw.split("+")]
+    if len(parts) < 2 or any(not part for part in parts):
+        return None
+    modifiers = parts[:-1]
+    key = parts[-1]
+    if any(mod not in HOTKEY_MODIFIERS for mod in modifiers):
+        return None
+    if len(set(modifiers)) != len(modifiers):
+        return None
+    if key not in HOTKEY_NAMED_KEYS:
+        if len(key) != 1 or key == "+" or key.isspace() or ord(key) < 33:
+            return None
+    ordered = [mod for mod in HOTKEY_MODIFIERS if mod in modifiers]
+    return "+".join(ordered + [key])
+
+
+def parse_int_setting(value: Any, minimum: int, maximum: int) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if value < minimum or value > maximum:
+        return None
+    return value
+
+
+def validate_hotkey(value: Any, label: str) -> tuple[str | None, str | None]:
+    if not isinstance(value, str):
+        return None, f"{label}: нужна одна клавиша или сочетание клавиш."
+    key = canonical_hotkey(value)
+    if key is None:
+        return None, f"{label}: назначьте клавишу или сочетание клавиш (например, Q, Backspace или Ctrl+Z)."
+    return key, None
+
+
+def _bool_setting(raw: dict[str, str], key: str) -> bool:
+    return str(raw.get(key, DEFAULT_SETTINGS[key])).strip().lower() in ("1", "true", "yes", "on")
+
+
+def load_settings(conn: sqlite3.Connection) -> dict[str, Any]:
+    raw = {row["key"]: row["value"] for row in conn.execute("SELECT key, value FROM settings")}
+    theme = str(raw.get("theme", DEFAULT_SETTINGS["theme"])).strip().lower()
+    if theme not in ALLOWED_THEMES:
+        theme = DEFAULT_SETTINGS["theme"]
+    font = str(raw.get("font", DEFAULT_SETTINGS["font"])).strip().lower()
+    if font not in ALLOWED_FONTS:
+        font = DEFAULT_SETTINGS["font"]
+    card_order = str(raw.get("card_order", DEFAULT_SETTINGS["card_order"])).strip().lower()
+    if card_order not in ALLOWED_CARD_ORDERS:
+        card_order = DEFAULT_SETTINGS["card_order"]
+    try:
+        example_rate = float(raw.get("example_rate", DEFAULT_SETTINGS["example_rate"]))
+    except (TypeError, ValueError):
+        example_rate = DEFAULT_SETTINGS["example_rate"]
+    if not any(abs(example_rate - rate) < 1e-6 for rate in ALLOWED_EXAMPLE_RATES):
+        example_rate = DEFAULT_SETTINGS["example_rate"]
+    context_spoiler = _bool_setting(raw, "context_spoiler")
+    context_spoiler_pinyin = _bool_setting(raw, "context_spoiler_pinyin")
+    auto_update = _bool_setting(raw, "auto_update")
+    try:
+        new_limit = int(raw.get("new_limit", DEFAULT_SETTINGS["new_limit"]))
+    except (TypeError, ValueError):
+        new_limit = DEFAULT_SETTINGS["new_limit"]
+    if not 0 <= new_limit <= DAILY_LIMIT_MAX:
+        new_limit = DEFAULT_SETTINGS["new_limit"]
+    try:
+        review_limit = int(raw.get("review_limit", DEFAULT_SETTINGS["review_limit"]))
+    except (TypeError, ValueError):
+        review_limit = DEFAULT_SETTINGS["review_limit"]
+    if not 0 <= review_limit <= DAILY_LIMIT_MAX:
+        review_limit = DEFAULT_SETTINGS["review_limit"]
+    try:
+        leech_threshold = int(raw.get("leech_threshold", DEFAULT_SETTINGS["leech_threshold"]))
+    except (TypeError, ValueError):
+        leech_threshold = DEFAULT_SETTINGS["leech_threshold"]
+    if not LEECH_THRESHOLD_MIN <= leech_threshold <= LEECH_THRESHOLD_MAX:
+        leech_threshold = DEFAULT_SETTINGS["leech_threshold"]
+    hotkeys: dict[str, str] = {}
+    taken: set[str] = set()
+    # New hotkey settings arrived in later versions; older databases and
+    # backups have no rows for them (or old bindings may collide with a new
+    # default). Fill each missing/invalid slot with its default or a free key.
+    for setting_key, _label in HOTKEY_LABELS:
+        raw_value = raw.get(setting_key)
+        candidate = canonical_hotkey(raw_value) if raw_value is not None else None
+        if candidate is None or candidate in taken:
+            default = DEFAULT_SETTINGS[setting_key]
+            if default not in taken:
+                candidate = default
+            else:
+                candidate = next(
+                    (key for key in HOTKEY_FALLBACKS if key not in taken),
+                    default,
+                )
+        hotkeys[setting_key] = candidate
+        taken.add(candidate)
+    return {
+        "theme": theme,
+        "font": font,
+        "hotkey_again": hotkeys["hotkey_again"],
+        "hotkey_good": hotkeys["hotkey_good"],
+        "hotkey_word": hotkeys["hotkey_word"],
+        "hotkey_sentence": hotkeys["hotkey_sentence"],
+        "hotkey_undo_rating": hotkeys["hotkey_undo_rating"],
+        "hotkey_hint": hotkeys["hotkey_hint"],
+        "hotkey_undo_stroke": hotkeys["hotkey_undo_stroke"],
+        "hotkey_clear_strokes": hotkeys["hotkey_clear_strokes"],
+        "hotkey_replay_strokes": hotkeys["hotkey_replay_strokes"],
+        "card_order": card_order,
+        "example_rate": example_rate,
+        "context_spoiler": context_spoiler,
+        "context_spoiler_pinyin": context_spoiler_pinyin,
+        "auto_update": auto_update,
+        "new_limit": new_limit,
+        "review_limit": review_limit,
+        "leech_threshold": leech_threshold,
+    }
+
+
+def save_setting(conn: sqlite3.Connection, key: str, value: Any) -> None:
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, str(value)),
+    )

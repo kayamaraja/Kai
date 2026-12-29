@@ -32,6 +32,14 @@ from flask import Flask, Response, current_app, g, has_app_context, jsonify, red
 from flask.config import Config
 
 from apkg_import import ApkgError, parse_apkg
+from context_words import (
+    CJK_ANY_RE,
+    CJK_RE,
+    UNKNOWN_CHAR_COST,
+    WORD_JOIN_COST,
+    build_word_data,
+    segment_context_words as _segment_context_words,
+)
 from kai_dictionary import load_extra_words, load_word_costs
 from kai_seed_data import (
     load_extra_seeds,
@@ -45,6 +53,23 @@ from pinyin_utils import (
     numeric_pinyin_to_marks,
     pinyin_plain,
 )
+from settings_store import (
+    ALLOWED_CARD_ORDERS,
+    ALLOWED_EXAMPLE_RATES,
+    ALLOWED_FONTS,
+    ALLOWED_THEMES,
+    DAILY_LIMIT_MAX,
+    DEFAULT_SETTINGS,
+    HOTKEY_LABELS,
+    LEECH_THRESHOLD_MAX,
+    LEECH_THRESHOLD_MIN,
+    SETTING_KEYS,
+    canonical_hotkey,
+    load_settings,
+    parse_int_setting,
+    save_setting,
+    validate_hotkey,
+)
 from srs import (
     AGAIN,
     GOOD,
@@ -54,6 +79,7 @@ from srs import (
     apply_review,
     preview as srs_preview,
 )
+from updater import UpdateError, UpdateService
 
 # In a PyInstaller one-file build only code and libraries live inside the
 # bundle; templates, static files, audio and the database stay next to
@@ -70,7 +96,7 @@ BASE_DIR = (
         else Path(__file__).resolve().parent
     )
 )
-APP_VERSION = (os.environ.get("KAI_VERSION") or "1.2.3").strip()
+APP_VERSION = (os.environ.get("KAI_VERSION") or "1.3.0").strip()
 DATA_DIR = BASE_DIR / "data"
 DEFAULT_DB = DATA_DIR / "app.db"
 VENDOR_DIR = BASE_DIR / "static" / "vendor"
@@ -83,113 +109,10 @@ COMPONENTS_PATH = VENDOR_DIR / "components.json"
 HW_CDN = "https://cdn.jsdelivr.net/npm/hanzi-writer-data@2.0/{}.json"
 MAX_IMPORT_BYTES = 150 * 1024 * 1024
 
-ALLOWED_FONTS = (
-    "bahnschrift",
-    "segoe",
-    "calibri",
-    "candara",
-    "corbel",
-    "franklin",
-    "trebuchet",
-    "verdana",
-    "tahoma",
-    "arial",
-    "georgia",
-    "palatino",
-    "consolas",
-    "lucida",
-)
-ALLOWED_THEMES = ("violet", "blue", "teal", "green", "rose", "amber")
-ALLOWED_EXAMPLE_RATES = (0.5, 0.75, 1.0)
-# Every training action with its own button has a rebindable keyboard shortcut.
-# Values are canonical strings such as "q", "backspace" or "ctrl+z".
-HOTKEY_LABELS: tuple[tuple[str, str], ...] = (
-    ("hotkey_again", "Снова"),
-    ("hotkey_good", "Хорошо"),
-    ("hotkey_word", "Прослушать слово"),
-    ("hotkey_sentence", "Прослушать предложение"),
-    ("hotkey_undo_rating", "Отменить оценку"),
-    ("hotkey_hint", "Подсказка Writing"),
-    ("hotkey_undo_stroke", "Отменить последний штрих Writing"),
-    ("hotkey_clear_strokes", "Очистить все клетки Writing"),
-    ("hotkey_replay_strokes", "Повторить порядок черт Writing"),
-)
-HOTKEY_MODIFIERS = ("ctrl", "alt", "shift")
-HOTKEY_NAMED_KEYS = ("backspace", "delete", "insert", "home", "end", "pageup", "pagedown") + tuple(
-    f"f{i}" for i in range(1, 13)
-)
-HOTKEY_FALLBACKS = (
-    "t", "s", "g", "f", "k", "l", "y", "u", "i", "o", "p", "b", "v", "c",
-    "n", "m", "x", "j", "w", "a", "d", "h", "q", "e", "r", "z",
-)
-DEFAULT_SETTINGS: dict[str, Any] = {
-    "theme": "violet",
-    "font": "bahnschrift",
-    "hotkey_again": "q",
-    "hotkey_good": "e",
-    "hotkey_word": "r",
-    "hotkey_sentence": "t",
-    "hotkey_undo_rating": "ctrl+z",
-    "hotkey_hint": "h",
-    "hotkey_undo_stroke": "backspace",
-    "hotkey_clear_strokes": "delete",
-    "hotkey_replay_strokes": "p",
-    "card_order": "random",
-    "example_rate": 0.75,
-    "context_spoiler": False,
-    "context_spoiler_pinyin": False,
-    "new_limit": 0,
-    "review_limit": 0,
-    "leech_threshold": 8,
-}
-SETTING_KEYS = tuple(DEFAULT_SETTINGS)
-ALLOWED_CARD_ORDERS = ("random", "forward", "reverse")
-DAILY_LIMIT_MAX = 9999
-LEECH_THRESHOLD_MIN = 1
-LEECH_THRESHOLD_MAX = 99
 PROGRESS_MODES = ("writing", "anki")
-CJK_RE = re.compile(r"^[\u3400-\u4dbf\u4e00-\u9fff]+$")
-CJK_ANY_RE = re.compile(r"[\u3400-\u9fff]")
 PINYIN_CHARS_RE = re.compile(
     r"^[A-Za-züÜāáǎàōóǒòēéěèīíǐìūúǔùǖǘǚǜńňǹḿ\s'’\-]+$"
 )
-
-
-def canonical_hotkey(value: Any) -> str | None:
-    """Return the canonical hotkey string or None if it cannot be bound.
-
-    A hotkey is either one printable non-space character, a named editing key
-    (Backspace, Delete, Insert, Home, End, PageUp, PageDown) or one of those
-    keys combined with Ctrl, Alt and/or Shift in that canonical order, e.g.
-    ``"ctrl+z"`` or ``"shift+backspace"``.
-    """
-    if not isinstance(value, str):
-        return None
-    raw = value.strip().lower()
-    if not raw:
-        return None
-    if raw in HOTKEY_NAMED_KEYS:
-        return raw
-    if len(raw) == 1:
-        if raw == "+" or raw.isspace() or ord(raw) < 33:
-            return None
-        return raw
-    if "+" not in raw:
-        return None
-    parts = [part.strip() for part in raw.split("+")]
-    if len(parts) < 2 or any(not part for part in parts):
-        return None
-    modifiers = parts[:-1]
-    key = parts[-1]
-    if any(mod not in HOTKEY_MODIFIERS for mod in modifiers):
-        return None
-    if len(set(modifiers)) != len(modifiers):
-        return None
-    if key not in HOTKEY_NAMED_KEYS:
-        if len(key) != 1 or key == "+" or key.isspace() or ord(key) < 33:
-            return None
-    ordered = [mod for mod in HOTKEY_MODIFIERS if mod in modifiers]
-    return "+".join(ordered + [key])
 
 
 SCHEMA = """
@@ -685,98 +608,6 @@ def close_db(_exc: BaseException | None = None) -> None:
     conn = g.pop("db", None)
     if conn is not None:
         conn.close()
-
-
-def load_settings(conn: sqlite3.Connection) -> dict[str, Any]:
-    raw = {row["key"]: row["value"] for row in conn.execute("SELECT key, value FROM settings")}
-    theme = str(raw.get("theme", DEFAULT_SETTINGS["theme"])).strip().lower()
-    if theme not in ALLOWED_THEMES:
-        theme = DEFAULT_SETTINGS["theme"]
-    font = str(raw.get("font", DEFAULT_SETTINGS["font"])).strip().lower()
-    if font not in ALLOWED_FONTS:
-        font = DEFAULT_SETTINGS["font"]
-    card_order = str(raw.get("card_order", DEFAULT_SETTINGS["card_order"])).strip().lower()
-    if card_order not in ALLOWED_CARD_ORDERS:
-        card_order = DEFAULT_SETTINGS["card_order"]
-    try:
-        example_rate = float(raw.get("example_rate", DEFAULT_SETTINGS["example_rate"]))
-    except (TypeError, ValueError):
-        example_rate = DEFAULT_SETTINGS["example_rate"]
-    if not any(abs(example_rate - rate) < 1e-6 for rate in ALLOWED_EXAMPLE_RATES):
-        example_rate = DEFAULT_SETTINGS["example_rate"]
-    context_spoiler = str(raw.get("context_spoiler", DEFAULT_SETTINGS["context_spoiler"])).strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
-    context_spoiler_pinyin = str(
-        raw.get("context_spoiler_pinyin", DEFAULT_SETTINGS["context_spoiler_pinyin"])
-    ).strip().lower() in ("1", "true", "yes", "on")
-    try:
-        new_limit = int(raw.get("new_limit", DEFAULT_SETTINGS["new_limit"]))
-    except (TypeError, ValueError):
-        new_limit = DEFAULT_SETTINGS["new_limit"]
-    if not 0 <= new_limit <= DAILY_LIMIT_MAX:
-        new_limit = DEFAULT_SETTINGS["new_limit"]
-    try:
-        review_limit = int(raw.get("review_limit", DEFAULT_SETTINGS["review_limit"]))
-    except (TypeError, ValueError):
-        review_limit = DEFAULT_SETTINGS["review_limit"]
-    if not 0 <= review_limit <= DAILY_LIMIT_MAX:
-        review_limit = DEFAULT_SETTINGS["review_limit"]
-    try:
-        leech_threshold = int(raw.get("leech_threshold", DEFAULT_SETTINGS["leech_threshold"]))
-    except (TypeError, ValueError):
-        leech_threshold = DEFAULT_SETTINGS["leech_threshold"]
-    if not LEECH_THRESHOLD_MIN <= leech_threshold <= LEECH_THRESHOLD_MAX:
-        leech_threshold = DEFAULT_SETTINGS["leech_threshold"]
-    hotkeys: dict[str, str] = {}
-    taken: set[str] = set()
-    # New hotkey settings arrived in later versions; older databases and
-    # backups have no rows for them (or old bindings may collide with a new
-    # default). Fill each missing/invalid slot with its default or a free key.
-    for setting_key, _label in HOTKEY_LABELS:
-        raw_value = raw.get(setting_key)
-        candidate = canonical_hotkey(raw_value) if raw_value is not None else None
-        if candidate is None or candidate in taken:
-            default = DEFAULT_SETTINGS[setting_key]
-            if default not in taken:
-                candidate = default
-            else:
-                candidate = next(
-                    (key for key in HOTKEY_FALLBACKS if key not in taken),
-                    default,
-                )
-        hotkeys[setting_key] = candidate
-        taken.add(candidate)
-    return {
-        "theme": theme,
-        "font": font,
-        "hotkey_again": hotkeys["hotkey_again"],
-        "hotkey_good": hotkeys["hotkey_good"],
-        "hotkey_word": hotkeys["hotkey_word"],
-        "hotkey_sentence": hotkeys["hotkey_sentence"],
-        "hotkey_undo_rating": hotkeys["hotkey_undo_rating"],
-        "hotkey_hint": hotkeys["hotkey_hint"],
-        "hotkey_undo_stroke": hotkeys["hotkey_undo_stroke"],
-        "hotkey_clear_strokes": hotkeys["hotkey_clear_strokes"],
-        "hotkey_replay_strokes": hotkeys["hotkey_replay_strokes"],
-        "card_order": card_order,
-        "example_rate": example_rate,
-        "context_spoiler": context_spoiler,
-        "context_spoiler_pinyin": context_spoiler_pinyin,
-        "new_limit": new_limit,
-        "review_limit": review_limit,
-        "leech_threshold": leech_threshold,
-    }
-
-
-def save_setting(conn: sqlite3.Connection, key: str, value: Any) -> None:
-    conn.execute(
-        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        (key, str(value)),
-    )
 
 
 def get_deck(conn: sqlite3.Connection, deck_id: int) -> sqlite3.Row | None:
@@ -1721,23 +1552,6 @@ def validate_card_payload(data: Any, supported_chars: set[str]) -> tuple[dict[st
     return {"ru": ru, "hanzi": hanzi, "pinyin": display_pinyin(pinyin), "pinyin_norm": norm}, None
 
 
-def parse_int_setting(value: Any, minimum: int, maximum: int) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, int):
-        return None
-    if value < minimum or value > maximum:
-        return None
-    return value
-
-
-def validate_hotkey(value: Any, label: str) -> tuple[str | None, str | None]:
-    if not isinstance(value, str):
-        return None, f"{label}: нужна одна клавиша или сочетание клавиш."
-    key = canonical_hotkey(value)
-    if key is None:
-        return None, f"{label}: назначьте клавишу или сочетание клавиш (например, Q, Backspace или Ctrl+Z)."
-    return key, None
-
-
 # --------------------------------------------------------------------------
 # Character components (Make Me a Hanzi + cached Russian glosses)
 # --------------------------------------------------------------------------
@@ -1895,10 +1709,6 @@ def components_payload(ch: str, components: dict[str, Any]) -> dict[str, Any] | 
 # Word segmentation for context sentences
 # --------------------------------------------------------------------------
 
-WORD_JOIN_COST = 2.0
-UNKNOWN_CHAR_COST = 30.0
-
-
 @lru_cache(maxsize=1)
 def load_word_data() -> dict[str, Any]:
     """Dictionary of card words, extra dictionary words and segmentation costs.
@@ -1911,30 +1721,10 @@ def load_word_data() -> dict[str, Any]:
     multi-character words); single characters absent from that table fall
     back to components.json for display and ``UNKNOWN_CHAR_COST`` for DP.
     """
-    lexicon: dict[str, dict[str, str]] = {}
+    cards: list[dict[str, Any]] = []
     for seed in bundled_seeds():
-        for card in seed.get("cards") or ():
-            word = str(card.get("hanzi") or "")
-            if word and word not in lexicon:
-                lexicon[word] = {
-                    "pinyin": str(card.get("pinyin") or ""),
-                    "meaning": str(card.get("ru") or ""),
-                }
-    components = load_components()
-    # Extra dictionary words (CC-CEDICT/jieba/curated based) fill words missing
-    # from the HSKStory vocabulary, e.g. 后边 in «我家在学校后边。».
-    for word, (pinyin, meaning, _legacy_cost) in load_extra_words().items():
-        if word in lexicon:
-            continue
-        lexicon[word] = {"pinyin": pinyin, "meaning": meaning}
-    costs = load_word_costs()
-    max_len = max((len(word) for word in lexicon), default=1)
-    return {
-        "words": lexicon,
-        "costs": costs,
-        "components": components,
-        "max_len": max_len,
-    }
+        cards.extend(seed.get("cards") or ())
+    return build_word_data(cards, load_components(), load_extra_words(), load_word_costs())
 
 
 def segment_context_words(
@@ -1944,115 +1734,10 @@ def segment_context_words(
 ) -> list[dict[str, str]]:
     """Split a context sentence into words with pinyin and Russian meanings.
 
-    Every token concatenates back to the original sentence.  Words known from
-    the HSK decks use their pinyin/card meaning; extra words from
-    ``kai_dictionary.py`` (such as 后边, 每天 or 买到) use their dictionary
-    pinyin and Russian gloss; other single characters fall back to the
-    character gloss.  Multi-character words can win only when they are both
-    in the lexicon and present in the unified cost table (blocked strings are
-    absent from it).  The studied target word is always kept as one token
-    when it occurs in the sentence.
+    Thin wrapper around :func:`context_words.segment_context_words` that
+    supplies the cached dictionary data.
     """
-    value = str(text or "")
-    if not value:
-        return []
-    data = load_word_data()
-    lexicon = data["words"]
-    costs = data["costs"]
-    components = data["components"]
-    max_len = data["max_len"]
-    target = str(target or "")
-    forced: dict[int, int] = {}
-    if target and target in value:
-        start = 0
-        while True:
-            pos = value.find(target, start)
-            if pos < 0:
-                break
-            forced[pos] = pos + len(target)
-            start = pos + len(target)
-    forced_inside: set[int] = set()
-    for start, end in forced.items():
-        forced_inside.update(range(start + 1, end))
-    length = len(value)
-    inf = float("inf")
-    best = [inf] * (length + 1)
-    back: list[tuple[str, int] | None] = [None] * (length + 1)
-    best[0] = 0.0
-    for i in range(length):
-        if best[i] == inf:
-            continue
-        if i in forced:
-            end = forced[i]
-            word = value[i:end]
-            cost = costs.get(word, WORD_JOIN_COST) + 0.01
-            if best[i] + cost < best[end]:
-                best[end] = best[i] + cost
-                back[end] = ("forced", i)
-            continue
-        if i in forced_inside:
-            continue
-        ch = value[i]
-        if not CJK_ANY_RE.match(ch):
-            j = i + 1
-            while j < length and not CJK_ANY_RE.match(value[j]) and j not in forced:
-                j += 1
-            if best[i] <= best[j]:
-                best[j] = best[i]
-                back[j] = ("plain", i)
-            continue
-        cost = costs.get(ch, UNKNOWN_CHAR_COST)
-        if best[i] + cost < best[i + 1]:
-            best[i + 1] = best[i] + cost
-            back[i + 1] = ("char", i)
-        for size in range(2, min(max_len, length - i) + 1):
-            if any(i < start < i + size for start in forced):
-                continue
-            word = value[i:i + size]
-            if word not in lexicon or not CJK_RE.match(word):
-                continue
-            cost = costs.get(word)
-            if cost is None:
-                continue
-            if best[i] + cost < best[i + size]:
-                best[i + size] = best[i] + cost
-                back[i + size] = ("word", i)
-    if back[length] is None:
-        return [{"text": value}]
-    pieces: list[tuple[str, int, int]] = []
-    cursor = length
-    while cursor > 0:
-        step = back[cursor]
-        if step is None:
-            return [{"text": value}]
-        kind, start = step
-        pieces.append((kind, start, cursor))
-        cursor = start
-    pieces.reverse()
-    tokens: list[dict[str, str]] = []
-    for kind, start, end in pieces:
-        part = value[start:end]
-        if kind == "plain":
-            if tokens and not CJK_ANY_RE.search(tokens[-1]["text"]):
-                tokens[-1]["text"] += part
-            else:
-                tokens.append({"text": part})
-            continue
-        if target and part == target and target_entry is not None:
-            entry = target_entry
-        elif part in lexicon:
-            entry = lexicon[part]
-        elif len(part) == 1:
-            comp = components.get(part) or {}
-            entry = {"pinyin": str(comp.get("p") or ""), "meaning": str(comp.get("d") or "")}
-        else:
-            entry = {"pinyin": "", "meaning": ""}
-        tokens.append({
-            "text": part,
-            "pinyin": str(entry.get("pinyin") or ""),
-            "meaning": str(entry.get("meaning") or ""),
-        })
-    return tokens
+    return _segment_context_words(text, target, target_entry, data=load_word_data())
 
 
 # --------------------------------------------------------------------------
@@ -2431,6 +2116,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
     )
     app.config["BACKUP_DIR"] = str(Path(app.config["DB_PATH"]).resolve().parent / "backups")
     app.config["EXPORT_DIR"] = str(Path(app.config["DB_PATH"]).resolve().parent / "exports")
+    app.config["UPDATE_DIR"] = str(Path(app.config["DB_PATH"]).resolve().parent / "updates")
     app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
     app.config["SUPPORTED_CHARS"] = load_supported_chars()
     app.config["AUDIO_FILE_CACHE"] = {}
@@ -2442,6 +2128,13 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         "RU_TRANSLATIONS": load_translations,
     })
     app.json.ensure_ascii = False
+    app.config["UPDATE_SERVICE"] = UpdateService(
+        APP_VERSION,
+        updates_dir=app.config["UPDATE_DIR"],
+        app_dir=BASE_DIR,
+        repo=(os.environ.get("KAI_UPDATE_REPO") or "kayamaraja/Kai").strip(),
+        feed_url=(os.environ.get("KAI_UPDATE_FEED_URL") or "").strip() or None,
+    )
 
     HW_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     init_db(app.config["DB_PATH"])
@@ -2756,6 +2449,32 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             return jsonify({"error": "Нет данных о составе этого иероглифа."}), 404
         return jsonify(data)
 
+    # ------------------------------------------------------------------ updates
+    def _update_service() -> UpdateService:
+        return app.config["UPDATE_SERVICE"]
+
+    @app.get("/api/update/status")
+    def api_update_status():
+        return jsonify(_update_service().status())
+
+    @app.post("/api/update/check")
+    def api_update_check():
+        return jsonify(_update_service().check())
+
+    @app.post("/api/update/download")
+    def api_update_download():
+        try:
+            return jsonify(_update_service().start_download())
+        except UpdateError as exc:
+            return jsonify({"error": str(exc), "status": _update_service().status()}), 409
+
+    @app.post("/api/update/install")
+    def api_update_install():
+        try:
+            return jsonify(_update_service().install())
+        except UpdateError as exc:
+            return jsonify({"error": str(exc), "status": _update_service().status()}), 409
+
     @app.get("/api/settings")
     def api_settings_get():
         return jsonify(load_settings(get_db()))
@@ -2825,6 +2544,13 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                 return jsonify({"error": "Настройка спойлера пиньиня принимает только значение «включено» или «выключено»."}), 400
             context_spoiler_pinyin = value
 
+        auto_update = current["auto_update"]
+        if "auto_update" in data:
+            value = data["auto_update"]
+            if not isinstance(value, bool):
+                return jsonify({"error": "Настройка автообновления принимает только значение «включено» или «выключено»."}), 400
+            auto_update = value
+
         new_limit = current["new_limit"]
         if "new_limit" in data:
             value = parse_int_setting(data["new_limit"], 0, DAILY_LIMIT_MAX)
@@ -2855,6 +2581,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             save_setting(conn, "example_rate", example_rate)
             save_setting(conn, "context_spoiler", context_spoiler)
             save_setting(conn, "context_spoiler_pinyin", context_spoiler_pinyin)
+            save_setting(conn, "auto_update", auto_update)
             save_setting(conn, "new_limit", new_limit)
             save_setting(conn, "review_limit", review_limit)
             save_setting(conn, "leech_threshold", leech_threshold)

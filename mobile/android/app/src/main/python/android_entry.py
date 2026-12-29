@@ -3,9 +3,11 @@
 Java's MainActivity extracts ``webroot.zip`` (templates + static files) into
 the app's private files directory, then calls :func:`start`.  This module
 starts the unchanged Kai Flask backend on an ephemeral localhost port with
-``KAI_BASE_DIR`` pointing at the extracted files and ``KAI_OFFLINE=1`` so no
-outbound network access is ever attempted.  The WebView inside the app loads
-``http://127.0.0.1:<port>/``; the phone needs no internet connection.
+``KAI_BASE_DIR`` pointing at the extracted files and ``KAI_OFFLINE=1`` (the
+learning features never call external services; only the update panel talks to
+GitHub when the user checks for or downloads an update).  The WebView inside
+the app loads ``http://127.0.0.1:<port>/``; the phone needs no internet
+connection for lessons.
 """
 from __future__ import annotations
 
@@ -27,6 +29,7 @@ def start(base_dir: str, db_path: str, version: str = "dev") -> int:
     os.environ["KAI_BASE_DIR"] = str(base_dir)
     os.environ["KAI_DB"] = str(db_path)
     os.environ["KAI_OFFLINE"] = "1"
+    os.environ["KAI_PLATFORM"] = "android"
     os.environ["KAI_VERSION"] = str(version)
 
     logging.basicConfig(

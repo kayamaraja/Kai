@@ -168,7 +168,7 @@ FONT_KEYS = [
 HELP_TITLES = [
     "Главная", "Anki/Quizlet", "Writing", "Контекст", "Состав иероглифа", "Пиньинь",
     "Оценки", "Статистика", "Колоды и импорт", "Карточки", "Распознавание", "Настройки",
-    "Данные",
+    "Обновления", "Данные",
 ]
 CSV_HEADERS = [
     "Колода", "№", "Слово", "Иероглифы", "Пиньинь", "Пример", "Пример (пиньинь)", "Пример (перевод)",
@@ -193,10 +193,139 @@ DEFAULT_SETTINGS = {
     "example_rate": 0.75,
     "context_spoiler": False,
     "context_spoiler_pinyin": False,
+    "auto_update": False,
     "new_limit": 0,
     "review_limit": 0,
     "leech_threshold": 8,
 }
+
+UPDATE_FEED_DIR = TMP_DIR / "ui_update_feed"
+UPDATE_FEED_FILE = UPDATE_FEED_DIR / "release.json"
+UPDATE_FEED_VERSION = "9.9.9"
+UPDATE_FEED_RELEASE_URL = f"https://github.com/kayamaraja/Kai/releases/tag/v{UPDATE_FEED_VERSION}"
+UPDATE_FEED_ASSET_NAME = f"Kai-{UPDATE_FEED_VERSION}-win64.zip"
+
+
+def update_feed_payload(version=UPDATE_FEED_VERSION, with_asset=True):
+    payload = {
+        "tag_name": "v" + version,
+        "name": "Kai " + version,
+        "html_url": f"https://github.com/kayamaraja/Kai/releases/tag/v{version}",
+        "published_at": "2026-12-29T10:00:00Z",
+        "body": "Smoke test update fixture",
+        "assets": [],
+    }
+    if with_asset:
+        asset_name = f"Kai-{version}-win64.zip"
+        payload["assets"].append({
+            "name": asset_name,
+            "size": 12345678,
+            "browser_download_url": (
+                f"https://github.com/kayamaraja/Kai/releases/download/v{version}/{asset_name}"
+            ),
+            "digest": "sha256:" + "a" * 64,
+        })
+    return payload
+
+
+def write_update_feed(raw=None, payload=None) -> None:
+    UPDATE_FEED_DIR.mkdir(parents=True, exist_ok=True)
+    if raw is not None:
+        UPDATE_FEED_FILE.write_text(raw, encoding="utf-8")
+    else:
+        UPDATE_FEED_FILE.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+
+def reset_update_feed() -> None:
+    write_update_feed(payload=update_feed_payload())
+
+
+def prepare_update_feed() -> None:
+    """Local file:// release feed so the update panel never touches the network in smoke tests."""
+    reset_update_feed()
+    os.environ["KAI_UPDATE_FEED_URL"] = UPDATE_FEED_FILE.resolve().as_uri()
+    os.environ["KAI_PLATFORM"] = "windows"
+    os.environ.pop("KAI_UPDATE_CAN_INSTALL", None)
+
+
+def check_update_panel_states(page, tag: str) -> None:
+    """Error, retry and up-to-date states of the update panel via the local feed."""
+    bad = page.evaluate(
+        """async () => {
+            const res = await fetch('/api/settings', {
+                method: 'PUT',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({auto_update: 'yes'}),
+            });
+            return {status: res.status, data: await res.json()};
+        }"""
+    )
+    check(
+        bad["status"] == 400
+        and bad["data"].get("error") == "Настройка автообновления принимает только значение «включено» или «выключено».",
+        f"{tag}: non-boolean auto_update value is rejected and not saved",
+        bad,
+    )
+    status = api("/api/update/status")
+    check(
+        status.get("platform") == "windows"
+        and status.get("can_install") is False
+        and status.get("current_version") == "1.3.0"
+        and status.get("state") == "available"
+        and "auto_blocked" in status,
+        f"{tag}: source-mode update status reports Windows, version 1.3.0, no in-app install",
+        status,
+    )
+
+    # Broken feed -> readable error state with a retry button and enabled check button.
+    write_update_feed(raw="{not valid json")
+    page.click("#update-check-btn")
+    page.wait_for_function(
+        "() => document.querySelector('#update-status').textContent.includes('Не удалось проверить обновления')",
+        timeout=15000,
+    )
+    check(
+        norm(text(page, "#update-status")) == "Не удалось проверить обновления."
+        and norm(text(page, "#update-message")) == "GitHub вернул некорректный ответ."
+        and page.locator("#update-message.is-error").count() == 1
+        and page.locator('#update-actions [data-update-action="check"]').count() == 1
+        and page.locator('#update-actions [data-update-action="download"]').count() == 0
+        and not page.locator("#update-check-btn").is_disabled(),
+        f"{tag}: broken release feed shows the error state and a retry button",
+        (norm(text(page, "#update-status")), norm(text(page, "#update-message"))),
+    )
+
+    # Restored feed + retry button -> available again.
+    reset_update_feed()
+    page.click('#update-actions [data-update-action="check"]')
+    page.wait_for_function(
+        "() => document.querySelector('#update-status').textContent.includes('Доступна новая версия Kai 9.9.9')",
+        timeout=15000,
+    )
+    check(
+        norm(text(page, "#update-status")) == "Доступна новая версия Kai 9.9.9 · 2026-12-29."
+        and "Автоматическая установка доступна в приложении" in norm(text(page, "#update-message"))
+        and page.locator("#update-message.is-error").count() == 0,
+        f"{tag}: retry after an error checks the feed again and clears the error",
+        (norm(text(page, "#update-status")), norm(text(page, "#update-message"))),
+    )
+
+    # Release equal to the current version -> up-to-date state without action buttons.
+    write_update_feed(payload=update_feed_payload(version="1.3.0", with_asset=False))
+    page.click("#update-check-btn")
+    page.wait_for_function(
+        "() => document.querySelector('#update-status').textContent.includes('У вас последняя версия Kai')",
+        timeout=15000,
+    )
+    check(
+        norm(text(page, "#update-status")) == "У вас последняя версия Kai (1.3.0)."
+        and page.locator("#update-actions").inner_text().strip() == ""
+        and page.locator("#update-message").is_hidden()
+        and page.locator("#update-progress").is_hidden(),
+        f"{tag}: release equal to the current version reports up-to-date without actions",
+        norm(text(page, "#update-status")),
+    )
+    reset_update_feed()
 
 
 def settings_with(**overrides):
@@ -227,6 +356,7 @@ def log(msg: str) -> None:
 
 # --------------------------------------------------------------------- server
 def start_server() -> subprocess.Popen:
+    prepare_update_feed()
     logf = open(SERVER_LOG, "ab")
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
@@ -393,9 +523,14 @@ def extend_learning_deadlines(deck_id: int, minutes: int = 30) -> None:
     )
 
 
+CHECK_TOTAL = 0
+
+
 def check(cond: bool, msg: str, detail="") -> None:
+    global CHECK_TOTAL
     if not cond:
         raise AssertionError(msg + ((" :: " + str(detail)) if detail != "" else ""))
+    CHECK_TOTAL += 1
     log("  ok  " + msg)
 
 
@@ -2667,8 +2802,8 @@ def run_flow(page, state):
     log("[4] Settings: auto-save on every change, 14 fonts, theme, speed, order, spoiler switch, defaults, limits validation, nine hotkeys (conflicts, special keys, combos) -> blue + Georgia + 0.5x + forward + A/D/G/Y")
     nav(page, "settings")
     wait_visible(page, "#settings-form")
-    check(page.locator('meta[name="kai-version"]').get_attribute("content") == "1.2.3", "page meta carries app version 1.2.3", page.locator('meta[name="kai-version"]').get_attribute("content"))
-    check(text(page, "#settings-version") == "Kai · версия 1.2.3", "settings shows app version", text(page, "#settings-version"))
+    check(page.locator('meta[name="kai-version"]').get_attribute("content") == "1.3.0", "page meta carries app version 1.3.0", page.locator('meta[name="kai-version"]').get_attribute("content"))
+    check(text(page, "#settings-version") == "Kai · версия 1.3.0", "settings shows app version", text(page, "#settings-version"))
     check(
         page.locator("#settings-save").count() == 0
         and page.locator("#settings-defaults").count() == 1
@@ -2726,6 +2861,72 @@ def run_flow(page, state):
         "pinyin spoiler switch label and hint explain what is hidden and how to reveal it",
         pinyin_spoiler_label,
     )
+    # In-app updates: auto-update switch, update panel, release check via local feed.
+    check(
+        page.locator("#set-auto-update").count() == 1
+        and page.locator("#set-auto-update").get_attribute("type") == "checkbox"
+        and page.locator("#set-auto-update").get_attribute("role") == "switch"
+        and not page.locator("#set-auto-update").is_checked(),
+        "settings have the auto-update switch, off by default",
+    )
+    auto_update_label = norm(text(page, 'label[for="set-auto-update"]'))
+    check(
+        "Автообновление" in auto_update_label and "При запуске" in auto_update_label
+        and "Windows и Android" in auto_update_label,
+        "auto-update label explains automatic updates at startup",
+        auto_update_label,
+    )
+    check(
+        page.locator("#update-panel").count() == 1
+        and page.locator("#update-title").count() == 1
+        and text(page, "#update-current") == "1.3.0"
+        and text(page, "#update-platform") == "Windows"
+        and page.locator("#update-check-btn").count() == 1
+        and norm(text(page, "#update-status")) == "Нажмите «Проверить обновления», чтобы узнать о новой версии.",
+        "settings show the update panel with the current version, platform and check button",
+        ("", text(page, "#update-current"), text(page, "#update-platform"), norm(text(page, "#update-status"))),
+    )
+    update_note = norm(text(page, "#update-panel .data-panel-note"))
+    check(
+        "SHA-256" in update_note and "прогресс и настройки сохраняются" in update_note,
+        "update panel explains SHA-256 verification and that user data is kept",
+        update_note,
+    )
+    page.click("#update-check-btn")
+    page.wait_for_function(
+        "() => document.querySelector('#update-status').textContent.includes('Доступна новая версия Kai 9.9.9')",
+        timeout=15000,
+    )
+    check(
+        norm(text(page, "#update-status")) == "Доступна новая версия Kai 9.9.9 · 2026-12-29.",
+        "checking for updates reports the newer release from the feed",
+        norm(text(page, "#update-status")),
+    )
+    update_actions = page.evaluate(
+        """() => {
+            const link = document.querySelector('#update-actions a[data-update-action="release"]');
+            return {
+                text: link ? link.textContent.trim() : '',
+                href: link ? link.getAttribute('href') : '',
+                target: link ? link.getAttribute('target') : '',
+                downloadButton: !!document.querySelector('#update-actions [data-update-action="download"]'),
+            };
+        }"""
+    )
+    check(
+        update_actions["text"] == "Открыть релиз на GitHub"
+        and update_actions["href"] == UPDATE_FEED_RELEASE_URL
+        and update_actions["target"] == "_blank"
+        and not update_actions["downloadButton"],
+        "in browser/source mode the update panel links to the GitHub release instead of in-app install",
+        update_actions,
+    )
+    check(
+        "Автоматическая установка доступна в приложении для Windows и Android" in norm(text(page, "#update-message")),
+        "update panel explains where automatic installation is available",
+        norm(text(page, "#update-message")),
+    )
+    check_update_panel_states(page, "settings")
     hk_defaults = {
         "hotkey_again": "Q",
         "hotkey_good": "E",
@@ -2868,9 +3069,11 @@ def run_flow(page, state):
     page.fill("#set-leech-threshold", "7")
     page.check("#set-context-spoiler")
     page.check("#set-context-spoiler-pinyin")
+    page.check("#set-auto-update")
     check(
-        page.locator("#set-context-spoiler").is_checked() and page.locator("#set-context-spoiler-pinyin").is_checked(),
-        "both spoiler switches turn on in the UI",
+        page.locator("#set-context-spoiler").is_checked() and page.locator("#set-context-spoiler-pinyin").is_checked()
+        and page.locator("#set-auto-update").is_checked(),
+        "both spoiler switches and the auto-update switch turn on in the UI",
     )
     page.click('[data-capture="hotkey_word"]')
     wait_exact(page, '[data-capture="hotkey_word"]', "Нажмите клавишу…")
@@ -2883,11 +3086,11 @@ def run_flow(page, state):
     pre_defaults = settings_with(
         theme="rose", font="georgia", hotkey_again="q", hotkey_good="e", hotkey_word="g", hotkey_sentence="y",
         card_order="reverse", example_rate=1, context_spoiler=True, context_spoiler_pinyin=True,
-        new_limit=5, review_limit=4, leech_threshold=7,
+        auto_update=True, new_limit=5, review_limit=4, leech_threshold=7,
     )
     check(
         wait_settings(pre_defaults) == pre_defaults,
-        "limits, spoiler toggle and hotkeys auto-save without pressing any Save button",
+        "limits, spoiler toggles, auto-update switch and hotkeys auto-save without pressing any Save button",
         api("/api/settings"),
     )
     # Defaults button resets all controls AND saves the defaults automatically.
@@ -2904,8 +3107,9 @@ def run_flow(page, state):
         and page.locator("#set-example-rate").input_value() == "0.75"
         and page.locator("#set-order").input_value() == "random"
         and not page.locator("#set-context-spoiler").is_checked()
-        and not page.locator("#set-context-spoiler-pinyin").is_checked(),
-        "defaults button resets font, theme, speed, order and both spoiler switches",
+        and not page.locator("#set-context-spoiler-pinyin").is_checked()
+        and not page.locator("#set-auto-update").is_checked(),
+        "defaults button resets font, theme, speed, order, both spoiler switches and auto-update",
     )
     theme_dot = page.evaluate("getComputedStyle(document.querySelector('#theme-dot')).backgroundColor")
     check(theme_dot == "rgb(139, 115, 240)", "defaults button resets the theme dot", theme_dot)
@@ -3449,7 +3653,7 @@ def run_flow(page, state):
     check(text(page, ".help-modal .modal-head h2") == "Справка", "help modal title")
     wait_exact(page, ".help-modal .help-section:first-child h3", "Главная")
     titles = page.eval_on_selector_all(".help-modal .help-section h3", "els => els.map(e => e.textContent.trim())")
-    check(titles == HELP_TITLES, "help modal lists 13 reference sections", titles)
+    check(titles == HELP_TITLES, "help modal lists 14 reference sections", titles)
     help_text = norm(page.locator(".help-modal").inner_text()).casefold()
     check("ni3" in help_text and "nǐ" in help_text, "help explains numeric pinyin input")
     check(
@@ -8326,7 +8530,7 @@ def run_flow(page, state):
         if folder.is_dir():
             leftover_data.extend(folder.name + "/" + p.name for p in folder.iterdir())
     check(leftover_data == [], "backups and exports folders have no leftover files", leftover_data)
-    log("ALL BROWSER CHECKS PASSED")
+    log(f"ALL BROWSER CHECKS PASSED ({CHECK_TOTAL} checks)")
 
 
 # ----------------------------------------------------------------- focus mode
@@ -8959,9 +9163,9 @@ def focus_settings(page, state):
     nav(page, "settings")
     wait_visible(page, "#settings-form")
     check(
-        page.locator('meta[name="kai-version"]').get_attribute("content") == "1.2.3"
-        and text(page, "#settings-version") == "Kai · версия 1.2.3",
-        "focus[settings]: app version 1.2.3 is shown",
+        page.locator('meta[name="kai-version"]').get_attribute("content") == "1.3.0"
+        and text(page, "#settings-version") == "Kai · версия 1.3.0",
+        "focus[settings]: app version 1.3.0 is shown",
     )
     check(
         page.locator("#settings-save").count() == 0
@@ -8972,6 +9176,27 @@ def focus_settings(page, state):
         and not page.locator("#set-context-spoiler-pinyin").is_checked(),
         "focus[settings]: auto-save note, both spoiler switches off, no Save button",
     )
+    check(
+        page.locator("#set-auto-update").count() == 1
+        and not page.locator("#set-auto-update").is_checked()
+        and page.locator("#update-panel").count() == 1
+        and text(page, "#update-current") == "1.3.0"
+        and text(page, "#update-platform") == "Windows",
+        "focus[settings]: update panel, auto-update switch off and version 1.3.0 are shown",
+    )
+    page.click("#update-check-btn")
+    page.wait_for_function(
+        "() => document.querySelector('#update-status').textContent.includes('Доступна новая версия Kai 9.9.9')",
+        timeout=15000,
+    )
+    check(
+        norm(text(page, "#update-status")) == "Доступна новая версия Kai 9.9.9 · 2026-12-29."
+        and page.locator('#update-actions a[data-update-action="release"]').get_attribute("href") == UPDATE_FEED_RELEASE_URL
+        and page.locator('#update-actions a[data-update-action="release"]').inner_text().strip() == "Открыть релиз на GitHub",
+        "focus[settings]: update check reports release 9.9.9 with a GitHub release link",
+        norm(text(page, "#update-status")),
+    )
+    check_update_panel_states(page, "focus[settings]")
     page.check("#set-context-spoiler")
     expected = settings_with(context_spoiler=True)
     check(wait_settings(expected) == expected, "focus[settings]: translation spoiler switch auto-saves")
@@ -8980,6 +9205,31 @@ def focus_settings(page, state):
     check(wait_settings(expected) == expected, "focus[settings]: pinyin spoiler switch auto-saves independently")
     wait_visible(page, "#settings-success")
     check(text(page, "#settings-success") == "Сохранено.", "focus[settings]: auto-save shows «Сохранено.»")
+    # Auto-update: switch auto-saves and a page reload performs the startup check.
+    page.check("#set-auto-update")
+    expected = settings_with(context_spoiler=True, context_spoiler_pinyin=True, auto_update=True)
+    check(wait_settings(expected) == expected, "focus[settings]: auto-update switch auto-saves")
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector('#top-status[data-state="ready"]', timeout=30000)
+    page.wait_for_function(
+        "() => Array.from(document.querySelectorAll('.toast')).some(t => t.textContent.includes('Доступна новая версия Kai 9.9.9'))",
+        timeout=15000,
+    )
+    nav(page, "settings")
+    wait_visible(page, "#update-panel")
+    check(
+        page.locator("#set-auto-update").is_checked()
+        and "Доступна новая версия Kai 9.9.9" in text(page, "#update-status"),
+        "focus[settings]: auto-update checks for a new release at startup when enabled",
+        (page.locator("#set-auto-update").is_checked(), text(page, "#update-status")),
+    )
+    page.uncheck("#set-auto-update")
+    expected = settings_with(context_spoiler=True, context_spoiler_pinyin=True)
+    check(
+        wait_settings(expected) == expected,
+        "focus[settings]: auto-update switch turns off and saves",
+        api("/api/settings"),
+    )
     page.select_option("#set-font", "georgia")
     page.select_option("#set-theme", "blue")
     page.select_option("#set-example-rate", "0.5")
@@ -9170,6 +9420,11 @@ def focus_help(page, state):
         ("все изменения сохраняются автоматически сразу после изменения настройки", "automatic settings saving"),
         ("маленькая кнопка с иконкой zhonga.ru", "zhonga.ru icon button"),
         ("«проверить» работает и с пустым полем пиньиня", "Check button works with an empty pinyin field"),
+        ("обновление приложения", "in-app update panel"),
+        ("проверить обновления", "update check button"),
+        ("sha-256", "SHA-256 verification"),
+        ("автообновление", "auto-update switch"),
+        ("папка data", "user data folder is kept during updates"),
     ):
         check(phrase in help_text, "focus[help]: help explains " + label)
     page.keyboard.press("Escape")

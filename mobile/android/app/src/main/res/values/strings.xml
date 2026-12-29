@@ -16,4 +16,7 @@
     <string name="error_webview">Не удалось открыть интерфейс. Нажмите «Повторить», чтобы запустить Kai заново.%1$s</string>
     <string name="storage_permission">Нужно разрешение на запись, чтобы сохранить файл в «Загрузки».</string>
     <string name="no_handler">Нет приложения, которое может открыть эту ссылку.</string>
+    <string name="update_missing">Файл обновления не найден. Скачайте обновление ещё раз.</string>
+    <string name="update_permission">Разрешите Kai установку приложений из этого источника.</string>
+    <string name="update_failed">Не удалось открыть установщик обновления.</string>
 </resources>

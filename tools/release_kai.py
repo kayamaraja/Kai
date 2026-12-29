@@ -59,8 +59,9 @@ CURL_SPEED_LIMIT = "10240"      # bytes/sec: abort a stalled upload after 60 s b
 CURL_SPEED_TIME = "60"
 CURL_MAX_TIME = "1800"
 APK_PYC_MODULES = (
-    "android_entry.pyc", "apkg_import.pyc", "app.pyc",
-    "kai_dictionary.pyc", "kai_seed_data.pyc", "pinyin_utils.pyc", "srs.pyc",
+    "android_entry.pyc", "apkg_import.pyc", "app.pyc", "context_words.pyc",
+    "kai_dictionary.pyc", "kai_seed_data.pyc", "pinyin_utils.pyc",
+    "settings_store.pyc", "srs.pyc", "updater.pyc",
 )
 ZIP_FORBIDDEN_PARTS = ("/data/", "/tests/", "/tools/", "/static/audio/decks/", "/static/audio/tmp/")
 
@@ -914,7 +915,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Сборка, проверка и публикация релиза Kai на GitHub.",
         epilog=(
             "Примеры: release_kai.py build; release_kai.py check; "
-            "release_kai.py publish --notes data\\tmp\\release-notes-1.2.3.md; release_kai.py all"
+            "release_kai.py publish --notes data\\tmp\\release-notes-1.3.0.md; release_kai.py all"
         ),
     )
     parser.add_argument("--repo", default=DEFAULT_REPO, help=f"репозиторий GitHub (по умолчанию {DEFAULT_REPO})")
