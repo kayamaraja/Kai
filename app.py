@@ -32,7 +32,7 @@ from flask import Flask, Response, current_app, g, has_app_context, jsonify, red
 from flask.config import Config
 
 from apkg_import import ApkgError, parse_apkg
-from kai_dictionary import load_extra_words
+from kai_dictionary import load_extra_words, load_word_costs
 from kai_seed_data import (
     load_extra_seeds,
     load_primary_seed,
@@ -1901,17 +1901,17 @@ UNKNOWN_CHAR_COST = 30.0
 
 @lru_cache(maxsize=1)
 def load_word_data() -> dict[str, Any]:
-    """Dictionary of card words, extra dictionary words and unigram weights.
+    """Dictionary of card words, extra dictionary words and segmentation costs.
 
     The card word meanings are the curated Russian prompts from the bundled
     HSKStory decks.  Additional common words from ``kai_dictionary.py`` (for
-    example 后边, which is not a card prompt) bring their pinyin, Russian
-    gloss and frequency-based cost.  Single characters absent from the card
-    vocabulary fall back to components.json.  Weights are approximated from
-    the bundled example sentences and computed once.
+    example 后边 or 买到, which are not card prompts) bring their pinyin and
+    Russian gloss.  Segmentation uses the unified jieba-frequency cost table
+    bundled in ``kai_dictionary.py`` (single CJK characters plus allowed
+    multi-character words); single characters absent from that table fall
+    back to components.json for display and ``UNKNOWN_CHAR_COST`` for DP.
     """
     lexicon: dict[str, dict[str, str]] = {}
-    sentences: list[str] = []
     for seed in bundled_seeds():
         for card in seed.get("cards") or ():
             word = str(card.get("hanzi") or "")
@@ -1920,39 +1920,15 @@ def load_word_data() -> dict[str, Any]:
                     "pinyin": str(card.get("pinyin") or ""),
                     "meaning": str(card.get("ru") or ""),
                 }
-            sentence = str(card.get("example_hanzi") or "")
-            if sentence:
-                sentences.append(sentence)
     components = load_components()
-    max_len = max((len(word) for word in lexicon), default=1)
-    freq: Counter[str] = Counter()
-    for text in sentences:
-        length = len(text)
-        for i, ch in enumerate(text):
-            if not CJK_ANY_RE.match(ch):
-                continue
-            freq[ch] += 1
-            for size in range(2, min(max_len, length - i) + 1):
-                word = text[i:i + size]
-                if word in lexicon:
-                    freq[word] += 1
-    for word in lexicon:
-        if word not in freq:
-            freq[word] = 1
-    for ch in components:
-        if len(ch) == 1 and CJK_ANY_RE.match(ch) and ch not in freq:
-            freq[ch] = 1
-    total = sum(freq.values()) or 1
-    costs = {word: -math.log(count / total) for word, count in freq.items()}
-    # Extra dictionary words (CC-CEDICT/jieba based) fill words missing from
-    # the HSKStory vocabulary, e.g. 后边 in «我家在学校后边。».
-    for word, (pinyin, meaning, cost) in load_extra_words().items():
+    # Extra dictionary words (CC-CEDICT/jieba/curated based) fill words missing
+    # from the HSKStory vocabulary, e.g. 后边 in «我家在学校后边。».
+    for word, (pinyin, meaning, _legacy_cost) in load_extra_words().items():
         if word in lexicon:
             continue
         lexicon[word] = {"pinyin": pinyin, "meaning": meaning}
-        costs[word] = cost
-        if len(word) > max_len:
-            max_len = len(word)
+    costs = load_word_costs()
+    max_len = max((len(word) for word in lexicon), default=1)
     return {
         "words": lexicon,
         "costs": costs,
@@ -1970,10 +1946,12 @@ def segment_context_words(
 
     Every token concatenates back to the original sentence.  Words known from
     the HSK decks use their pinyin/card meaning; extra words from
-    ``kai_dictionary.py`` (such as 后边 or 每天) use their dictionary pinyin
-    and Russian gloss; other single characters fall back to the character
-    gloss.  The studied target word is always kept as one token when it occurs
-    in the sentence.
+    ``kai_dictionary.py`` (such as 后边, 每天 or 买到) use their dictionary
+    pinyin and Russian gloss; other single characters fall back to the
+    character gloss.  Multi-character words can win only when they are both
+    in the lexicon and present in the unified cost table (blocked strings are
+    absent from it).  The studied target word is always kept as one token
+    when it occurs in the sentence.
     """
     value = str(text or "")
     if not value:
@@ -2033,7 +2011,9 @@ def segment_context_words(
             word = value[i:i + size]
             if word not in lexicon or not CJK_RE.match(word):
                 continue
-            cost = costs.get(word, UNKNOWN_CHAR_COST)
+            cost = costs.get(word)
+            if cost is None:
+                continue
             if best[i] + cost < best[i + size]:
                 best[i + size] = best[i] + cost
                 back[i + size] = ("word", i)

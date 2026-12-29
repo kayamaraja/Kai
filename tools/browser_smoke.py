@@ -8486,6 +8486,77 @@ def focus_anki(page, state):
     wait_modal_closed(page)
     check(page.locator("#flash-back").is_visible(), "focus[anki]: closing the 后边 modal keeps the flashcard")
 
+    # Card 哪儿 (idx 101): «哪儿可以买到苹果和鸡蛋？» — 买 and 到 must stay
+    # one word 买到 with pinyin and meaning in the context and word modal.
+    page.click("#exit-session")
+    wait_home(page)
+    wait_visible(page, "#home-deck-1")
+    buy_card = next(c for c in cards if c["idx"] == 101)
+    db_exec(
+        "UPDATE progress SET suspended = 1 WHERE mode = 'anki' AND card_id != ?",
+        (buy_card["id"],),
+    )
+    db_exec(
+        "UPDATE progress SET suspended = 0 WHERE mode = 'anki' AND card_id = ?",
+        (buy_card["id"],),
+    )
+    page.click("#home-deck-1")
+    wait_visible(page, "#flashcard")
+    wait_exact(page, ".flash-hanzi-front", buy_card["hanzi"])
+    page.locator("#anki-pinyin").click()
+    page.keyboard.press("Space")
+    wait_visible(page, "#flash-back")
+    check(
+        text(page, ".context-hanzi") == "哪儿可以买到苹果和鸡蛋？"
+        and text(page, ".context-ru") == "Где я могу купить яблоки и яйца?",
+        "focus[anki]: card 哪儿 shows the context 哪儿可以买到苹果和鸡蛋？",
+        text(page, ".context-hanzi"),
+    )
+    context_buttons = page.eval_on_selector_all(
+        ".context-hanzi .hz-char",
+        """els => els.map(e => ({
+            ch: e.dataset.hz, word: e.dataset.word || '', pinyin: e.dataset.wordPinyin || '',
+            meaning: e.dataset.wordMeaning || '', target: e.classList.contains('is-target'),
+        }))""",
+    )
+    check(
+        "".join(item["ch"] for item in context_buttons) == "哪儿可以买到苹果和鸡蛋"
+        and [item["ch"] for item in context_buttons if item["target"]] == ["哪", "儿"]
+        and [item["word"] for item in context_buttons] == [
+            "哪儿", "哪儿", "可以", "可以", "买到", "买到", "苹果", "苹果", "", "鸡蛋", "鸡蛋",
+        ]
+        and context_buttons[4]["pinyin"] == "mǎi dào" and context_buttons[4]["meaning"] == "купить, приобрести"
+        and context_buttons[5]["pinyin"] == "mǎi dào" and context_buttons[5]["meaning"] == "купить, приобрести",
+        "focus[anki]: 买 and 到 stay one context word 买到 with pinyin and meaning",
+        context_buttons,
+    )
+    page.click('.context-hanzi .hz-char[data-hz="买"]')
+    wait_exact(page, "#components-title", "Слово 买到")
+    wait_exact(page, ".components-modal .comp-hero-char", "买")
+    check(
+        text(page, ".comp-word-card-label") == "СЛОВО В ПРЕДЛОЖЕНИИ"
+        and text(page, ".comp-word-card-hanzi") == "买到"
+        and text(page, ".comp-word-card-pinyin") == "mǎi dào"
+        and text(page, ".comp-word-card-meaning") == "купить, приобрести"
+        and norm(text(page, ".comp-char-label")).casefold() == "иероглиф 买",
+        "focus[anki]: clicking 买 opens the word 买到 above 买's own composition",
+        (text(page, ".comp-word-card-hanzi"), text(page, ".comp-word-card-pinyin"), text(page, ".comp-word-card-meaning")),
+    )
+    page.click("#comp-word-all")
+    wait_exact(page, "#components-title", "Состав слова 买到")
+    wait_exact(page, ".components-modal .comp-word-item .comp-hero-char", "买")
+    post_chars = page.eval_on_selector_all(
+        ".components-modal .comp-word-item .comp-hero-char", "els => els.map(e => e.textContent)"
+    )
+    check(
+        post_chars == ["买", "到"] and text(page, ".comp-word-card-meaning") == "купить, приобрести",
+        "focus[anki]: whole-word view decomposes both characters of 买到",
+        post_chars,
+    )
+    page.keyboard.press("Escape")
+    wait_modal_closed(page)
+    check(page.locator("#flash-back").is_visible(), "focus[anki]: closing the 买到 modal keeps the flashcard")
+
 
 def focus_writing(page, state):
     log("  focus[writing] -> " + BASE)

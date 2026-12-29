@@ -3643,17 +3643,53 @@ class ApiTests(unittest.TestCase):
             {"text": "后边", "pinyin": "hòu bian", "meaning": "задняя сторона; позади, сзади"},
         )
         self.assertEqual(by_text["学校"]["meaning"], "школа (учебное заведение)")
+        # Card 101 (哪儿): 买到 is one word in context (not 买 + 到), with
+        # its own pinyin and Russian gloss.
+        answer = self.client.post(
+            f"/api/cards/{cards[101]['id']}/check", json={"reveal": True}
+        ).get_json()["answer"]
+        self.assertEqual(answer["example"]["hanzi"], "哪儿可以买到苹果和鸡蛋？")
+        self.assertEqual(
+            [t["text"] for t in answer["context_words"]],
+            ["哪儿", "可以", "买到", "苹果", "和", "鸡蛋", "？"],
+        )
+        by_text = {t["text"]: t for t in answer["context_words"]}
+        self.assertEqual(
+            by_text["买到"],
+            {"text": "买到", "pinyin": "mǎi dào", "meaning": "купить, приобрести"},
+        )
         # Without a target the same sentence still keeps multi-char words together.
         segmented = app_module.segment_context_words("我买了一些水果。")
         self.assertEqual([t["text"] for t in segmented], ["我", "买", "了", "一些", "水果", "。"])
         # Other extra dictionary words are grouped too (not only card prompts).
         segmented = app_module.segment_context_words("他每天早上六点起床。")
-        self.assertEqual([t["text"] for t in segmented], ["他", "每天", "早上", "六", "点", "起床", "。"])
+        self.assertEqual([t["text"] for t in segmented], ["他", "每天", "早上", "六点", "起床", "。"])
         by_text = {t["text"]: t for t in segmented}
         self.assertEqual(
             by_text["每天"],
             {"text": "每天", "pinyin": "měi tiān", "meaning": "каждый день, ежедневно"},
         )
+        # Regression guard for words that must stay separate or form one
+        # curated word across different sentence contexts.
+        expected_segments = {
+            "我们都会说中文。": ["我们", "都", "会", "说", "中文", "。"],
+            "政府应该为人民服务。": ["政府", "应该", "为", "人民", "服务", "。"],
+            "这家店主打平价服装。": ["这家", "店", "主打", "平价", "服装", "。"],
+            "这次是我不对，你就饶了我吧。": ["这次", "是", "我", "不对", "，", "你", "就", "饶", "了", "我", "吧", "。"],
+            "他先洗手，接着坐下来吃饭。": ["他", "先", "洗手", "，", "接着", "坐下来", "吃饭", "。"],
+            "这个问题我琢磨了好几天。": ["这个", "问题", "我", "琢磨", "了", "好几天", "。"],
+            "全家人喜洋洋地迎接新年。": ["全家人", "喜洋洋", "地", "迎接", "新年", "。"],
+            "记者揭露了工厂偷排污水的行为。": ["记者", "揭露", "了", "工厂", "偷", "排", "污水", "的", "行为", "。"],
+            "这家工厂设备落后，生产效率低下。": ["这家", "工厂", "设备", "落后", "，", "生产", "效率", "低下", "。"],
+            "妈妈把鱼蒸熟后才端上桌。": ["妈妈", "把", "鱼", "蒸", "熟", "后", "才", "端", "上桌", "。"],
+            "他裸着上身，在河边洗衣服。": ["他", "裸", "着", "上身", "，", "在", "河边", "洗", "衣服", "。"],
+            "妈妈买了几个气球，准备给孩子过生日。": ["妈妈", "买", "了", "几个", "气球", "，", "准备", "给", "孩子", "过生日", "。"],
+            "我买了两斤香蕉，准备带回家。": ["我", "买", "了", "两斤", "香蕉", "，", "准备", "带", "回家", "。"],
+            "六点三十分，三个人坐上了长途汽车。": ["六点", "三十分", "，", "三个", "人", "坐上", "了", "长途汽车", "。"],
+        }
+        for sentence, expected in expected_segments.items():
+            segmented = app_module.segment_context_words(sentence)
+            self.assertEqual([t["text"] for t in segmented], expected, sentence)
         # A custom target word is forced as one token and uses the card's meaning.
         custom = app_module.segment_context_words(
             "我们的老师是中国人。", "老师", {"pinyin": "CUSTOM", "meaning": "CUSTOM"}
