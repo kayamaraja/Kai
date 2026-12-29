@@ -60,7 +60,7 @@ CURL_SPEED_TIME = "60"
 CURL_MAX_TIME = "1800"
 APK_PYC_MODULES = (
     "android_entry.pyc", "apkg_import.pyc", "app.pyc",
-    "kai_seed_data.pyc", "pinyin_utils.pyc", "srs.pyc",
+    "kai_dictionary.pyc", "kai_seed_data.pyc", "pinyin_utils.pyc", "srs.pyc",
 )
 ZIP_FORBIDDEN_PARTS = ("/data/", "/tests/", "/tools/", "/static/audio/decks/", "/static/audio/tmp/")
 

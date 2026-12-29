@@ -142,6 +142,7 @@ rem Полный smoke-тест перед релизом
 | `app.py` | Flask-приложение, REST API, SQLite-схема, миграции, встроенные колоды |
 | `launcher.py` | точка входа `Kai.exe`: локальный сервер и окно Kai (pywebview + WebView2) |
 | `kai_seed_data.py` | сжатые встроенные колоды HSKStory и русские переводы |
+| `kai_dictionary.py` | сжатый словарь дополнительных слов для разбиения контекстных предложений (собирается `tools/build_word_dict.py`) |
 | `apkg_import.py`, `pinyin_utils.py`, `srs.py` | импорт `.apkg`, проверка пиньиня, планировщик повторений |
 | `templates\`, `static\` | интерфейс, стили, скрипты, озвучка, данные черт и состава иероглифов |
 | `mobile\android\` | Gradle-проект Android-приложения (Chaquopy) |
@@ -156,6 +157,7 @@ rem Полный smoke-тест перед релизом
 
 - **HanziLookupJS** — GPLv3; **Hanzi Writer** — MIT; **hanzi-writer-data** — Arphic Public License; **Make Me a Hanzi** (состав иероглифов) — LGPLv3. Тексты лицензий — в `static/vendor/`.
 - **Колоды HSKStory** (HSK 1 – HSK 7–9) — сторонние учебные данные; русские переводы примеров и глосс вшиты в `kai_seed_data.py`.
+- **Дополнительный словарь** `kai_dictionary.py` — частоты слов из [jieba](https://github.com/fxsjy/jieba) (MIT), пиньинь и толкования из [CC-CEDICT](https://cc-cedict.org/) (CC BY-SA 4.0), русские глоссы — машинный перевод с ручной правкой частых слов.
 - **Аудио**: слова HSK 1 — записи zhonga.ru; примеры и остальные встроенные колоды — из исходных архивов HSKStory.
 
 Если вы правообладатель и хотите убрать какие-либо сторонние данные, создайте issue в репозитории.

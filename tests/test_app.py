@@ -3626,9 +3626,34 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(by_text["老师"], {"text": "老师", "pinyin": "lǎo shī", "meaning": "учитель, преподаватель"})
         self.assertEqual(by_text["我们"]["pinyin"], "wǒ men")
         self.assertEqual(by_text["中国"]["meaning"], "Китай")
+        # Card 147 (家): 后边 is not a card prompt, but the extra dictionary
+        # knows it as a word, so it must not fall apart into 后 + 边.
+        answer = self.client.post(
+            f"/api/cards/{cards[147]['id']}/check", json={"reveal": True}
+        ).get_json()["answer"]
+        self.assertEqual(answer["example"]["hanzi"], "我家在学校后边。")
+        words = answer["context_words"]
+        self.assertEqual(
+            [t["text"] for t in words],
+            ["我", "家", "在", "学校", "后边", "。"],
+        )
+        by_text = {t["text"]: t for t in words}
+        self.assertEqual(
+            by_text["后边"],
+            {"text": "后边", "pinyin": "hòu bian", "meaning": "задняя сторона; позади, сзади"},
+        )
+        self.assertEqual(by_text["学校"]["meaning"], "школа (учебное заведение)")
         # Without a target the same sentence still keeps multi-char words together.
         segmented = app_module.segment_context_words("我买了一些水果。")
         self.assertEqual([t["text"] for t in segmented], ["我", "买", "了", "一些", "水果", "。"])
+        # Other extra dictionary words are grouped too (not only card prompts).
+        segmented = app_module.segment_context_words("他每天早上六点起床。")
+        self.assertEqual([t["text"] for t in segmented], ["他", "每天", "早上", "六", "点", "起床", "。"])
+        by_text = {t["text"]: t for t in segmented}
+        self.assertEqual(
+            by_text["每天"],
+            {"text": "每天", "pinyin": "měi tiān", "meaning": "каждый день, ежедневно"},
+        )
         # A custom target word is forced as one token and uses the card's meaning.
         custom = app_module.segment_context_words(
             "我们的老师是中国人。", "老师", {"pinyin": "CUSTOM", "meaning": "CUSTOM"}
@@ -3650,6 +3675,9 @@ class ApiTests(unittest.TestCase):
                 self.assertEqual("".join(t["text"] for t in tokens), card["example_hanzi"])
                 if card["hanzi"] in card["example_hanzi"]:
                     self.assertIn(card["hanzi"], [t["text"] for t in tokens])
+                for token in tokens:
+                    if len(token["text"]) > 1 and app_module.CJK_RE.match(token["text"]):
+                        self.assertTrue(token["pinyin"] and token["meaning"], token)
                 checked += 1
         self.assertEqual(checked, BUNDLED_TOTAL)
         # A card without a sentence gets an empty token list.

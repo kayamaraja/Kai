@@ -32,6 +32,7 @@ from flask import Flask, Response, current_app, g, has_app_context, jsonify, red
 from flask.config import Config
 
 from apkg_import import ApkgError, parse_apkg
+from kai_dictionary import load_extra_words
 from kai_seed_data import (
     load_extra_seeds,
     load_primary_seed,
@@ -1900,11 +1901,14 @@ UNKNOWN_CHAR_COST = 30.0
 
 @lru_cache(maxsize=1)
 def load_word_data() -> dict[str, Any]:
-    """Dictionary of HSK card words and unigram weights for segmentation.
+    """Dictionary of card words, extra dictionary words and unigram weights.
 
-    The word meanings are the curated Russian card prompts; single characters
-    absent from the card vocabulary fall back to components.json.  Weights are
-    approximated from the bundled example sentences and computed once.
+    The card word meanings are the curated Russian prompts from the bundled
+    HSKStory decks.  Additional common words from ``kai_dictionary.py`` (for
+    example 后边, which is not a card prompt) bring their pinyin, Russian
+    gloss and frequency-based cost.  Single characters absent from the card
+    vocabulary fall back to components.json.  Weights are approximated from
+    the bundled example sentences and computed once.
     """
     lexicon: dict[str, dict[str, str]] = {}
     sentences: list[str] = []
@@ -1940,6 +1944,15 @@ def load_word_data() -> dict[str, Any]:
             freq[ch] = 1
     total = sum(freq.values()) or 1
     costs = {word: -math.log(count / total) for word, count in freq.items()}
+    # Extra dictionary words (CC-CEDICT/jieba based) fill words missing from
+    # the HSKStory vocabulary, e.g. 后边 in «我家在学校后边。».
+    for word, (pinyin, meaning, cost) in load_extra_words().items():
+        if word in lexicon:
+            continue
+        lexicon[word] = {"pinyin": pinyin, "meaning": meaning}
+        costs[word] = cost
+        if len(word) > max_len:
+            max_len = len(word)
     return {
         "words": lexicon,
         "costs": costs,
@@ -1956,9 +1969,11 @@ def segment_context_words(
     """Split a context sentence into words with pinyin and Russian meanings.
 
     Every token concatenates back to the original sentence.  Words known from
-    the HSK decks use their pinyin/card meaning; other single characters fall
-    back to the character gloss.  The studied target word is always kept as
-    one token when it occurs in the sentence.
+    the HSK decks use their pinyin/card meaning; extra words from
+    ``kai_dictionary.py`` (such as 后边 or 每天) use their dictionary pinyin
+    and Russian gloss; other single characters fall back to the character
+    gloss.  The studied target word is always kept as one token when it occurs
+    in the sentence.
     """
     value = str(text or "")
     if not value:

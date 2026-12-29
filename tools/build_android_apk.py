@@ -51,7 +51,7 @@ KEY_PASSWORD = "kaiandroid"
 KEY_DNAME = "CN=Kai Android, OU=Kai, O=Kai, C=RU"
 
 # Python modules copied from the repository root into the APK (Chaquopy source).
-PYTHON_MODULES = ("app.py", "apkg_import.py", "srs.py", "pinyin_utils.py", "kai_seed_data.py")
+PYTHON_MODULES = ("app.py", "apkg_import.py", "srs.py", "pinyin_utils.py", "kai_seed_data.py", "kai_dictionary.py")
 STORED_SUFFIXES = {".mp3", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".zip", ".woff", ".woff2"}
 
 

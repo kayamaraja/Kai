@@ -16,7 +16,8 @@ Drives the real UI in headless Microsoft Edge through Playwright:
     layout with the rating row underneath (single column on narrow screens),
     clickable hanzi, context sentence whose characters open the meaning of their
     word in the sentence plus the character's own composition (and a link to
-    the whole-word composition), translation and example audio (playbackRate),
+    the whole-word composition), including dictionary words that are not deck
+    prompts (后边 in «我家在学校后边。»), translation and example audio (playbackRate),
     word audio, Q/E ratings, components modal with drill-down and back,
   * Writing training: drawing with mouse and touch, the "Подсказка" hint action
     (fetched on demand, exactly one next stroke per click, no auto-play timer,
@@ -8352,6 +8353,71 @@ def focus_anki(page, state):
         and page.locator("#hz-lock-btn").get_attribute("aria-pressed") == "false",
         "focus[anki]: the next card starts locked again",
     )
+
+    # Card 家 (idx 147): «我家在学校后边。» — 后边 is not a deck prompt but
+    # must stay one word, with its own pinyin/meaning in the word modal.
+    page.click("#exit-session")
+    wait_home(page)
+    wait_visible(page, "#home-deck-1")
+    family = next(c for c in cards if c["idx"] == 147)
+    db_exec(
+        "UPDATE progress SET suspended = 1 WHERE mode = 'anki' AND card_id != ?",
+        (family["id"],),
+    )
+    page.click("#home-deck-1")
+    wait_visible(page, "#flashcard")
+    wait_exact(page, ".flash-hanzi-front", family["hanzi"])
+    page.locator("#anki-pinyin").click()
+    page.keyboard.press("Space")
+    wait_visible(page, "#flash-back")
+    check(
+        text(page, ".context-hanzi") == "我家在学校后边。" and text(page, ".context-ru") == "Мой дом находится за школой.",
+        "focus[anki]: card 家 shows the context 我家在学校后边。",
+        text(page, ".context-hanzi"),
+    )
+    context_buttons = page.eval_on_selector_all(
+        ".context-hanzi .hz-char",
+        """els => els.map(e => ({
+            ch: e.dataset.hz, word: e.dataset.word || '', pinyin: e.dataset.wordPinyin || '',
+            meaning: e.dataset.wordMeaning || '', target: e.classList.contains('is-target'),
+        }))""",
+    )
+    check(
+        "".join(item["ch"] for item in context_buttons) == "我家在学校后边"
+        and [item["ch"] for item in context_buttons if item["target"]] == ["家"]
+        and [item["word"] for item in context_buttons] == ["", "", "", "学校", "学校", "后边", "后边"]
+        and context_buttons[3]["pinyin"] == "xué xiào" and context_buttons[3]["meaning"] == "школа (учебное заведение)"
+        and context_buttons[5]["pinyin"] == "hòu bian"
+        and context_buttons[5]["meaning"] == "задняя сторона; позади, сзади",
+        "focus[anki]: 后边 stays one context word instead of standalone 后 + 边",
+        context_buttons,
+    )
+    page.click('.context-hanzi .hz-char[data-hz="后"]')
+    wait_exact(page, "#components-title", "Слово 后边")
+    wait_exact(page, ".components-modal .comp-hero-char", "后")
+    check(
+        text(page, ".comp-word-card-label") == "СЛОВО В ПРЕДЛОЖЕНИИ"
+        and text(page, ".comp-word-card-hanzi") == "后边"
+        and text(page, ".comp-word-card-pinyin") == "hòu bian"
+        and text(page, ".comp-word-card-meaning") == "задняя сторона; позади, сзади"
+        and norm(text(page, ".comp-char-label")).casefold() == "иероглиф 后",
+        "focus[anki]: clicking 后 opens the word 后边 above 后's own composition",
+        (text(page, ".comp-word-card-hanzi"), text(page, ".comp-word-card-pinyin"), text(page, ".comp-word-card-meaning")),
+    )
+    page.click("#comp-word-all")
+    wait_exact(page, "#components-title", "Состав слова 后边")
+    wait_exact(page, ".components-modal .comp-word-item .comp-hero-char", "后")
+    post_chars = page.eval_on_selector_all(
+        ".components-modal .comp-word-item .comp-hero-char", "els => els.map(e => e.textContent)"
+    )
+    check(
+        post_chars == ["后", "边"] and text(page, ".comp-word-card-meaning") == "задняя сторона; позади, сзади",
+        "focus[anki]: whole-word view decomposes both characters of 后边",
+        post_chars,
+    )
+    page.keyboard.press("Escape")
+    wait_modal_closed(page)
+    check(page.locator("#flash-back").is_visible(), "focus[anki]: closing the 后边 modal keeps the flashcard")
 
 
 def focus_writing(page, state):
