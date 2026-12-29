@@ -1141,27 +1141,62 @@ html[data-platform="android"] .home-option-key { display: none !important; }
   z-index: 90;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 16px;
-  padding: 16px 14px 20px;
+  align-items: stretch;
+  gap: 10px;
+  padding: 10px 12px 12px;
   background: var(--bg);
-  overflow-y: auto;
+  overflow: auto;
   overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 .draw-area.is-fullscreen .draw-fullscreen-word {
   display: block;
+  flex: 0 0 auto;
+  align-self: center;
   max-width: 100%;
-  font-size: clamp(18px, 2.6vw, 26px);
+  font-size: clamp(15px, 1.7vw, 21px);
   font-weight: 600;
   line-height: 1.25;
   color: var(--text-strong);
   text-align: center;
   overflow-wrap: anywhere;
 }
-.draw-area.is-fullscreen .cell {
-  width: calc(clamp(120px, min(34vh, 32vw), 280px) * var(--write-zoom, 1));
+.draw-area.is-fullscreen .cells {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: repeat(var(--fs-cols, 1), var(--fs-cell, 320px));
+  gap: 12px;
+  justify-content: center;
+  align-content: center;
+  width: max-content;
+  max-width: none;
+  margin: auto;
 }
+.draw-area.is-fullscreen .cell {
+  width: var(--fs-cell, 320px);
+  max-width: none;
+  border-radius: 10px;
+}
+.draw-area.is-fullscreen .cell-box { gap: 0; }
+.draw-area.is-fullscreen .cell-badge { display: none; }
+.draw-area.is-fullscreen .cell-clear {
+  top: 10px;
+  right: 10px;
+  width: 30px;
+  height: 30px;
+  font-size: 18px;
+  background: rgba(27, 27, 27, 0.86);
+}
+.draw-area.is-fullscreen .draw-tools {
+  flex: 0 0 auto;
+  align-self: center;
+  gap: 6px;
+}
+.draw-area.is-fullscreen .draw-tools .tool-btn {
+  padding: 5px 10px;
+  font-size: 12.5px;
+}
+.draw-area.is-fullscreen .draw-tools .tool-key { display: none; }
 body.write-fullscreen-open { overflow: hidden; }
 
 .cells {
@@ -2170,12 +2205,68 @@ table.cards-table {
   color: var(--muted);
 }
 
+.brush-color-picker {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  max-width: 390px;
+}
 .brush-swatches {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
   max-width: 330px;
+}
+.brush-color-picker .brush-swatches { max-width: none; }
+.brush-custom {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 9px 0 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: #242424;
+  cursor: pointer;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+.brush-custom:hover { border-color: #6a6a6a; }
+.brush-custom.is-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.35);
+}
+.brush-custom:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.brush-color-input {
+  position: relative;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+.brush-color-input::-webkit-color-swatch-wrapper { padding: 0; border-radius: 50%; }
+.brush-color-input::-webkit-color-swatch { border: 1px solid rgba(255, 255, 255, 0.22); border-radius: 50%; }
+.brush-color-input::-moz-color-swatch { border: 1px solid rgba(255, 255, 255, 0.22); border-radius: 50%; }
+.brush-custom-text {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.brush-color-value {
+  min-width: 62px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  text-align: right;
 }
 .brush-swatch {
   display: grid;
@@ -3485,10 +3576,9 @@ table.cards-table {
       calc(150px * var(--write-zoom, 1))
     );
   }
-  .draw-area.is-fullscreen .cell {
-    width: calc(clamp(108px, min(30vh, 40vw), 188px) * var(--write-zoom, 1));
-  }
+  .brush-color-picker { justify-content: flex-start; max-width: none; }
   .brush-swatches { justify-content: flex-start; max-width: none; }
+  .brush-color-value { text-align: left; }
   .cell-clear { top: 4px; right: 4px; width: 22px; height: 22px; }
   .form-grid { grid-template-columns: 1fr; }
   .form-grid .form-field { margin-bottom: 12px; }

@@ -63,12 +63,12 @@ from .pinyin_utils import (
     pinyin_plain,
 )
 from .settings_store import (
-    ALLOWED_BRUSH_COLORS,
     ALLOWED_BRUSH_STYLES,
     ALLOWED_CARD_ORDERS,
     ALLOWED_EXAMPLE_RATES,
     ALLOWED_FONTS,
     ALLOWED_THEMES,
+    ALLOWED_WRITE_FULLSCREEN_SIZES,
     ALLOWED_WRITE_ZOOMS,
     DAILY_LIMIT_MAX,
     DEFAULT_SETTINGS,
@@ -76,8 +76,11 @@ from .settings_store import (
     LEECH_THRESHOLD_MAX,
     LEECH_THRESHOLD_MIN,
     SETTING_KEYS,
+    DEFAULT_BRUSH_COLOR,
     canonical_hotkey,
     load_settings,
+    normalize_brush_color,
+    parse_hex_color,
     parse_int_setting,
     save_setting,
     validate_hotkey,
@@ -108,7 +111,7 @@ BASE_DIR = (
         else Path(__file__).resolve().parent.parent
     )
 )
-APP_VERSION = (os.environ.get("KAI_VERSION") or "1.4.0").strip()
+APP_VERSION = (os.environ.get("KAI_VERSION") or "1.4.1").strip()
 DATA_DIR = BASE_DIR / "data"
 DEFAULT_DB = DATA_DIR / "app.db"
 VENDOR_DIR = BASE_DIR / "static" / "vendor"
@@ -600,6 +603,14 @@ def init_db(db_path: str | Path) -> None:
                     "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
                     (key, str(value)),
                 )
+            # Kai 1.4.0 stored palette keys such as "gold"; persist the
+            # migrated #rrggbb value so older databases become canonical.
+            row = conn.execute("SELECT value FROM settings WHERE key = 'brush_color'").fetchone()
+            migrated = normalize_brush_color(row["value"]) if row is not None else None
+            conn.execute(
+                "UPDATE settings SET value = ? WHERE key = 'brush_color'",
+                (migrated or DEFAULT_BRUSH_COLOR,),
+            )
         seeded = conn.execute("SELECT value FROM meta WHERE key = 'seeded_at'").fetchone()
         if seeded is None:
             _seed_database(conn)
@@ -2645,10 +2656,17 @@ def create_app(db_path: str | Path | None = None) -> Flask:
 
         write_zoom = current["write_zoom"]
         if "write_zoom" in data:
-            value = parse_int_setting(data["write_zoom"], 100, 200)
+            value = parse_int_setting(data["write_zoom"], 100, 300)
             if value is None or value not in ALLOWED_WRITE_ZOOMS:
                 return jsonify({"error": "Масштаб поля для рисования: выберите значение из списка."}), 400
             write_zoom = value
+
+        write_fullscreen_size = current["write_fullscreen_size"]
+        if "write_fullscreen_size" in data:
+            value = parse_int_setting(data["write_fullscreen_size"], 0, 1600)
+            if value is None or value not in ALLOWED_WRITE_FULLSCREEN_SIZES:
+                return jsonify({"error": "Размер поля на весь экран: выберите значение из списка."}), 400
+            write_fullscreen_size = value
 
         brush_style = current["brush_style"]
         if "brush_style" in data:
@@ -2659,10 +2677,10 @@ def create_app(db_path: str | Path | None = None) -> Flask:
 
         brush_color = current["brush_color"]
         if "brush_color" in data:
-            value = data["brush_color"]
-            if not isinstance(value, str) or value.strip().lower() not in ALLOWED_BRUSH_COLORS:
-                return jsonify({"error": "Выберите цвет кисти из списка."}), 400
-            brush_color = value.strip().lower()
+            value = parse_hex_color(data["brush_color"])
+            if value is None:
+                return jsonify({"error": "Цвет кисти: укажите цвет в формате #RRGGBB."}), 400
+            brush_color = value
 
         auto_update = current["auto_update"]
         if "auto_update" in data:
@@ -2703,6 +2721,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             save_setting(conn, "context_spoiler_pinyin", context_spoiler_pinyin)
             save_setting(conn, "auto_pronounce", auto_pronounce)
             save_setting(conn, "write_zoom", write_zoom)
+            save_setting(conn, "write_fullscreen_size", write_fullscreen_size)
             save_setting(conn, "brush_style", brush_style)
             save_setting(conn, "brush_color", brush_color)
             save_setting(conn, "auto_update", auto_update)

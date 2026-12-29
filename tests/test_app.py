@@ -73,8 +73,9 @@ DEFAULT_SETTINGS = {
     "context_spoiler_pinyin": False,
     "auto_pronounce": False,
     "write_zoom": 100,
+    "write_fullscreen_size": 0,
     "brush_style": "standard",
-    "brush_color": "light",
+    "brush_color": "#ece9f4",
     "auto_update": False,
     "new_limit": 0,
     "review_limit": 0,
@@ -2989,8 +2990,9 @@ class ApiTests(unittest.TestCase):
             "context_spoiler_pinyin": False,
             "auto_pronounce": False,
             "write_zoom": 100,
+            "write_fullscreen_size": 0,
             "brush_style": "standard",
-            "brush_color": "light",
+            "brush_color": "#ece9f4",
             "auto_update": False,
             "new_limit": 0,
             "review_limit": 0,
@@ -3079,17 +3081,32 @@ class ApiTests(unittest.TestCase):
             {"auto_pronounce": [True]},
             {"write_zoom": 0},
             {"write_zoom": 110},
-            {"write_zoom": 225},
+            {"write_zoom": 325},
             {"write_zoom": "125"},
             {"write_zoom": None},
             {"write_zoom": True},
             {"write_zoom": 125.5},
+            {"write_fullscreen_size": -1},
+            {"write_fullscreen_size": 500},
+            {"write_fullscreen_size": 900},
+            {"write_fullscreen_size": 1800},
+            {"write_fullscreen_size": "1000"},
+            {"write_fullscreen_size": None},
+            {"write_fullscreen_size": True},
+            {"write_fullscreen_size": 1000.5},
             {"brush_style": "fountain"},
             {"brush_style": ""},
             {"brush_style": None},
             {"brush_style": 5},
             {"brush_style": ["standard"]},
             {"brush_color": "black"},
+            {"brush_color": "light"},
+            {"brush_color": "gold"},
+            {"brush_color": "#abc"},
+            {"brush_color": "#12345g"},
+            {"brush_color": "#1234567"},
+            {"brush_color": "#123456; color: red"},
+            {"brush_color": "#ece9f4ff"},
             {"brush_color": ""},
             {"brush_color": None},
             {"brush_color": 1},
@@ -3163,8 +3180,13 @@ class ApiTests(unittest.TestCase):
                 {"write_zoom": 110},
                 "Масштаб поля для рисования: выберите значение из списка.",
             ),
+            (
+                {"write_fullscreen_size": 900},
+                "Размер поля на весь экран: выберите значение из списка.",
+            ),
             ({"brush_style": "fountain"}, "Выберите стиль кисти из списка."),
-            ({"brush_color": "black"}, "Выберите цвет кисти из списка."),
+            ({"brush_color": "black"}, "Цвет кисти: укажите цвет в формате #RRGGBB."),
+            ({"brush_color": "gold"}, "Цвет кисти: укажите цвет в формате #RRGGBB."),
             ({"new_limit": -1}, "Лимит новых карточек: целое число от 0 до 9999 (0 — без ограничения)."),
             ({"review_limit": 10000}, "Лимит повторений: целое число от 0 до 9999 (0 — без ограничения)."),
             ({"leech_threshold": 0}, "Порог трудных карточек: целое число от 1 до 99."),
@@ -3214,54 +3236,80 @@ class ApiTests(unittest.TestCase):
             (
                 res.get_json()["auto_pronounce"],
                 res.get_json()["write_zoom"],
+                res.get_json()["write_fullscreen_size"],
                 res.get_json()["brush_style"],
                 res.get_json()["brush_color"],
             ),
-            (False, 100, "standard", "light"),
+            (False, 100, 0, "standard", "#ece9f4"),
         )
 
-        # Writing zoom, brush style/colour and auto-pronounce are validated and persist.
+        # Writing zoom, fullscreen size, brush style/colour and auto-pronounce are validated and persist.
         res = self.client.put(
             "/api/settings",
-            json={"auto_pronounce": True, "write_zoom": 175, "brush_style": "Calligraphy", "brush_color": "GOLD"},
+            json={
+                "auto_pronounce": True,
+                "write_zoom": 175,
+                "write_fullscreen_size": 1000,
+                "brush_style": "Calligraphy",
+                "brush_color": "#F2C14E",
+            },
         )
         self.assertEqual(res.status_code, 200)
         self.assertEqual(
             (
                 res.get_json()["auto_pronounce"],
                 res.get_json()["write_zoom"],
+                res.get_json()["write_fullscreen_size"],
                 res.get_json()["brush_style"],
                 res.get_json()["brush_color"],
             ),
-            (True, 175, "calligraphy", "gold"),
+            (True, 175, 1000, "calligraphy", "#f2c14e"),
         )
         res = self.client.put("/api/settings", json={"write_zoom": 125})
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.get_json()["write_zoom"], 125)
         self.assertTrue(res.get_json()["auto_pronounce"])
+        self.assertEqual(res.get_json()["write_fullscreen_size"], 1000)
         self.assertEqual(res.get_json()["brush_style"], "calligraphy")
-        self.assertEqual(res.get_json()["brush_color"], "gold")
-        for zoom in (100, 125, 150, 175, 200):
+        self.assertEqual(res.get_json()["brush_color"], "#f2c14e")
+        for zoom in (100, 125, 150, 175, 200, 225, 250, 275, 300):
             res = self.client.put("/api/settings", json={"write_zoom": zoom})
             self.assertEqual(res.status_code, 200)
             self.assertEqual(res.get_json()["write_zoom"], zoom)
+        for size in (0, 800, 1000, 1200, 1400, 1600):
+            res = self.client.put("/api/settings", json={"write_fullscreen_size": size})
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.get_json()["write_fullscreen_size"], size)
         for style in ("standard", "calligraphy", "brush", "pen", "marker"):
             res = self.client.put("/api/settings", json={"brush_style": style})
             self.assertEqual(res.status_code, 200)
             self.assertEqual(res.get_json()["brush_style"], style)
-        for color in ("light", "white", "gold", "amber", "coral", "pink", "violet", "sky", "mint", "green"):
+        for color, stored in (
+            ("#ece9f4", "#ece9f4"),
+            ("#FFFFFF", "#ffffff"),
+            ("#12AbCd", "#12abcd"),
+            ("  #5cc8ff  ", "#5cc8ff"),
+            ("#000000", "#000000"),
+        ):
             res = self.client.put("/api/settings", json={"brush_color": color})
             self.assertEqual(res.status_code, 200)
-            self.assertEqual(res.get_json()["brush_color"], color)
+            self.assertEqual(res.get_json()["brush_color"], stored)
         res = self.client.put(
             "/api/settings",
-            json={"auto_pronounce": False, "write_zoom": 100, "brush_style": "standard", "brush_color": "light"},
+            json={
+                "auto_pronounce": False,
+                "write_zoom": 100,
+                "write_fullscreen_size": 0,
+                "brush_style": "standard",
+                "brush_color": "#ece9f4",
+            },
         )
         self.assertEqual(res.status_code, 200)
         self.assertFalse(res.get_json()["auto_pronounce"])
         self.assertEqual(res.get_json()["write_zoom"], 100)
+        self.assertEqual(res.get_json()["write_fullscreen_size"], 0)
         self.assertEqual(res.get_json()["brush_style"], "standard")
-        self.assertEqual(res.get_json()["brush_color"], "light")
+        self.assertEqual(res.get_json()["brush_color"], "#ece9f4")
 
         # Daily limits and the difficult-card threshold are validated and persist.
         res = self.client.put("/api/settings", json={"new_limit": 15})
@@ -3360,6 +3408,7 @@ class ApiTests(unittest.TestCase):
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('example_rate', '2.5')")
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('auto_pronounce', 'maybe')")
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('write_zoom', '999')")
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('write_fullscreen_size', '999')")
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('brush_style', 'ink')")
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('brush_color', 'rainbow')")
         conn.close()
@@ -3385,8 +3434,9 @@ class ApiTests(unittest.TestCase):
                 "context_spoiler_pinyin": False,
                 "auto_pronounce": False,
                 "write_zoom": 100,
+                "write_fullscreen_size": 0,
                 "brush_style": "standard",
-                "brush_color": "light",
+                "brush_color": "#ece9f4",
                 "auto_update": False,
                 "new_limit": 0,
                 "review_limit": 0,
@@ -3396,16 +3446,18 @@ class ApiTests(unittest.TestCase):
         conn = sqlite3.connect(self.db_path)
         try:
             keys = {row[0] for row in conn.execute("SELECT key FROM settings")}
+            raw_color = conn.execute("SELECT value FROM settings WHERE key = 'brush_color'").fetchone()[0]
         finally:
             conn.close()
+        self.assertEqual(raw_color, "#ece9f4")
         self.assertEqual(
             keys,
             {"theme", "font", "hotkey_again", "hotkey_good", "hotkey_word", "hotkey_sentence",
              "hotkey_undo_rating", "hotkey_hint", "hotkey_undo_stroke",
              "hotkey_clear_strokes", "hotkey_replay_strokes",
              "card_order", "example_rate", "context_spoiler", "context_spoiler_pinyin",
-             "auto_pronounce", "write_zoom", "brush_style", "brush_color", "auto_update",
-             "new_limit", "review_limit", "leech_threshold"},
+             "auto_pronounce", "write_zoom", "write_fullscreen_size", "brush_style", "brush_color",
+             "auto_update", "new_limit", "review_limit", "leech_threshold"},
         )
         # Legacy/garbled raw values for the spoilers fall back to "off".
         conn = sqlite3.connect(self.db_path)
@@ -3424,6 +3476,44 @@ class ApiTests(unittest.TestCase):
         app4 = create_app(db_path=self.db_path)
         self.assertIs(app4.test_client().get("/api/settings").get_json()["context_spoiler"], True)
         self.assertIs(app4.test_client().get("/api/settings").get_json()["context_spoiler_pinyin"], True)
+
+    def test_legacy_brush_colors_are_migrated_to_hex(self):
+        # Kai 1.4.0 saved fixed palette keys. Loading such a database migrates
+        # the key to its equivalent #rrggbb colour and stores it back.
+        for legacy, expected in (
+            ("light", "#ece9f4"),
+            ("white", "#ffffff"),
+            ("gold", "#f2c14e"),
+            ("amber", "#f59e42"),
+            ("coral", "#ff7a6b"),
+            ("pink", "#f47bb5"),
+            ("violet", "#a78bfa"),
+            ("sky", "#5cc8ff"),
+            ("mint", "#5fe0c0"),
+            ("green", "#6fd67a"),
+            ("#A1B2C3", "#a1b2c3"),
+        ):
+            with self.subTest(legacy=legacy):
+                conn = sqlite3.connect(self.db_path)
+                with conn:
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('brush_color', ?)", (legacy,))
+                conn.close()
+                app2 = create_app(db_path=self.db_path)
+                client2 = app2.test_client()
+                self.assertEqual(client2.get("/api/settings").get_json()["brush_color"], expected)
+                conn = sqlite3.connect(self.db_path)
+                try:
+                    raw = conn.execute("SELECT value FROM settings WHERE key = 'brush_color'").fetchone()[0]
+                finally:
+                    conn.close()
+                self.assertEqual(raw, expected)
+        # The HTTP API itself accepts only #rrggbb, not legacy palette keys.
+        res = self.client.put("/api/settings", json={"brush_color": "gold"})
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res.get_json(), {"error": "Цвет кисти: укажите цвет в формате #RRGGBB."})
+        res = self.client.put("/api/settings", json={"brush_color": "#A1B2C3"})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.get_json()["brush_color"], "#a1b2c3")
 
     def test_legacy_audio_hotkeys_pick_free_keys_around_saved_ones(self):
         # Older databases had no word/sentence audio keys, and a rating key
@@ -4996,8 +5086,9 @@ class ApiTests(unittest.TestCase):
                 "context_spoiler_pinyin": False,
                 "auto_pronounce": False,
                 "write_zoom": 100,
+                "write_fullscreen_size": 0,
                 "brush_style": "standard",
-                "brush_color": "light",
+                "brush_color": "#ece9f4",
                 "auto_update": False,
                 "new_limit": 0,
                 "review_limit": 0,

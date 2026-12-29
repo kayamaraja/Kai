@@ -721,12 +721,100 @@
     btn.innerHTML = active ? FULLSCREEN_COLLAPSE_ICON : FULLSCREEN_EXPAND_ICON;
   }
 
+  const BASE_CANVAS = 512;
+  const FS_MIN_BACKING = 1024;
+  const FS_MAX_BACKING = 2048;
+
+  // Fullscreen cells use a crisp canvas: 1024x1024 as a baseline and up to
+  // 2048x2048 for large exact sizes / high-DPI screens. Normal mode stays 512.
+  function resizeCellCanvases(scope, cellSize) {
+    const area = scope || HD.els.view;
+    const session = HD.state.session;
+    const cur = session && session.current;
+    const inFullscreen = !!(area && area.classList && area.classList.contains("is-fullscreen"));
+    const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+    let target = BASE_CANVAS;
+    if (inFullscreen) {
+      const px = Math.max(1, Number(cellSize) || 0) * dpr;
+      target = Math.max(FS_MIN_BACKING, Math.min(FS_MAX_BACKING, Math.ceil(px / 1024) * 1024));
+    }
+    if (area && typeof area.querySelectorAll === "function") {
+      $$(".cell-canvas", area).forEach((canvas, idx) => {
+        if (canvas.width !== target || canvas.height !== target) {
+          canvas.width = target;
+          canvas.height = target;
+        }
+        const painter = cur && cur.painters && cur.painters[idx];
+        if (typeof painter === "function") painter();
+      });
+    }
+  }
+
+  // Pick the number of columns and the largest square cell size that fits the
+  // fullscreen viewport. With an exact size from Settings the cell keeps that
+  // size and the overlay scrolls when the grid is larger than the screen.
+  function layoutWriteFullscreen() {
+    const view = HD.els.view;
+    const area = view ? $("#draw-area", view) : null;
+    if (!area) return;
+    if (!area.classList.contains("is-fullscreen")) {
+      area.style.removeProperty("--fs-cell");
+      area.style.removeProperty("--fs-cols");
+      resizeCellCanvases(area, 0);
+      return;
+    }
+    const cells = $("#cells", area);
+    const boxes = $$(".cell-box", cells || area);
+    const count = Math.max(1, boxes.length);
+    const style = window.getComputedStyle(area);
+    const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+    const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+    const gap = parseFloat(style.rowGap) || 10;
+    const word = $(".draw-fullscreen-word", area);
+    const tools = $(".draw-tools", area);
+    const wordH = word ? word.offsetHeight : 0;
+    const toolsH = tools ? tools.offsetHeight : 0;
+    const availW = Math.max(160, area.clientWidth - padX);
+    const availH = Math.max(160, area.clientHeight - padY - wordH - toolsH - gap * 2 - 2);
+    const cellGap = cells ? parseFloat(window.getComputedStyle(cells).columnGap) || 12 : 12;
+    const exact = HD.writeFullscreenSizeValue();
+    let cols = 1;
+    let size = 0;
+    if (exact > 0) {
+      size = exact;
+      cols = Math.max(1, Math.min(count, Math.floor((availW + cellGap) / (size + cellGap))));
+    } else {
+      let best = -1;
+      for (let c = 1; c <= count; c += 1) {
+        const rows = Math.ceil(count / c);
+        const byWidth = (availW - (c - 1) * cellGap) / c;
+        const byHeight = (availH - (rows - 1) * cellGap) / rows;
+        const candidate = Math.min(byWidth, byHeight);
+        if (candidate > best) {
+          best = candidate;
+          cols = c;
+        }
+      }
+      size = Math.max(96, Math.floor(best));
+    }
+    area.style.setProperty("--fs-cell", size + "px");
+    area.style.setProperty("--fs-cols", String(cols));
+    resizeCellCanvases(area, size);
+  }
+
   function setWriteFullscreen(active) {
     const area = $("#draw-area", HD.els.view);
     const on = !!active && !!area;
     if (area) area.classList.toggle("is-fullscreen", on);
     document.body.classList.toggle("write-fullscreen-open", on);
     setFullscreenButton($("#write-fullscreen", HD.els.view), on);
+    if (area) {
+      if (on) {
+        area.scrollTop = 0;
+        area.scrollLeft = 0;
+      }
+      layoutWriteFullscreen();
+    }
   }
 
   function closeWriteFullscreen() {
@@ -736,7 +824,12 @@
     if (area) area.classList.remove("is-fullscreen");
     const btn = view ? $("#write-fullscreen", view) : null;
     if (btn) setFullscreenButton(btn, false);
+    if (area) layoutWriteFullscreen();
   }
+
+  window.addEventListener("resize", () => {
+    if (document.body.classList.contains("write-fullscreen-open")) layoutWriteFullscreen();
+  });
 
   function bindTrainEvents(s, cur) {
     const view = HD.els.view;
@@ -945,16 +1038,17 @@
     const settings = HD.state.settings || {};
     return {
       style: HD.brushStyleByKey(settings.brush_style).key,
-      color: HD.brushColorByKey(settings.brush_color).key,
+      color: HD.brushColorByKey(settings.brush_color).hex,
     };
   }
 
   function bindCellCanvas(canvas, idx, cur) {
     const ctx = canvas.getContext("2d");
-    ctx.setTransform(2, 0, 0, 2, 0, 0);
     let active = null;
 
     function paint(livePoints) {
+      const scale = canvas.width / 256;
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
       ctx.clearRect(0, 0, 256, 256);
       const brush = brushSettings();
       const strokes = cur.cells[idx] || [];
@@ -962,17 +1056,43 @@
       if (livePoints && livePoints.length) HD.drawBrushStroke(ctx, livePoints, brush.style, brush.color);
     }
 
-    function toPoint(event) {
-      const rect = canvas.getBoundingClientRect();
+    function toPoint(event, rect) {
       const x = ((event.clientX - rect.left) / Math.max(1, rect.width)) * 256;
       const y = ((event.clientY - rect.top) / Math.max(1, rect.height)) * 256;
       return [Math.max(0, Math.min(256, x)), Math.max(0, Math.min(256, y))];
     }
 
-    function addPoint(pt) {
+    function eventTime(event) {
+      const stamp = Number(event && event.timeStamp);
+      return Number.isFinite(stamp) && stamp > 0 ? stamp : performance.now();
+    }
+
+    // Pen pressure is used as is; for mouse and touch the pressure is
+    // simulated from pointer speed (slower stroke = thicker, like a real
+    // brush loading ink on paper).
+    function pressureFor(event, dist, dt) {
+      if (event.pointerType === "pen" && Number(event.pressure) > 0) {
+        return Math.max(0.08, Math.min(1, Number(event.pressure)));
+      }
+      const speed = dist / Math.max(1, dt);
+      return Math.max(0.28, Math.min(0.92, 0.9 - speed * 0.32));
+    }
+
+    function samplePoint(event, rect) {
+      const pt = toPoint(event, rect);
+      const last = active && active.points.length ? active.points[active.points.length - 1] : null;
+      const time = eventTime(event);
+      const dt = active ? Math.max(1, time - active.lastTime) : 16;
+      const dist = last ? Math.hypot(pt[0] - last[0], pt[1] - last[1]) : 0;
+      return { x: pt[0], y: pt[1], pressure: pressureFor(event, dist, dt), time };
+    }
+
+    function addSample(sample) {
+      if (!active) return false;
       const last = active.points[active.points.length - 1];
-      if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) < 0.75) return false;
-      active.points.push(pt);
+      if (last && Math.hypot(sample.x - last[0], sample.y - last[1]) < 0.75) return false;
+      active.points.push([sample.x, sample.y, sample.pressure]);
+      active.lastTime = sample.time;
       return true;
     }
 
@@ -987,7 +1107,14 @@
       if (document.activeElement && document.activeElement.id === "pinyin-input") {
         try { document.activeElement.blur(); } catch (_err) { /* ignore */ }
       }
-      active = { pointerId: event.pointerId, points: [toPoint(event)] };
+      const rect = canvas.getBoundingClientRect();
+      const sample = samplePoint(event, rect);
+      if (!(event.pointerType === "pen" && Number(event.pressure) > 0)) sample.pressure = 0.66;
+      active = {
+        pointerId: event.pointerId,
+        points: [[sample.x, sample.y, sample.pressure]],
+        lastTime: sample.time,
+      };
       try { canvas.setPointerCapture(event.pointerId); } catch (_err) { /* ignore */ }
       paint(active.points);
     });
@@ -995,7 +1122,8 @@
     canvas.addEventListener("pointermove", (event) => {
       if (!active || event.pointerId !== active.pointerId) return;
       event.preventDefault();
-      // Coalesced moves keep fast strokes (and the calligraphy ribbon) smooth.
+      const rect = canvas.getBoundingClientRect();
+      // Coalesced moves keep fast strokes (and the brush pressure) smooth.
       let moved = false;
       let samples = null;
       try {
@@ -1005,11 +1133,10 @@
       }
       if (samples && samples.length) {
         for (let i = 0; i < samples.length; i += 1) {
-          const pt = toPoint(samples[i]);
-          if (addPoint(pt)) moved = true;
+          if (addSample(samplePoint(samples[i], rect))) moved = true;
         }
       } else {
-        moved = addPoint(toPoint(event));
+        moved = addSample(samplePoint(event, rect));
       }
       if (moved) paint(active.points);
     });
@@ -1024,9 +1151,8 @@
         return;
       }
       if (points.length === 1) {
-        const x = points[0][0];
-        const y = points[0][1];
-        points.push([Math.min(255, x + 1.5), Math.min(255, y + 1.5)]);
+        const p = points[0];
+        points.push([Math.min(255, p[0] + 1.5), Math.min(255, p[1] + 1.5), p[2]]);
       }
       cur.cells[idx].push(points);
       cur.strokeOrder.push(idx);

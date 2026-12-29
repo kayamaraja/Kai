@@ -5,6 +5,7 @@ hotkey rules can be changed and tested without touching the HTTP layer.
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 from typing import Any
 
@@ -27,11 +28,23 @@ ALLOWED_FONTS = (
 ALLOWED_THEMES = ("violet", "blue", "teal", "green", "rose", "amber")
 ALLOWED_EXAMPLE_RATES = (0.5, 0.75, 1.0)
 ALLOWED_CARD_ORDERS = ("random", "forward", "reverse")
-ALLOWED_WRITE_ZOOMS = (100, 125, 150, 175, 200)
+ALLOWED_WRITE_ZOOMS = (100, 125, 150, 175, 200, 225, 250, 275, 300)
+ALLOWED_WRITE_FULLSCREEN_SIZES = (0, 800, 1000, 1200, 1400, 1600)
 ALLOWED_BRUSH_STYLES = ("standard", "calligraphy", "brush", "pen", "marker")
-ALLOWED_BRUSH_COLORS = (
-    "light", "white", "gold", "amber", "coral", "pink", "violet", "sky", "mint", "green",
-)
+DEFAULT_BRUSH_COLOR = "#ece9f4"
+# Fixed palette keys from Kai 1.4.0 are migrated to hex colours on load.
+LEGACY_BRUSH_COLORS = {
+    "light": "#ece9f4",
+    "white": "#ffffff",
+    "gold": "#f2c14e",
+    "amber": "#f59e42",
+    "coral": "#ff7a6b",
+    "pink": "#f47bb5",
+    "violet": "#a78bfa",
+    "sky": "#5cc8ff",
+    "mint": "#5fe0c0",
+    "green": "#6fd67a",
+}
 DAILY_LIMIT_MAX = 9999
 LEECH_THRESHOLD_MIN = 1
 LEECH_THRESHOLD_MAX = 99
@@ -75,8 +88,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "context_spoiler_pinyin": False,
     "auto_pronounce": False,
     "write_zoom": 100,
+    "write_fullscreen_size": 0,
     "brush_style": "standard",
-    "brush_color": "light",
+    "brush_color": DEFAULT_BRUSH_COLOR,
     "auto_update": False,
     "new_limit": 0,
     "review_limit": 0,
@@ -120,6 +134,24 @@ def canonical_hotkey(value: Any) -> str | None:
             return None
     ordered = [mod for mod in HOTKEY_MODIFIERS if mod in modifiers]
     return "+".join(ordered + [key])
+
+
+def parse_hex_color(value: Any) -> str | None:
+    """Return a canonical lowercase #rrggbb colour or None."""
+    if not isinstance(value, str):
+        return None
+    raw = value.strip().lower()
+    return raw if re.fullmatch(r"#[0-9a-f]{6}", raw) else None
+
+
+def normalize_brush_color(value: Any) -> str | None:
+    """Return a canonical #rrggbb colour, migrating 1.4.0 palette keys."""
+    if not isinstance(value, str):
+        return None
+    raw = value.strip().lower()
+    if raw in LEGACY_BRUSH_COLORS:
+        return LEGACY_BRUSH_COLORS[raw]
+    return parse_hex_color(raw)
 
 
 def parse_int_setting(value: Any, minimum: int, maximum: int) -> int | None:
@@ -169,11 +201,17 @@ def load_settings(conn: sqlite3.Connection) -> dict[str, Any]:
         write_zoom = DEFAULT_SETTINGS["write_zoom"]
     if write_zoom not in ALLOWED_WRITE_ZOOMS:
         write_zoom = DEFAULT_SETTINGS["write_zoom"]
+    try:
+        write_fullscreen_size = int(raw.get("write_fullscreen_size", DEFAULT_SETTINGS["write_fullscreen_size"]))
+    except (TypeError, ValueError):
+        write_fullscreen_size = DEFAULT_SETTINGS["write_fullscreen_size"]
+    if write_fullscreen_size not in ALLOWED_WRITE_FULLSCREEN_SIZES:
+        write_fullscreen_size = DEFAULT_SETTINGS["write_fullscreen_size"]
     brush_style = str(raw.get("brush_style", DEFAULT_SETTINGS["brush_style"])).strip().lower()
     if brush_style not in ALLOWED_BRUSH_STYLES:
         brush_style = DEFAULT_SETTINGS["brush_style"]
-    brush_color = str(raw.get("brush_color", DEFAULT_SETTINGS["brush_color"])).strip().lower()
-    if brush_color not in ALLOWED_BRUSH_COLORS:
+    brush_color = normalize_brush_color(raw.get("brush_color"))
+    if brush_color is None:
         brush_color = DEFAULT_SETTINGS["brush_color"]
     auto_update = _bool_setting(raw, "auto_update")
     try:
@@ -231,6 +269,7 @@ def load_settings(conn: sqlite3.Connection) -> dict[str, Any]:
         "context_spoiler_pinyin": context_spoiler_pinyin,
         "auto_pronounce": auto_pronounce,
         "write_zoom": write_zoom,
+        "write_fullscreen_size": write_fullscreen_size,
         "brush_style": brush_style,
         "brush_color": brush_color,
         "auto_update": auto_update,
