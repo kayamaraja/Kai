@@ -4375,6 +4375,28 @@ class ApiTests(unittest.TestCase):
         missing = sorted(ch for ch in chars if not (HW_CACHE_DIR / f"u{ord(ch):04x}.json").is_file())
         self.assertEqual(missing, [], "stroke animation data missing for bundled characters")
 
+    def test_hanzi_medians_cover_mmah_database(self):
+        mmah = json.loads((ROOT / "static" / "vendor" / "mmah.json").read_text(encoding="utf-8"))
+        supported = {
+            entry[0]
+            for entry in mmah["chars"]
+            if isinstance(entry, list) and entry and isinstance(entry[0], str)
+        }
+        medians_path = ROOT / "static" / "vendor" / "hanzi-writer-medians.json"
+        medians = json.loads(medians_path.read_text(encoding="utf-8"))
+        self.assertEqual(set(medians), supported)
+        self.assertEqual(len(medians["午"]), 4)
+        self.assertTrue(
+            all(
+                strokes and all(stroke and all(len(point) == 2 for point in stroke) for stroke in strokes)
+                for strokes in medians.values()
+            )
+        )
+        res = self.client.get("/static/vendor/hanzi-writer-medians.json")
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("immutable", res.headers.get("Cache-Control", ""))
+        res.close()
+
     def test_unknown_api_is_json_404(self):
         res = self.client.get("/api/does-not-exist")
         self.assertEqual(res.status_code, 404)

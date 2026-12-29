@@ -3441,7 +3441,11 @@ def create_app(db_path: str | Path | None = None) -> Flask:
     def add_static_cache_headers(response):  # noqa: ANN001
         # Audio recordings and Hanzi Writer data never change in place.
         path = request.path
-        if path.startswith("/static/audio/") or path.startswith("/static/vendor/hanzi-writer-data/"):
+        if (
+            path.startswith("/static/audio/")
+            or path.startswith("/static/vendor/hanzi-writer-data/")
+            or path == "/static/vendor/hanzi-writer-medians.json"
+        ):
             if response.status_code in (200, 304):
                 response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         return response

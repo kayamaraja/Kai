@@ -8593,6 +8593,26 @@ def focus_writing(page, state):
         "focus[writing]: clicking the percentage resets zoom to 100%",
         zoom_back,
     )
+    # Regression: a clean hand-drawn 午 (four straight strokes, no hooks) used
+    # to lose to 手 at HanziLookup's default looseness and was reported as not
+    # recognized. Shape reranking must put the drawn character first.
+    wu_ranking = page.evaluate(
+        """async () => {
+            const strokes = [
+                [[96, 53], [60, 127]],
+                [[96, 98], [184, 87]],
+                [[28, 165], [236, 156]],
+                [[122, 104], [132, 265]],
+            ];
+            const list = await window.Recognizer.recognize(strokes, 8);
+            return list.map((item) => item.character);
+        }"""
+    )
+    check(
+        len(wu_ranking) >= 1 and wu_ranking[0] == "午",
+        "focus[writing]: clear hand-drawn 午 is recognized first (looseness + shape rerank)",
+        wu_ranking,
+    )
     # Draw, undo with Backspace (outside the input), then verify native editing in a non-empty field.
     draw_char(page, 0, card["hanzi"][0])
     check(

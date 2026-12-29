@@ -9,8 +9,19 @@
  *      midpoint of its neighbours) and pick a moving-average radius from it:
  *      clean lines are kept sharp, shaky strokes are smoothed harder,
  *   3. simplify with Ramer-Douglas-Peucker (eps 0.9 units), keeping corners.
- * Calibrated on the 248 deck characters (raw medians, dense, sparse, mouse-like
- * and jittered up to +-2 units): 96-98% top-1 / 98-99.7% top-5, no crashes.
+ * HanziLookup compares sub-stroke sequences and at its default looseness
+ * (0.15) rejects valid drawings whose reference entry contains tiny hook
+ * sub-strokes (for example a clean four-stroke 午 against the six sub-strokes
+ * stored for 午).  We therefore match with looseness 0.25 and rerank the
+ * shortlist by normalised chamfer distance to the Hanzi Writer median strokes
+ * (static/vendor/hanzi-writer-medians.json, one bundled file for all mmah
+ * characters so the check works offline).
+ * That shape check separates look-alikes such as 午 / 手 / 牛 which HanziLookup
+ * scores almost equally, while the HanziLookup score still provides the
+ * candidate order and tolerates missing or extra strokes.
+ * Calibrated on the 248 deck characters: 100% top-1 on clean medians, 95-98%
+ * with jitter or skew/shear, and about the same as HanziLookup when a stroke
+ * is missing or extra; no crashes.
  * If a drawing still produces more than 64 sub-strokes (HanziLookup's DP limit)
  * the matcher automatically retries with stronger smoothing.
  */
@@ -21,6 +32,19 @@
   const RDP_EPS = 0.9;
   const MAX_SUBSTROKES = 64; // HanziLookup DP matrix limit
   const MAX_STROKES = 48;
+  const MATCH_LOOSENESS = 0.25;
+  const RERANK_POOL = 32;
+  const SHAPE_WEIGHT = 12;
+  const SHAPE_SAMPLES = 24;
+  // Soft distances for candidates we cannot measure directly: a different
+  // stroke count, or no bundled Hanzi Writer median template.  Calibrated with
+  // dropped/extra strokes so HanziLookup's tolerance keeps working.
+  const SHAPE_MISMATCH_DISTANCE = 0.075;
+  const SHAPE_MISSING_DISTANCE = 0.2;
+  const SHAPE_RANK_STEP = 0.02;
+  // Median strokes for every character in mmah.json, built by
+  // tools/build_hanzi_medians.py from hanzi-writer-data 2.0.
+  const MEDIANS_URL = "/static/vendor/hanzi-writer-medians.json";
   // [noise below, smoothing radius]
   const SMOOTH_TABLE = [
     [0.10, 1],
@@ -160,6 +184,147 @@
     return 6;
   }
 
+  function shapeBox(strokes) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const stroke of strokes) {
+      for (const point of stroke) {
+        if (point[0] < minX) minX = point[0];
+        if (point[0] > maxX) maxX = point[0];
+        if (point[1] < minY) minY = point[1];
+        if (point[1] > maxY) maxY = point[1];
+      }
+    }
+    return {
+      minX,
+      minY,
+      width: maxX - minX || 1,
+      height: maxY - minY || 1,
+    };
+  }
+
+  /** Stretch one stroke into the unit box and resample it evenly by arc length. */
+  function resampleShape(stroke, box, count) {
+    const points = [];
+    for (const point of stroke) {
+      points.push([
+        (point[0] - box.minX) / box.width,
+        (point[1] - box.minY) / box.height,
+      ]);
+    }
+    if (!points.length) return [];
+    if (points.length === 1) {
+      const out = [];
+      for (let i = 0; i < count; i += 1) out.push([points[0][0], points[0][1]]);
+      return out;
+    }
+    const cumulative = [0];
+    for (let i = 1; i < points.length; i += 1) {
+      cumulative.push(
+        cumulative[i - 1] + Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1])
+      );
+    }
+    const total = cumulative[cumulative.length - 1];
+    if (!(total > 0)) {
+      const out = [];
+      for (let i = 0; i < count; i += 1) out.push([points[0][0], points[0][1]]);
+      return out;
+    }
+    const out = [];
+    let segment = 0;
+    for (let i = 0; i < count; i += 1) {
+      const target = (total * i) / (count - 1);
+      while (segment < points.length - 2 && cumulative[segment + 1] < target) segment += 1;
+      const a = points[segment];
+      const b = points[segment + 1];
+      const span = cumulative[segment + 1] - cumulative[segment] || 1e-9;
+      const t = Math.max(0, Math.min(1, (target - cumulative[segment]) / span));
+      out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    }
+    return out;
+  }
+
+  /** Bounding-box-normalised, evenly resampled shape of all strokes. */
+  function shapeDescriptor(strokes) {
+    const box = shapeBox(strokes);
+    return strokes.map((stroke) => resampleShape(stroke, box, SHAPE_SAMPLES));
+  }
+
+  /** Symmetric average nearest-point distance between two resampled strokes. */
+  function strokeDistance(a, b) {
+    if (!a.length || !b.length) return null;
+    let total = 0;
+    for (const p of a) {
+      let best = Infinity;
+      for (const q of b) {
+        const dx = p[0] - q[0];
+        const dy = p[1] - q[1];
+        const d = dx * dx + dy * dy;
+        if (d < best) best = d;
+      }
+      total += Math.sqrt(best);
+    }
+    for (const q of b) {
+      let best = Infinity;
+      for (const p of a) {
+        const dx = q[0] - p[0];
+        const dy = q[1] - p[1];
+        const d = dx * dx + dy * dy;
+        if (d < best) best = d;
+      }
+      total += Math.sqrt(best);
+    }
+    return total / (a.length + b.length);
+  }
+
+  function shapeDistance(inputShape, templateStrokes) {
+    if (!templateStrokes || templateStrokes.length !== inputShape.length) return null;
+    const box = shapeBox(templateStrokes);
+    let total = 0;
+    for (let i = 0; i < inputShape.length; i += 1) {
+      const sample = resampleShape(templateStrokes[i], box, SHAPE_SAMPLES);
+      const distance = strokeDistance(inputShape[i], sample);
+      if (distance === null) return null;
+      total += distance;
+    }
+    return total / inputShape.length;
+  }
+
+  /** Convert Hanzi Writer median strokes (1024 grid, y up) into Kai strokes. */
+  function parseMedians(medians) {
+    if (!Array.isArray(medians) || !medians.length) return null;
+    const strokes = [];
+    for (const median of medians) {
+      if (!Array.isArray(median) || !median.length) continue;
+      const stroke = [];
+      for (const point of median) {
+        if (!Array.isArray(point) || point.length < 2) continue;
+        const x = Number(point[0]);
+        const y = Number(point[1]);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        stroke.push([x * 0.25, 256 - y * 0.25]);
+      }
+      strokes.push(stroke);
+    }
+    return strokes.length && strokes.every((stroke) => stroke.length) ? strokes : null;
+  }
+
+  function fetchJson(url) {
+    return new Promise((resolve) => {
+      if (typeof window.fetch !== "function") {
+        resolve(null);
+        return;
+      }
+      window
+        .fetch(url)
+        .then((response) => (response.ok ? response.json() : null))
+        .then((data) => resolve(data && typeof data === "object" ? data : null))
+        .catch(() => resolve(null));
+    });
+  }
+
   /**
    * Prepare raw pointer strokes for HanziLookup.
    * @param {Array<Array<[number, number]>>} strokes points in a 0..256 grid, y down
@@ -200,6 +365,9 @@
     status: "idle",
     matcher: null,
     supported: new Set(),
+    strokeCounts: new Map(),
+    templates: new Map(),
+    medianIndex: null,
 
     init() {
       if (this.ready) return this.ready;
@@ -220,10 +388,16 @@
             }
             try {
               this.supported = new Set();
+              this.strokeCounts = new Map();
+              this.templates = new Map();
+              this.medianIndex = null;
               for (const entry of data.chars) {
-                if (entry && typeof entry[0] === "string") this.supported.add(entry[0]);
+                if (entry && typeof entry[0] === "string") {
+                  this.supported.add(entry[0]);
+                  if (typeof entry[1] === "number") this.strokeCounts.set(entry[0], entry[1]);
+                }
               }
-              this.matcher = new window.HanziLookup.Matcher("mmah");
+              this.matcher = new window.HanziLookup.Matcher("mmah", MATCH_LOOSENESS);
               this.status = "ready";
               resolve(true);
             } catch (err) {
@@ -241,6 +415,66 @@
       return this.ready;
     },
 
+    /** Fetch the bundled Hanzi Writer medians once; resolves to null on failure. */
+    loadMedianIndex() {
+      if (!this.medianIndex) {
+        this.medianIndex = fetchJson(MEDIANS_URL);
+      }
+      return this.medianIndex;
+    },
+
+    /** Resolve (and cache) Hanzi Writer median strokes for a character. */
+    loadTemplate(character) {
+      let promise = this.templates.get(character);
+      if (!promise) {
+        promise = this.loadMedianIndex().then((index) =>
+          index ? parseMedians(index[character]) : null
+        );
+        this.templates.set(character, promise);
+      }
+      return promise;
+    },
+
+    /**
+     * Reorder HanziLookup's shortlist by combining its score with a geometric
+     * distance to Hanzi Writer median strokes.  Falls back to HanziLookup
+     * order when the bundled median index is unavailable.
+     */
+    async rerank(prepared, analyzed, matches, top) {
+      const pool = (matches || [])
+        .map((item) => ({ character: item.character, score: item.score }))
+        .filter((item) => typeof item.character === "string" && item.character.length === 1);
+      if (pool.length <= 1) return pool.slice(0, top);
+      const index = await this.loadMedianIndex();
+      if (!index) return pool.slice(0, top);
+      const limited = pool.slice(0, Math.max(top, RERANK_POOL));
+      const inputCount = analyzed.analyzedStrokes.length;
+      const inputShape = shapeDescriptor(prepared);
+      await Promise.all(
+        limited.map(async (item) => {
+          if (!Number.isFinite(item.score) || item.score <= 0) return;
+          if (this.strokeCounts.get(item.character) !== inputCount) return;
+          item.template = await this.loadTemplate(item.character);
+        })
+      );
+      const ranked = limited.map((item, rank) => {
+        let distance = null;
+        if (item.template && item.template.length === inputCount) {
+          distance = shapeDistance(inputShape, item.template);
+        }
+        if (distance === null) {
+          distance =
+            this.strokeCounts.get(item.character) === inputCount
+              ? SHAPE_MISSING_DISTANCE
+              : SHAPE_MISMATCH_DISTANCE;
+          distance += SHAPE_RANK_STEP * rank;
+        }
+        return { character: item.character, score: item.score - SHAPE_WEIGHT * distance, rank };
+      });
+      ranked.sort((a, b) => (b.score - a.score) || (a.rank - b.rank));
+      return ranked.slice(0, top).map((item) => ({ character: item.character, score: item.score }));
+    },
+
     /**
      * Recognize a cell drawing.
      * @param {Array<Array<[number, number]>>} strokes strokes in 0..256 coordinates
@@ -249,58 +483,55 @@
      */
     recognize(strokes, limit) {
       const top = limit || 8;
+      const format = (matches) =>
+        (matches || [])
+          .map((item) => ({ character: item.character, score: item.score }))
+          .filter((item) => typeof item.character === "string" && item.character.length === 1)
+          .slice(0, top);
       return this.ready.then((ok) => {
         if (!ok || !this.matcher || !Array.isArray(strokes) || !strokes.length) return [];
         if (strokes.length > MAX_STROKES) return [];
-        return new Promise((resolve) => {
-          let settled = false;
-          const finish = (matches) => {
-            if (settled) return;
-            settled = true;
-            const list = (matches || [])
-              .map((item) => ({ character: item.character, score: item.score }))
-              .filter((item) => typeof item.character === "string" && item.character.length === 1)
-              .slice(0, top);
-            resolve(list);
-          };
+        // Progressive fallbacks for extremely noisy drawings.
+        const attempts = [
+          {},
+          { forceRadius: 6, eps: 1.0 },
+          { forceRadius: 6, eps: 1.4 },
+        ];
+        for (const attempt of attempts) {
+          const prepared = preprocess(strokes, attempt);
+          if (!prepared.length) return [];
+          let analyzed;
           try {
-            // Progressive fallbacks for extremely noisy drawings.
-            const attempts = [
-              {},
-              { forceRadius: 6, eps: 1.0 },
-              { forceRadius: 6, eps: 1.4 },
-            ];
-            for (const attempt of attempts) {
-              const prepared = preprocess(strokes, attempt);
-              if (!prepared.length) {
-                finish([]);
-                return;
-              }
-              let analyzed;
-              try {
-                analyzed = new window.HanziLookup.AnalyzedCharacter(prepared);
-              } catch (analyzeErr) {
-                continue;
-              }
-              if (!analyzed.analyzedStrokes.length) continue;
-              if (analyzed.subStrokeCount > MAX_SUBSTROKES) continue;
-              // HanziLookup's matcher invokes the callback synchronously.
-              this.matcher.match(analyzed, top, finish);
-              if (!settled) finish([]);
-              return;
-            }
-            finish([]);
+            analyzed = new window.HanziLookup.AnalyzedCharacter(prepared);
+          } catch (analyzeErr) {
+            continue;
+          }
+          if (!analyzed.analyzedStrokes.length) continue;
+          if (analyzed.subStrokeCount > MAX_SUBSTROKES) continue;
+          let matches = null;
+          try {
+            // HanziLookup's matcher invokes the callback synchronously.
+            this.matcher.match(analyzed, Math.max(top, RERANK_POOL), (list) => {
+              matches = list;
+            });
           } catch (err) {
             console.warn("Recognition failed:", err);
-            finish([]);
+            return [];
           }
-        });
+          return this.rerank(prepared, analyzed, matches || [], top).catch((err) => {
+            console.warn("Recognition rerank failed:", err);
+            return format(matches || []);
+          });
+        }
+        return [];
       });
     },
 
     /** Exposed for calibration/tests. */
     preprocess,
     noiseScore,
+    shapeDescriptor,
+    shapeDistance,
   };
 
   window.Recognizer = Recognizer;
