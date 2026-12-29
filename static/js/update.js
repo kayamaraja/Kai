@@ -47,6 +47,35 @@
     return s === "checking" || s === "downloading" || s === "installing";
   }
 
+  function usingDeltaPatch(s) {
+    const patchSize = Number(s && s.patch_size) || 0;
+    if (!(s && s.patch_available && patchSize)) return false;
+    const total = Number(s.total_bytes) || 0;
+    return total === patchSize;
+  }
+
+  function isApplyingPatch(s) {
+    if (!usingDeltaPatch(s)) return false;
+    return (Number(s && s.progress) || 0) >= 90;
+  }
+
+  function deltaSizeNote(s) {
+    const patchSize = Number(s && s.patch_size) || 0;
+    const fullSize = Number(s && s.asset_size) || 0;
+    const total = Number(s && s.total_bytes) || 0;
+    const patch = !!(s && s.patch_available && patchSize);
+    if (patch && (!total || total === patchSize || s.state !== "ready")) {
+      return (
+        "Загрузка по частям: ~" +
+        formatBytes(patchSize) +
+        (fullSize ? " вместо " + formatBytes(fullSize) : "")
+      );
+    }
+    const actual = total || fullSize;
+    if (actual) return "Размер: " + formatBytes(actual);
+    return "";
+  }
+
   function normalize(data) {
     return data && typeof data === "object" ? data : {};
   }
@@ -273,7 +302,10 @@
     const state = s.state || "idle";
     const latest = s.latest_version || "";
     if (state === "checking") return "Проверяем обновления…";
-    if (state === "downloading") return "Скачиваем Kai " + latest + "… " + percentText(s);
+    if (state === "downloading") {
+      if (isApplyingPatch(s)) return "Применяем обновление Kai " + latest + "… " + percentText(s);
+      return "Скачиваем Kai " + latest + (usingDeltaPatch(s) ? " по частям" : "") + "… " + percentText(s);
+    }
     if (state === "ready") return "Kai " + latest + " скачан и проверен (SHA-256).";
     if (state === "installing") {
       if (s.android_install) return "Передаём Kai " + latest + " установщику Android…";
@@ -295,8 +327,9 @@
     const state = s.state || "idle";
     const parts = [];
     if (state === "available") {
-      if (s.asset_size) {
-        parts.push('<span class="update-meta">Размер: ' + esc(formatBytes(s.asset_size)) + "</span>");
+      const sizeNote = deltaSizeNote(s);
+      if (sizeNote) {
+        parts.push('<span class="update-meta">' + esc(sizeNote) + "</span>");
       }
       if (s.can_install) {
         parts.push('<button type="button" class="btn btn-primary btn-sm" data-update-action="download">Скачать обновление</button>');
@@ -307,6 +340,10 @@
         parts.push('<a class="btn btn-ghost btn-sm" href="' + esc(s.release_url) + '" target="_blank" rel="noopener" data-update-action="release">Что нового</a>');
       }
     } else if (state === "ready") {
+      const sizeNote = deltaSizeNote(s);
+      if (sizeNote) {
+        parts.push('<span class="update-meta">' + esc(sizeNote) + "</span>");
+      }
       const label = s.platform === "android" ? "Установить обновление" : "Установить и перезапустить";
       parts.push('<button type="button" class="btn btn-primary btn-sm" data-update-action="install">' + label + "</button>");
       if (s.release_url) {
@@ -354,9 +391,13 @@
       if (state === "downloading") {
         const done = Number(s.downloaded_bytes) || 0;
         const total = Number(s.total_bytes) || Number(s.asset_size) || 0;
-        progressLabel.textContent = total
-          ? percentText(s) + " · " + formatBytes(done) + " из " + formatBytes(total)
-          : percentText(s);
+        if (isApplyingPatch(s)) {
+          progressLabel.textContent = "Применяем обновление… " + percentText(s);
+        } else {
+          progressLabel.textContent = total
+            ? percentText(s) + " · " + formatBytes(done) + " из " + formatBytes(total)
+            : percentText(s);
+        }
       }
     }
     const message = root.querySelector("#update-message");
@@ -494,7 +535,13 @@
     if (text) {
       if (state === "checking") text.textContent = "Проверяем наличие новой версии…";
       else if (state === "available" || state === "downloading") {
-        text.textContent = overlayNotice || ("Скачиваем обновление " + (s.latest_version || "") + " из GitHub…");
+        if (state === "downloading" && isApplyingPatch(s)) {
+          text.textContent = overlayNotice || ("Применяем обновление " + (s.latest_version || "") + "…");
+        } else if (s.patch_available && s.patch_size) {
+          text.textContent = overlayNotice || ("Скачиваем обновление " + (s.latest_version || "") + " по частям (только изменения)…");
+        } else {
+          text.textContent = overlayNotice || ("Скачиваем обновление " + (s.latest_version || "") + " из GitHub…");
+        }
       } else if (state === "ready") text.textContent = overlayNotice || ("Kai " + (s.latest_version || "") + " скачан и проверен. Устанавливаем…");
       else if (state === "installing") {
         text.textContent = overlayNotice || (s.platform === "android"
@@ -513,9 +560,13 @@
       if (state === "downloading") {
         const done = Number(s.downloaded_bytes) || 0;
         const total = Number(s.total_bytes) || Number(s.asset_size) || 0;
-        meta.textContent = total
-          ? percentText(s) + " · " + formatBytes(done) + " из " + formatBytes(total)
-          : percentText(s);
+        if (isApplyingPatch(s)) {
+          meta.textContent = "Применяем обновление… " + percentText(s);
+        } else {
+          meta.textContent = total
+            ? percentText(s) + " · " + formatBytes(done) + " из " + formatBytes(total)
+            : percentText(s);
+        }
         meta.hidden = false;
       } else {
         meta.textContent = "";

@@ -50,17 +50,20 @@ KEY_ALIAS = "kai"
 KEY_PASSWORD = "kaiandroid"
 KEY_DNAME = "CN=Kai Android, OU=Kai, O=Kai, C=RU"
 
-# Python modules copied from the repository root into the APK (Chaquopy source).
+# Backend modules copied from the ``kai`` package into the APK (Chaquopy source).
+PYTHON_PACKAGE = "kai"
 PYTHON_MODULES = (
+    "__init__.py",
+    "apk_delta.py",
     "app.py",
     "apkg_import.py",
     "backup_service.py",
     "context_words.py",
+    "kai_dictionary.py",
+    "kai_seed_data.py",
+    "pinyin_utils.py",
     "settings_store.py",
     "srs.py",
-    "pinyin_utils.py",
-    "kai_seed_data.py",
-    "kai_dictionary.py",
     "updater.py",
 )
 STORED_SUFFIXES = {".mp3", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".zip", ".woff", ".woff2"}
@@ -327,17 +330,18 @@ def ensure_keystore(jdk_home: Path, tools_dir: Path, env: dict[str, str]) -> Pat
 
 
 def stage_python_sources(tools_dir: Path) -> Path:
-    """Copy backend modules into a clean Chaquopy source directory."""
+    """Copy the ``kai`` package into a clean Chaquopy source directory."""
     dest = tools_dir / "python-src"
     if dest.exists():
         shutil.rmtree(dest)
-    dest.mkdir(parents=True)
+    package_dir = dest / PYTHON_PACKAGE
+    package_dir.mkdir(parents=True)
     for name in PYTHON_MODULES:
-        src = ROOT / name
+        src = ROOT / PYTHON_PACKAGE / name
         if not src.is_file():
             raise SystemExit(f"Python module not found: {src}")
-        shutil.copy2(src, dest / name)
-    info(f"Staged Python modules: {', '.join(PYTHON_MODULES)}")
+        shutil.copy2(src, package_dir / name)
+    info(f"Staged Python package {PYTHON_PACKAGE}/: {', '.join(PYTHON_MODULES)}")
     return dest
 
 

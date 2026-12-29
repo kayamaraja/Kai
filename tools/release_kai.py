@@ -59,10 +59,21 @@ CURL_SPEED_LIMIT = "10240"      # bytes/sec: abort a stalled upload after 60 s b
 CURL_SPEED_TIME = "60"
 CURL_MAX_TIME = "1800"
 APK_PYC_MODULES = (
-    "android_entry.pyc", "apkg_import.pyc", "app.pyc", "backup_service.pyc", "context_words.pyc",
-    "kai_dictionary.pyc", "kai_seed_data.pyc", "pinyin_utils.pyc",
-    "settings_store.pyc", "srs.pyc", "updater.pyc",
+    "android_entry.pyc",
+    "kai/__init__.pyc",
+    "kai/apk_delta.pyc",
+    "kai/app.pyc",
+    "kai/apkg_import.pyc",
+    "kai/backup_service.pyc",
+    "kai/context_words.pyc",
+    "kai/kai_dictionary.pyc",
+    "kai/kai_seed_data.pyc",
+    "kai/pinyin_utils.pyc",
+    "kai/settings_store.pyc",
+    "kai/srs.pyc",
+    "kai/updater.pyc",
 )
+MIN_DELTA_BASE_VERSION = (1, 4, 0)
 ZIP_FORBIDDEN_PARTS = ("/data/", "/tests/", "/tools/", "/static/audio/decks/", "/static/audio/tmp/")
 
 
@@ -100,12 +111,47 @@ def read_version() -> str:
     return ver
 
 
+def version_tuple(value: str) -> tuple[int, int, int]:
+    parts = [int(part) for part in value.split(".")]
+    return parts[0], parts[1], parts[2]
+
+
+def previous_delta_apk(ver: str) -> tuple[str, Path] | None:
+    """Newest APK in dist/ that can be a base for an Android delta patch.
+
+    Only versions from 1.4.0 on understand delta patches; older updaters always
+    download the full APK.
+    """
+    current = version_tuple(ver)
+    best: tuple[tuple[int, int, int], str, Path] | None = None
+    if not DIST.is_dir():
+        return None
+    for path in DIST.glob("Kai-*-android.apk"):
+        match = re.fullmatch(r"Kai-(\d+\.\d+\.\d+)-android\.apk", path.name)
+        if not match:
+            continue
+        candidate = version_tuple(match.group(1))
+        if MIN_DELTA_BASE_VERSION <= candidate < current and (best is None or candidate > best[0]):
+            best = (candidate, match.group(1), path)
+    if best is None:
+        return None
+    return best[1], best[2]
+
+
+def delta_patch_path(ver: str, prev_ver: str) -> Path:
+    return DIST / f"Kai-{ver}-from-{prev_ver}-android.patch"
+
+
 def artifact_paths(ver: str) -> dict[str, Path]:
-    return {
+    paths = {
         "zip": DIST / f"Kai-{ver}-win64.zip",
         "apk": DIST / f"Kai-{ver}-android.apk",
         "sums": DIST / "SHA256SUMS.txt",
     }
+    previous = previous_delta_apk(ver)
+    if previous is not None:
+        paths["patch"] = delta_patch_path(ver, previous[0])
+    return paths
 
 
 def sha256_file(path: Path) -> str:
@@ -204,10 +250,10 @@ def check_repo(ver: str, fail) -> bool:
     tuple_text = f"filevers=({parts[0]}, {parts[1]}, {parts[2]}, 0)"
     if tuple_text not in vtext:
         problems.append(f"в kai_version_info.txt нет {tuple_text}")
-    app_text = (ROOT / "app.py").read_text(encoding="utf-8")
+    app_text = (ROOT / "kai" / "app.py").read_text(encoding="utf-8")
     match = re.search(r'APP_VERSION\s*=\s*\(os\.environ\.get\("KAI_VERSION"\)\s*or\s*"([^"]+)"\)', app_text)
     if not match or match.group(1) != ver:
-        problems.append(f"APP_VERSION в app.py не совпадает с {ver}")
+        problems.append(f"APP_VERSION в kai/app.py не совпадает с {ver}")
     readme_text = (ROOT / "README.md").read_text(encoding="utf-8")
     for needle in (f"Kai-{ver}-win64.zip", f"Kai-{ver}-android.apk"):
         if needle not in readme_text:
@@ -227,11 +273,18 @@ def check_repo(ver: str, fail) -> bool:
 def check_sums(paths: dict[str, Path], fail, digests: dict[str, str], sizes: dict[str, int]) -> None:
     sums_path = paths["sums"]
     zip_path, apk_path = paths["zip"], paths["apk"]
+    patch_path = paths.get("patch")
     expected = {zip_path.name: zip_path, apk_path.name: apk_path}
-    for label, path in (("Windows-архив", zip_path), ("APK", apk_path), ("SHA256SUMS.txt", sums_path)):
+    if patch_path is not None:
+        expected[patch_path.name] = patch_path
+    checks = [("Windows-архив", zip_path), ("APK", apk_path)]
+    if patch_path is not None:
+        checks.append(("дельта-патч APK", patch_path))
+    checks.append(("SHA256SUMS.txt", sums_path))
+    for label, path in checks:
         if not path.is_file():
             fail(f"нет файла {path} ({label})")
-    if not sums_path.is_file() or not zip_path.is_file() or not apk_path.is_file():
+    if not sums_path.is_file() or any(not path.is_file() for path in expected.values()):
         return
     entries: dict[str, str] = {}
     bad_lines = []
@@ -409,11 +462,11 @@ def check_apk(ver: str, paths: dict[str, Path], fail) -> None:
                         missing_pyc = sorted(m for m in APK_PYC_MODULES if m not in inames)
                         if missing_pyc:
                             problems.append("в app.imy нет модулей: " + ", ".join(missing_pyc))
-                        found = pyc_version_strings(imy.read("app.pyc")) if "app.pyc" in inames else None
+                        found = pyc_version_strings(imy.read("kai/app.pyc")) if "kai/app.pyc" in inames else None
                     if found is None:
-                        print("[check]      версия в app.pyc не проверена (нужен Python 3.12)", flush=True)
+                        print("[check]      версия в kai/app.pyc не проверена (нужен Python 3.12)", flush=True)
                     elif ver not in found:
-                        problems.append(f"app.pyc в APK не содержит версию {ver} (найдено: {', '.join(sorted(found)) or 'нет'})")
+                        problems.append(f"kai/app.pyc в APK не содержит версию {ver} (найдено: {', '.join(sorted(found)) or 'нет'})")
                 except (zipfile.BadZipFile, KeyError) as exc:
                     problems.append(f"не удалось прочитать assets/chaquopy/app.imy: {exc}")
     except zipfile.BadZipFile as exc:
@@ -428,6 +481,41 @@ def check_apk(ver: str, paths: dict[str, Path], fail) -> None:
             f"webroot {webroot_files:,} файлов совпадает с репозиторием, версия {ver} в app.pyc",
             flush=True,
         )
+
+
+def check_android_patch(ver: str, paths: dict[str, Path], fail) -> None:
+    patch_path = paths.get("patch")
+    apk_path = paths["apk"]
+    if patch_path is None or not patch_path.is_file() or not apk_path.is_file():
+        return
+    previous = previous_delta_apk(ver)
+    if previous is None:
+        fail(f"{patch_path.name}: не найден предыдущий APK для проверки патча")
+        return
+    prev_ver, prev_path = previous
+    tmp = TMP / f"patch-check-{ver}.apk"
+    try:
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from kai import apk_delta
+
+        apk_delta.apply_patch(prev_path, patch_path, tmp)
+        if sha256_file(tmp) != sha256_file(apk_path):
+            fail(f"{patch_path.name}: результат применения к {prev_path.name} не совпадает с {apk_path.name}")
+            return
+        patch_size = patch_path.stat().st_size
+        apk_size = apk_path.stat().st_size
+        saved = (1 - patch_size / apk_size) * 100 if apk_size else 0
+        print(
+            f"[check] OK   {patch_path.name}: {human_size(patch_size)} вместо {human_size(apk_size)} "
+            f"(-{saved:.1f}%), из {prev_path.name} получается {apk_path.name}",
+            flush=True,
+        )
+    except Exception as exc:  # noqa: BLE001 - report as a release check failure
+        fail(f"{patch_path.name}: не применяется к {prev_path.name}: {exc}")
+    finally:
+        tmp.unlink(missing_ok=True)
+        Path(str(tmp) + ".part").unlink(missing_ok=True)
 
 
 def run_checks(ver: str) -> tuple[list[str], dict[str, str], dict[str, int]]:
@@ -445,6 +533,7 @@ def run_checks(ver: str) -> tuple[list[str], dict[str, str], dict[str, int]]:
     check_sums(paths, fail, digests, sizes)
     check_windows_zip(ver, paths, fail)
     check_apk(ver, paths, fail)
+    check_android_patch(ver, paths, fail)
     if errors:
         print(f"[check] Ошибок: {len(errors)}", flush=True)
     else:
@@ -474,6 +563,50 @@ def tail_line(path: Path) -> str:
         return ""
     line = lines[-1]
     return line if len(line) <= 150 else line[:147] + "…"
+
+
+def build_android_patch(ver: str) -> Path | None:
+    """Create ``Kai-<ver>-from-<prev>-android.patch`` when a base APK exists."""
+    previous = previous_delta_apk(ver)
+    if previous is None:
+        print(
+            f"[build] В dist/ нет APK предыдущей версии (>= {'.'.join(str(p) for p in MIN_DELTA_BASE_VERSION)}) — "
+            "дельта-патч не нужен.",
+            flush=True,
+        )
+        return None
+    prev_ver, prev_path = previous
+    apk_path = DIST / f"Kai-{ver}-android.apk"
+    if not apk_path.is_file():
+        raise FileNotFoundError(f"нет свежесобранного APK: {apk_path}")
+    out = delta_patch_path(ver, prev_ver)
+    for stale in DIST.glob(f"Kai-{ver}-from-*-android.patch"):
+        if stale.name != out.name:
+            stale.unlink(missing_ok=True)
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from kai import apk_delta
+
+    print(
+        f"[build] Дельта-патч {out.name}: {prev_path.name} ({human_size(prev_path.stat().st_size)}) → "
+        f"{apk_path.name} ({human_size(apk_path.stat().st_size)})…",
+        flush=True,
+    )
+    started = time.time()
+    header = apk_delta.make_patch(
+        prev_path,
+        apk_path,
+        out,
+        source_version=prev_ver,
+        target_version=ver,
+    )
+    saved = header.get("savings", 0) * 100
+    print(
+        f"[build] Готово: {out.name} ({human_size(out.stat().st_size)}, -{saved:.1f}% от APK, "
+        f"{time.time() - started:.0f} с)",
+        flush=True,
+    )
+    return out
 
 
 def cmd_build(ver: str, _args) -> int:
@@ -539,6 +672,11 @@ def cmd_build(ver: str, _args) -> int:
     failed = [job for job in jobs if job["done"] != 0]
     if failed:
         print("[build] Сборка не удалась: " + ", ".join(job["label"] for job in failed), file=sys.stderr, flush=True)
+        return 1
+    try:
+        build_android_patch(ver)
+    except Exception as exc:  # noqa: BLE001 - patch failure must fail the release build
+        print(f"[build] Не удалось собрать дельта-патч APK: {exc}", file=sys.stderr, flush=True)
         return 1
     print("[build] Сборка win64-архива и SHA256SUMS.txt…", flush=True)
     result = subprocess.run(
@@ -786,8 +924,11 @@ def publish_release(ctx: dict, ver: str, digests: dict[str, str], sizes: dict[st
     uploads = [
         (paths["zip"], digests.get(paths["zip"].name, ""), sizes.get(paths["zip"].name, 0)),
         (paths["apk"], digests.get(paths["apk"].name, ""), sizes.get(paths["apk"].name, 0)),
-        (paths["sums"], sha256_file(paths["sums"]), paths["sums"].stat().st_size),
     ]
+    if "patch" in paths:
+        patch_path = paths["patch"]
+        uploads.append((patch_path, digests.get(patch_path.name, ""), sizes.get(patch_path.name, 0)))
+    uploads.append((paths["sums"], sha256_file(paths["sums"]), paths["sums"].stat().st_size))
     try:
         existing = None
         try:

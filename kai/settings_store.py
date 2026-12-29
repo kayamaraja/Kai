@@ -27,6 +27,11 @@ ALLOWED_FONTS = (
 ALLOWED_THEMES = ("violet", "blue", "teal", "green", "rose", "amber")
 ALLOWED_EXAMPLE_RATES = (0.5, 0.75, 1.0)
 ALLOWED_CARD_ORDERS = ("random", "forward", "reverse")
+ALLOWED_WRITE_ZOOMS = (100, 125, 150, 175, 200)
+ALLOWED_BRUSH_STYLES = ("standard", "calligraphy", "brush", "pen", "marker")
+ALLOWED_BRUSH_COLORS = (
+    "light", "white", "gold", "amber", "coral", "pink", "violet", "sky", "mint", "green",
+)
 DAILY_LIMIT_MAX = 9999
 LEECH_THRESHOLD_MIN = 1
 LEECH_THRESHOLD_MAX = 99
@@ -68,6 +73,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "example_rate": 0.75,
     "context_spoiler": False,
     "context_spoiler_pinyin": False,
+    "auto_pronounce": False,
+    "write_zoom": 100,
+    "brush_style": "standard",
+    "brush_color": "light",
     "auto_update": False,
     "new_limit": 0,
     "review_limit": 0,
@@ -153,6 +162,19 @@ def load_settings(conn: sqlite3.Connection) -> dict[str, Any]:
         example_rate = DEFAULT_SETTINGS["example_rate"]
     context_spoiler = _bool_setting(raw, "context_spoiler")
     context_spoiler_pinyin = _bool_setting(raw, "context_spoiler_pinyin")
+    auto_pronounce = _bool_setting(raw, "auto_pronounce")
+    try:
+        write_zoom = int(raw.get("write_zoom", DEFAULT_SETTINGS["write_zoom"]))
+    except (TypeError, ValueError):
+        write_zoom = DEFAULT_SETTINGS["write_zoom"]
+    if write_zoom not in ALLOWED_WRITE_ZOOMS:
+        write_zoom = DEFAULT_SETTINGS["write_zoom"]
+    brush_style = str(raw.get("brush_style", DEFAULT_SETTINGS["brush_style"])).strip().lower()
+    if brush_style not in ALLOWED_BRUSH_STYLES:
+        brush_style = DEFAULT_SETTINGS["brush_style"]
+    brush_color = str(raw.get("brush_color", DEFAULT_SETTINGS["brush_color"])).strip().lower()
+    if brush_color not in ALLOWED_BRUSH_COLORS:
+        brush_color = DEFAULT_SETTINGS["brush_color"]
     auto_update = _bool_setting(raw, "auto_update")
     try:
         new_limit = int(raw.get("new_limit", DEFAULT_SETTINGS["new_limit"]))
@@ -207,6 +229,10 @@ def load_settings(conn: sqlite3.Connection) -> dict[str, Any]:
         "example_rate": example_rate,
         "context_spoiler": context_spoiler,
         "context_spoiler_pinyin": context_spoiler_pinyin,
+        "auto_pronounce": auto_pronounce,
+        "write_zoom": write_zoom,
+        "brush_style": brush_style,
+        "brush_color": brush_color,
         "auto_update": auto_update,
         "new_limit": new_limit,
         "review_limit": review_limit,

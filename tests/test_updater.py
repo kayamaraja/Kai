@@ -7,6 +7,7 @@ import hashlib
 import http.server
 import json
 import os
+import random
 import sqlite3
 import subprocess
 import sys
@@ -25,12 +26,13 @@ TMP_ROOT = ROOT / "data" / "tmp"
 TMP_ROOT.mkdir(parents=True, exist_ok=True)
 tempfile.tempdir = str(TMP_ROOT)
 
-import app as app_module  # noqa: E402
-import context_words  # noqa: E402
-import launcher  # noqa: E402
-import updater  # noqa: E402
-from app import create_app  # noqa: E402
-from settings_store import load_settings  # noqa: E402
+from kai import app as app_module  # noqa: E402
+from kai import apk_delta  # noqa: E402
+from kai import context_words  # noqa: E402
+from kai import launcher  # noqa: E402
+from kai import updater  # noqa: E402
+from kai.app import create_app  # noqa: E402
+from kai.settings_store import load_settings  # noqa: E402
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -511,6 +513,124 @@ class UpdaterLogicTests(unittest.TestCase):
             conn.close()
 
 
+class ApkDeltaTests(unittest.TestCase):
+    def test_make_and_apply_patch_roundtrip_and_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rng = random.Random(20261229)
+            old_data = rng.randbytes(1_500_000)
+            new_data = (
+                old_data[:300_000]
+                + b"KAI-INSERT-" * 57
+                + old_data[300_000:900_000]
+                + bytes(reversed(old_data[900_000:902_000]))
+                + old_data[902_000:]
+                + b"KAI-TAIL"
+            )
+            old_apk = root / "old.apk"
+            new_apk = root / "new.apk"
+            old_apk.write_bytes(old_data)
+            new_apk.write_bytes(new_data)
+            patch = root / apk_delta.patch_name("1.5.0", "1.4.0")
+            self.assertEqual(patch.name, "Kai-1.5.0-from-1.4.0-android.patch")
+            stats = apk_delta.make_patch(
+                old_apk, new_apk, patch, source_version="1.4.0", target_version="1.5.0"
+            )
+            self.assertTrue(patch.read_bytes().startswith(apk_delta.MAGIC))
+            self.assertEqual(stats["patch_size"], patch.stat().st_size)
+            self.assertLess(patch.stat().st_size, len(new_data) // 2)
+            out = root / "out.apk"
+            progress: list[tuple[int, int]] = []
+            result = apk_delta.apply_patch(
+                old_apk, patch, out, progress=lambda done, total: progress.append((done, total))
+            )
+            self.assertEqual(out.read_bytes(), new_data)
+            self.assertEqual(result["target_sha256"], sha256_bytes(new_data))
+            self.assertGreater(len(progress), 1)
+            self.assertEqual(progress[-1], (len(new_data), len(new_data)))
+
+            # Wrong base APK is rejected before any output file is created.
+            wrong = root / "wrong.apk"
+            tampered = bytearray(old_data)
+            tampered[10] ^= 0xFF
+            wrong.write_bytes(bytes(tampered))
+            bad_out = root / "bad.apk"
+            with self.assertRaises(apk_delta.DeltaError):
+                apk_delta.apply_patch(wrong, patch, bad_out)
+            self.assertFalse(bad_out.exists())
+            self.assertFalse(bad_out.with_name(bad_out.name + ".part").exists())
+
+            # Truncated patch is rejected and leaves no partial result.
+            broken = root / "broken.patch"
+            broken.write_bytes(patch.read_bytes()[:-50])
+            with self.assertRaises(apk_delta.DeltaError):
+                apk_delta.apply_patch(old_apk, broken, bad_out)
+            self.assertFalse(bad_out.exists())
+            self.assertFalse(bad_out.with_name(bad_out.name + ".part").exists())
+
+            # Not a patch / missing files.
+            not_patch = root / "not.patch"
+            not_patch.write_bytes(b"plain bytes")
+            with self.assertRaises(apk_delta.DeltaError):
+                apk_delta.apply_patch(old_apk, not_patch, bad_out)
+            with self.assertRaises(apk_delta.DeltaError):
+                apk_delta.make_patch(root / "missing.apk", new_apk, patch)
+            with self.assertRaises(apk_delta.DeltaError):
+                apk_delta.apply_patch(root / "missing.apk", patch, bad_out)
+
+    def test_check_for_update_reports_android_patch_only_when_usable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            version = next_version()
+            serve = root / "serve"
+            serve.mkdir()
+            rng = random.Random(4242)
+            old_data = rng.randbytes(120_000)
+            new_data = old_data[:60_000] + b"delta-payload" * 30 + old_data[60_000:]
+            source_apk = root / "base.apk"
+            source_apk.write_bytes(old_data)
+            apk = serve / f"Kai-{version}-android.apk"
+            apk.write_bytes(new_data)
+            patch = serve / apk_delta.patch_name(version, app_module.APP_VERSION)
+            apk_delta.make_patch(source_apk, apk, patch, source_version=app_module.APP_VERSION, target_version=version)
+            with serve_dir(serve) as base:
+                assets = [asset_entry(apk.name, apk, base), asset_entry(patch.name, patch, base)]
+                (serve / "release.json").write_text(json.dumps(make_release_json(version, assets)), encoding="utf-8")
+                info = updater.check_for_update(
+                    app_module.APP_VERSION, "android", feed_url=base + "/release.json", source_apk=source_apk
+                )
+                self.assertTrue(info["patch_available"])
+                self.assertEqual(info["patch_name"], patch.name)
+                self.assertEqual(info["patch_url"], base + "/" + patch.name)
+                self.assertEqual(info["patch_size"], patch.stat().st_size)
+                self.assertEqual(info["patch_sha256"], sha256_file(patch))
+                # Full APK metadata always describes the target APK.
+                self.assertEqual(info["asset_name"], apk.name)
+                self.assertEqual(info["asset_size"], apk.stat().st_size)
+                self.assertEqual(info["sha256"], sha256_file(apk))
+
+                no_source = updater.check_for_update(
+                    app_module.APP_VERSION, "android", feed_url=base + "/release.json"
+                )
+                self.assertFalse(no_source["patch_available"])
+                self.assertEqual(no_source["patch_url"], "")
+                self.assertEqual(no_source["patch_size"], 0)
+                missing_source = updater.check_for_update(
+                    app_module.APP_VERSION, "android", feed_url=base + "/release.json", source_apk=root / "nope.apk"
+                )
+                self.assertFalse(missing_source["patch_available"])
+                self.assertEqual(missing_source["asset_size"], apk.stat().st_size)
+                # Windows never uses the Android patch.
+                win_zip = make_release_zip(serve / f"Kai-{version}-win64.zip", version)
+                assets_win = [asset_entry(win_zip.name, win_zip, base), asset_entry(patch.name, patch, base)]
+                (serve / "release.json").write_text(json.dumps(make_release_json(version, assets_win)), encoding="utf-8")
+                win_info = updater.check_for_update(
+                    app_module.APP_VERSION, "windows", feed_url=base + "/release.json", source_apk=source_apk
+                )
+                self.assertFalse(win_info["patch_available"])
+                self.assertEqual(win_info["asset_name"], win_zip.name)
+
+
 class UpdateServiceTests(unittest.TestCase):
     def test_service_windows_check_download_install_and_auto_guard(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -640,6 +760,170 @@ class UpdateServiceTests(unittest.TestCase):
                 self.assertEqual(installing["apk_name"], apk.name)
                 self.assertFalse(installing["restart_required"])
                 self.assertTrue((updates_dir / "attempt.json").is_file())
+
+    def test_service_android_delta_patch_download_and_install(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            version = next_version()
+            serve = root / "serve"
+            serve.mkdir()
+            rng = random.Random(777)
+            old_data = rng.randbytes(260_000)
+            new_data = (
+                old_data[:80_000]
+                + b"NEW-APK-BYTES-" * 101
+                + old_data[80_000:200_000]
+                + old_data[200_000:]
+                + b"TAIL"
+            )
+            source_apk = root / "installed" / "base.apk"
+            source_apk.parent.mkdir(parents=True)
+            source_apk.write_bytes(old_data)
+            apk = serve / f"Kai-{version}-android.apk"
+            apk.write_bytes(new_data)
+            patch_file = serve / apk_delta.patch_name(version, app_module.APP_VERSION)
+            apk_delta.make_patch(
+                source_apk, apk, patch_file, source_version=app_module.APP_VERSION, target_version=version
+            )
+            self.assertLess(patch_file.stat().st_size, apk.stat().st_size)
+            app_dir = root / "app"
+            updates_dir = app_dir / "data" / "updates"
+            with serve_dir(serve) as base:
+                assets = [asset_entry(apk.name, apk, base), asset_entry(patch_file.name, patch_file, base)]
+                (serve / "release.json").write_text(json.dumps(make_release_json(version, assets)), encoding="utf-8")
+                service = updater.UpdateService(
+                    app_module.APP_VERSION,
+                    platform="android",
+                    updates_dir=updates_dir,
+                    app_dir=app_dir,
+                    feed_url=base + "/release.json",
+                    pid=1,
+                    clock=lambda: 5000.0,
+                    source_apk=source_apk,
+                )
+                checked = service.check()
+                self.assertEqual(checked["state"], "available")
+                self.assertTrue(checked["patch_available"])
+                self.assertEqual(checked["patch_name"], patch_file.name)
+                self.assertEqual(checked["patch_size"], patch_file.stat().st_size)
+                self.assertEqual(checked["download_size"], patch_file.stat().st_size)
+                self.assertEqual(checked["asset_size"], apk.stat().st_size)
+                self.assertEqual(checked["sha256"], sha256_file(apk))
+                self.assertNotIn("patch_url", checked)
+                self.assertNotIn("patch_sha256", checked)
+
+                started = service.start_download()
+                self.assertEqual(started["state"], "downloading")
+                self.assertEqual(started["total_bytes"], patch_file.stat().st_size)
+                self.assertTrue(wait_for(lambda: service.status()["state"] in ("ready", "error")))
+                status = service.status()
+                self.assertEqual(status["state"], "ready", status.get("error"))
+                dest = updates_dir / apk.name
+                self.assertEqual(dest.read_bytes(), new_data)
+                self.assertEqual(status["downloaded_bytes"], patch_file.stat().st_size)
+                self.assertEqual(status["total_bytes"], patch_file.stat().st_size)
+                self.assertEqual(status["sha256"], sha256_file(apk))
+                leftovers = [p.name for p in updates_dir.iterdir()]
+                self.assertFalse(any(name.endswith(".patch") for name in leftovers), leftovers)
+                self.assertFalse(any(name.endswith(".part") for name in leftovers), leftovers)
+                installing = service.install()
+                self.assertTrue(installing["android_install"])
+                self.assertEqual(installing["apk_name"], apk.name)
+
+    def test_service_android_corrupt_patch_falls_back_to_full_apk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            version = next_version()
+            serve = root / "serve"
+            serve.mkdir()
+            rng = random.Random(888)
+            old_data = rng.randbytes(180_000)
+            new_data = old_data[:70_000] + b"CHANGED-BYTES-" * 60 + old_data[70_000:]
+            source_apk = root / "installed" / "base.apk"
+            source_apk.parent.mkdir(parents=True)
+            source_apk.write_bytes(old_data)
+            apk = serve / f"Kai-{version}-android.apk"
+            apk.write_bytes(new_data)
+            patch_file = serve / apk_delta.patch_name(version, app_module.APP_VERSION)
+            # A downloaded patch that is not a valid Kai patch: its digest
+            # matches the release entry, so only applying it fails and must
+            # trigger the full APK download fallback.
+            patch_file.write_bytes(b"NOT-A-VALID-PATCH" * 500)
+            app_dir = root / "app"
+            updates_dir = app_dir / "data" / "updates"
+            with serve_dir(serve) as base:
+                assets = [asset_entry(apk.name, apk, base), asset_entry(patch_file.name, patch_file, base)]
+                (serve / "release.json").write_text(json.dumps(make_release_json(version, assets)), encoding="utf-8")
+                service = updater.UpdateService(
+                    app_module.APP_VERSION,
+                    platform="android",
+                    updates_dir=updates_dir,
+                    app_dir=app_dir,
+                    feed_url=base + "/release.json",
+                    pid=1,
+                    clock=lambda: 5000.0,
+                    source_apk=source_apk,
+                )
+                checked = service.check()
+                self.assertTrue(checked["patch_available"])
+                self.assertEqual(checked["download_size"], patch_file.stat().st_size)
+                started = service.start_download()
+                self.assertEqual(started["total_bytes"], patch_file.stat().st_size)
+                self.assertTrue(wait_for(lambda: service.status()["state"] in ("ready", "error")))
+                status = service.status()
+                self.assertEqual(status["state"], "ready", status.get("error"))
+                dest = updates_dir / apk.name
+                self.assertEqual(dest.read_bytes(), new_data)
+                self.assertEqual(status["downloaded_bytes"], apk.stat().st_size)
+                self.assertEqual(status["total_bytes"], apk.stat().st_size)
+                leftovers = [p.name for p in updates_dir.iterdir()]
+                self.assertFalse(any(name.endswith(".patch") for name in leftovers), leftovers)
+                self.assertFalse(any(name.endswith(".part") for name in leftovers), leftovers)
+                self.assertTrue(service.install()["android_install"])
+
+    def test_service_android_patch_missing_uses_full_apk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            version = next_version()
+            serve = root / "serve"
+            serve.mkdir()
+            old_data = b"OLD-APK-" * 4000
+            new_data = b"NEW-APK-" * 4500
+            source_apk = root / "base.apk"
+            source_apk.write_bytes(old_data)
+            apk = serve / f"Kai-{version}-android.apk"
+            apk.write_bytes(new_data)
+            patch_file = serve / apk_delta.patch_name(version, app_module.APP_VERSION)
+            patch_file.write_bytes(b"patch")
+            app_dir = root / "app"
+            updates_dir = app_dir / "data" / "updates"
+            with serve_dir(serve) as base:
+                assets = [asset_entry(apk.name, apk, base), asset_entry(patch_file.name, patch_file, base)]
+                (serve / "release.json").write_text(json.dumps(make_release_json(version, assets)), encoding="utf-8")
+                service = updater.UpdateService(
+                    app_module.APP_VERSION,
+                    platform="android",
+                    updates_dir=updates_dir,
+                    app_dir=app_dir,
+                    feed_url=base + "/release.json",
+                    pid=1,
+                    clock=lambda: 5000.0,
+                    source_apk=source_apk,
+                )
+                checked = service.check()
+                self.assertTrue(checked["patch_available"])
+                # The installed APK disappears after the check: the download
+                # starts with the full APK instead of a useless patch.
+                source_apk.unlink()
+                started = service.start_download()
+                self.assertEqual(started["total_bytes"], apk.stat().st_size)
+                self.assertTrue(wait_for(lambda: service.status()["state"] in ("ready", "error")))
+                status = service.status()
+                self.assertEqual(status["state"], "ready", status.get("error"))
+                self.assertEqual((updates_dir / apk.name).read_bytes(), new_data)
+                self.assertEqual(status["downloaded_bytes"], apk.stat().st_size)
+                leftovers = [p.name for p in updates_dir.iterdir()]
+                self.assertFalse(any(name.endswith(".patch") for name in leftovers), leftovers)
 
     def test_service_download_failure_cleans_up(self):
         with tempfile.TemporaryDirectory() as tmp:

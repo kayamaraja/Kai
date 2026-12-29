@@ -20,10 +20,12 @@ _thread = None
 _lock = threading.Lock()
 
 
-def start(base_dir: str, db_path: str, version: str = "dev") -> int:
+def start(base_dir: str, db_path: str, version: str = "dev", apk_path: str = "") -> int:
     """Create the app database if needed and serve the Flask app on 127.0.0.1.
 
-    Returns the chosen port.  Calling it again stops any previous server.
+    ``apk_path`` is the installed base APK (``ApplicationInfo.sourceDir``)
+    used as the source for delta updates.  Returns the chosen port.  Calling
+    it again stops any previous server.
     """
     stop()
     os.environ["KAI_BASE_DIR"] = str(base_dir)
@@ -31,6 +33,10 @@ def start(base_dir: str, db_path: str, version: str = "dev") -> int:
     os.environ["KAI_OFFLINE"] = "1"
     os.environ["KAI_PLATFORM"] = "android"
     os.environ["KAI_VERSION"] = str(version)
+    if apk_path:
+        os.environ["KAI_ANDROID_APK_PATH"] = str(apk_path)
+    else:
+        os.environ.pop("KAI_ANDROID_APK_PATH", None)
 
     logging.basicConfig(
         level=logging.INFO,
@@ -41,7 +47,7 @@ def start(base_dir: str, db_path: str, version: str = "dev") -> int:
 
     from werkzeug.serving import make_server
 
-    import app as kai_app
+    from kai import app as kai_app
 
     flask_app = kai_app.create_app(str(db_path))
     server = make_server("127.0.0.1", 0, flask_app, threaded=True)

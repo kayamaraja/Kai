@@ -197,7 +197,7 @@ def main() -> int:
         except ValueError:
             cache = {}
     else:
-        from kai_seed_data import load_translations as load_embedded_translations
+        from kai.kai_seed_data import load_translations as load_embedded_translations
 
         cache = dict(load_embedded_translations())
     sources = load_sources()

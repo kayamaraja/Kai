@@ -94,7 +94,7 @@ def main() -> int:
         else:
             if str(ROOT) not in sys.path:
                 sys.path.insert(0, str(ROOT))
-            from kai_seed_data import bundled_seed_entries
+            from kai.kai_seed_data import bundled_seed_entries
 
             for _name, seed in bundled_seed_entries():
                 chars.extend(ch for card in seed["cards"] for ch in card["hanzi"])

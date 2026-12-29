@@ -63,6 +63,22 @@ def main() -> int:
     ]
     if runtime_tmpdir:
         cmd.extend(["--runtime-tmpdir", runtime_tmpdir])
+    hidden_modules = (
+        "kai",
+        "kai.__main__",
+        "kai.apk_delta",
+        "kai.apkg_import",
+        "kai.app",
+        "kai.backup_service",
+        "kai.context_words",
+        "kai.kai_dictionary",
+        "kai.kai_seed_data",
+        "kai.launcher",
+        "kai.pinyin_utils",
+        "kai.settings_store",
+        "kai.srs",
+        "kai.updater",
+    )
     cmd.extend([
         "--collect-all",
         "webview",
@@ -70,29 +86,13 @@ def main() -> int:
         "pythonnet",
         "--collect-all",
         "clr_loader",
-        "--hidden-import",
-        "app",
-        "--hidden-import",
-        "apkg_import",
-        "--hidden-import",
-        "backup_service",
-        "--hidden-import",
-        "context_words",
-        "--hidden-import",
-        "kai_dictionary",
-        "--hidden-import",
-        "kai_seed_data",
-        "--hidden-import",
-        "pinyin_utils",
-        "--hidden-import",
-        "settings_store",
-        "--hidden-import",
-        "srs",
-        "--hidden-import",
-        "updater",
+    ])
+    for module_name in hidden_modules:
+        cmd.extend(["--hidden-import", module_name])
+    cmd.extend([
         "--exclude-module",
         "playwright",
-        str(ROOT / "launcher.py"),
+        str(ROOT / "kai" / "launcher.py"),
     ])
     print("Building", EXE)
     result = subprocess.run(cmd, cwd=str(ROOT), env=env)

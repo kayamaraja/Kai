@@ -43,10 +43,10 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from kai_seed_data import bundled_seed_entries  # noqa: E402
-from pinyin_utils import numeric_pinyin_to_marks  # noqa: E402
+from kai.kai_seed_data import bundled_seed_entries  # noqa: E402
+from kai.pinyin_utils import numeric_pinyin_to_marks  # noqa: E402
 
-OUT = ROOT / "kai_dictionary.py"
+OUT = ROOT / "kai" / "kai_dictionary.py"
 CACHE_DIR = ROOT / "data" / "tmp" / "word-dict-build"
 JIEBA_PATH = CACHE_DIR / "jieba_dict.txt"
 CEDICT_PATH = CACHE_DIR / "cedict.txt.gz"

@@ -4,31 +4,19 @@
 
   const HD = window.HD;
   const { esc, $, $$, loadingHtml } = HD;
-  const INK = "#ece9f4";
-  const STROKE_WIDTH = 9;
   const hintDataCache = new Map();
-  const WRITE_ZOOM_MIN = 100;
-  const WRITE_ZOOM_MAX = 200;
-  const WRITE_ZOOM_STEP = 25;
-  const WRITE_ZOOM_KEY = "kai-writing-zoom";
+  const FULLSCREEN_EXPAND_ICON =
+    '<svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">' +
+      '<path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/>' +
+    "</svg>";
+  const FULLSCREEN_COLLAPSE_ICON =
+    '<svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">' +
+      '<path d="M4 14h6v6"/><path d="M20 10h-6V4"/><path d="M14 10l7-7"/><path d="M3 21l7-7"/>' +
+    "</svg>";
 
-  function clampWriteZoom(value) {
-    const num = Number(value);
-    if (!Number.isFinite(num) || num <= 0) return WRITE_ZOOM_MIN;
-    const stepped = Math.round(num / WRITE_ZOOM_STEP) * WRITE_ZOOM_STEP;
-    return Math.max(WRITE_ZOOM_MIN, Math.min(WRITE_ZOOM_MAX, stepped));
+  function writeZoom() {
+    return HD.writeZoomValue();
   }
-
-  function loadWriteZoom() {
-    try {
-      return clampWriteZoom(localStorage.getItem(WRITE_ZOOM_KEY));
-    } catch (_err) {
-      return WRITE_ZOOM_MIN;
-    }
-  }
-
-  // Drawing-cell scale in percent; remembered between cards and app launches.
-  let writeZoom = loadWriteZoom();
 
   function makeCurrent(card, type) {
     return {
@@ -176,6 +164,13 @@
     HD.playAudio(url, btn, kind + ":" + cur.card.id, options);
   }
 
+  function maybeAutoPronounce(cur) {
+    if (!cur || !cur.answer || !cur.answer.audio) return;
+    if (!(HD.state.settings && HD.state.settings.auto_pronounce)) return;
+    const btn = $("#say-btn", HD.els.view);
+    playAudioUrl(cur, cur.answer.audio, btn, "word");
+  }
+
   function hotkeyOf(name, fallback) {
     return HD.hotkeyFor(name, fallback);
   }
@@ -184,8 +179,21 @@
     return HD.formatHotkey(hotkeyOf(name, fallback));
   }
 
+  function keycapHtml(className, name, fallback) {
+    if (HD.isAndroid) return "";
+    return '<kbd class="' + className + '">' + esc(hotkeyLabel(name, fallback)) + "</kbd>";
+  }
+
+  function toolKeyHtml(name, fallback) {
+    return keycapHtml("tool-key", name, fallback);
+  }
+
+  function hotkeyTitle(base, name, fallback) {
+    return HD.isAndroid ? base : base + " (" + hotkeyLabel(name, fallback) + ")";
+  }
+
   function sayKeyHtml(name, fallback) {
-    return '<kbd class="say-key">' + esc(hotkeyLabel(name, fallback)) + "</kbd>";
+    return keycapHtml("say-key", name, fallback);
   }
 
   const ZHONGA_SEARCH = "https://zhonga.ru/search?q=";
@@ -303,15 +311,13 @@
   }
 
   function ratingRowHtml() {
-    let hkAgain = hotkeyLabel("hotkey_again", "q");
-    let hkGood = hotkeyLabel("hotkey_good", "e");
     return (
       '<div class="rating-row">' +
         '<button type="button" class="rate-btn again" data-rating="again">' +
-          '<span class="rate-title">Снова</span><kbd class="rate-key">' + esc(hkAgain) + "</kbd>" +
+          '<span class="rate-title">Снова</span>' + keycapHtml("rate-key", "hotkey_again", "q") +
         "</button>" +
         '<button type="button" class="rate-btn good" data-rating="good">' +
-          '<span class="rate-title">Хорошо</span><kbd class="rate-key">' + esc(hkGood) + "</kbd>" +
+          '<span class="rate-title">Хорошо</span>' + keycapHtml("rate-key", "hotkey_good", "e") +
         "</button>" +
       "</div>"
     );
@@ -321,7 +327,9 @@
     const typeLabel = s.type === "anki" ? "Anki/Quizlet" : "Writing";
     const typeClass = s.type === "anki" ? "is-anki" : "is-writing";
     const canUndo = !!(s.undoStack && s.undoStack.length) && !s.undoBusy;
-    const undoKey = hotkeyLabel("hotkey_undo_rating", "ctrl+z");
+    const undoTitle = canUndo
+      ? hotkeyTitle("Вернуть предыдущую карточку с показанным ответом", "hotkey_undo_rating", "ctrl+z")
+      : "Пока нечего отменять";
     return (
       '<div class="train-bar">' +
         '<div class="train-meta">' +
@@ -333,8 +341,8 @@
         "</div>" +
         '<div class="train-bar-actions">' +
           '<button type="button" class="link-btn undo-btn" id="undo-rating"' + (canUndo ? "" : " disabled") +
-            ' title="' + (canUndo ? "Вернуть предыдущую карточку с показанным ответом (" + esc(undoKey) + ")" : "Пока нечего отменять") + '">' +
-            '<span class="undo-icon" aria-hidden="true">↶</span><span>Отменить оценку</span><kbd class="undo-key">' + esc(undoKey) + '</kbd>' +
+            ' title="' + esc(undoTitle) + '">' +
+            '<span class="undo-icon" aria-hidden="true">↶</span><span>Отменить оценку</span>' + keycapHtml("undo-key", "hotkey_undo_rating", "ctrl+z") +
           "</button>" +
           '<button type="button" class="link-btn" id="exit-session">Завершить</button>' +
         "</div>" +
@@ -344,6 +352,7 @@
 
   function renderTrain() {
     HD.stopAudio();
+    closeWriteFullscreen();
     const s = HD.state.session;
     if (!s) return;
     stopWaitTimer(s);
@@ -486,7 +495,7 @@
           '<input id="anki-pinyin" class="pinyin-input anki-pinyin-input" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Пиньинь" aria-label="Пиньинь" value="' + esc(cur.pinyin || "") + '"' + (busy ? " disabled" : "") + ">" +
           '<button type="submit" class="btn btn-primary btn-lg anki-show-btn" id="show-answer"' + (busy ? " disabled" : "") + ">" +
             '<span class="btn-main">' + (busy ? "Показываем…" : "Показать ответ") + "</span>" +
-            '<span class="btn-sub" aria-hidden="true">Space/Enter</span>' +
+            (HD.isAndroid ? "" : '<span class="btn-sub" aria-hidden="true">Space/Enter</span>') +
           "</button>" +
         "</form>";
     return (
@@ -600,7 +609,10 @@
       // After the answer has been shown the front hanzi are unlocked
       // automatically; the next card starts locked again.
       cur.hzUnlocked = true;
-      if (HD.state.view === "train") renderTrain();
+      if (HD.state.view === "train") {
+        renderTrain();
+        maybeAutoPronounce(cur);
+      }
     } catch (err) {
       if (HD.state.session !== s || s.current !== cur) return;
       cur.phase = "question";
@@ -622,24 +634,22 @@
         '<div class="cell-badge" data-badge="' + i + '"></div>' +
       "</div>"
     ).join("");
-    const hintKey = hotkeyLabel("hotkey_hint", "h");
-    const undoKey = hotkeyLabel("hotkey_undo_stroke", "backspace");
-    const clearKey = hotkeyLabel("hotkey_clear_strokes", "delete");
+    const zoom = writeZoom();
+    const hintTitle = hotkeyTitle("Показать подсказку по штрихам", "hotkey_hint", "h");
+    const undoTitle = hotkeyTitle("Отменить последний штрих", "hotkey_undo_stroke", "backspace");
+    const clearTitle = hotkeyTitle("Очистить все клетки", "hotkey_clear_strokes", "delete");
     return (
       '<div class="train">' +
         trainBarHtml(s) +
         '<section class="prompt"><h1 class="prompt-text">' + esc(cur.card.ru) + "</h1></section>" +
-        '<div class="draw-area">' +
-          '<div class="cells" id="cells" style="--write-zoom:' + (writeZoom / 100) + '">' + cellsHtml + "</div>" +
+        '<div class="draw-area" id="draw-area">' +
+          '<div class="draw-fullscreen-word" aria-hidden="true">' + esc(cur.card.ru) + "</div>" +
+          '<div class="cells" id="cells" style="--write-zoom:' + (zoom / 100) + '">' + cellsHtml + "</div>" +
           '<div class="draw-tools">' +
-            '<button type="button" class="tool-btn" id="hint-btn" title="Показать подсказку по штрихам (' + esc(hintKey) + ')">Подсказка<kbd class="tool-key">' + esc(hintKey) + "</kbd></button>" +
-            '<button type="button" class="tool-btn" id="undo-stroke" disabled title="Отменить последний штрих (' + esc(undoKey) + ')">↶ Отменить<kbd class="tool-key">' + esc(undoKey) + "</kbd></button>" +
-            '<button type="button" class="tool-btn" id="clear-all" disabled title="Очистить все клетки (' + esc(clearKey) + ')">Очистить<kbd class="tool-key">' + esc(clearKey) + "</kbd></button>" +
-            '<div class="zoom-group" role="group" aria-label="Масштаб поля для рисования">' +
-              '<button type="button" class="tool-btn zoom-btn" id="zoom-out" title="Отдалить поле для рисования" aria-label="Отдалить поле для рисования">−</button>' +
-              '<button type="button" class="tool-btn zoom-value" id="zoom-value" title="Масштаб поля для рисования">' + writeZoom + "%</button>" +
-              '<button type="button" class="tool-btn zoom-btn" id="zoom-in" title="Приблизить поле для рисования" aria-label="Приблизить поле для рисования">+</button>' +
-            "</div>" +
+            '<button type="button" class="tool-btn" id="hint-btn" title="' + esc(hintTitle) + '">Подсказка' + toolKeyHtml("hotkey_hint", "h") + "</button>" +
+            '<button type="button" class="tool-btn" id="undo-stroke" disabled title="' + esc(undoTitle) + '">↶ Отменить' + toolKeyHtml("hotkey_undo_stroke", "backspace") + "</button>" +
+            '<button type="button" class="tool-btn" id="clear-all" disabled title="' + esc(clearTitle) + '">Очистить' + toolKeyHtml("hotkey_clear_strokes", "delete") + "</button>" +
+            '<button type="button" class="tool-btn tool-icon-btn" id="write-fullscreen" title="Открыть на весь экран" aria-label="Открыть поле для письма на весь экран" aria-pressed="false">' + FULLSCREEN_EXPAND_ICON + "</button>" +
           "</div>" +
         "</div>" +
         '<form class="answer-form" id="answer-form" autocomplete="off" novalidate>' +
@@ -678,14 +688,15 @@
     const hintBtn = $("#hint-btn", view);
     if (hintBtn) {
       const hintKey = hotkeyLabel("hotkey_hint", "h");
+      const suffix = HD.isAndroid ? "" : " (" + hintKey + ")";
       hintBtn.disabled = locked || cur.hintLoading || hintDone;
       hintBtn.title = cur.hintLoading
         ? "Загружаем подсказку…"
         : hintDone
           ? "Все черты подсказки показаны"
           : hintShown > 0
-            ? "Показать следующую черту (" + hintKey + ")"
-            : "Показать подсказку по штрихам (" + hintKey + ")";
+            ? "Показать следующую черту" + suffix
+            : "Показать подсказку по штрихам" + suffix;
     }
     const form = $("#answer-form", view);
     if (form) form.classList.toggle("is-locked", cur.phase === "revealed");
@@ -701,37 +712,30 @@
     });
   }
 
-  function updateZoomControls() {
-    const view = HD.els.view;
-    const cells = $("#cells", view);
-    if (cells) cells.style.setProperty("--write-zoom", String(writeZoom / 100));
-    const zoomOut = $("#zoom-out", view);
-    const zoomValue = $("#zoom-value", view);
-    const zoomIn = $("#zoom-in", view);
-    if (zoomOut) zoomOut.disabled = writeZoom <= WRITE_ZOOM_MIN;
-    if (zoomIn) zoomIn.disabled = writeZoom >= WRITE_ZOOM_MAX;
-    if (zoomValue) {
-      zoomValue.textContent = writeZoom + "%";
-      const canReset = writeZoom > WRITE_ZOOM_MIN;
-      zoomValue.title = canReset ? "Сбросить масштаб поля к 100%" : "Масштаб поля для рисования";
-      zoomValue.setAttribute(
-        "aria-label",
-        canReset ? "Масштаб поля: " + writeZoom + "%. Сбросить к 100%" : "Масштаб поля: " + writeZoom + "%"
-      );
-    }
+  function setFullscreenButton(btn, active) {
+    if (!btn) return;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+    btn.title = active ? "Выйти из полноэкранного режима" : "Открыть на весь экран";
+    btn.setAttribute("aria-label", active ? "Выйти из полноэкранного режима" : "Открыть поле для письма на весь экран");
+    btn.innerHTML = active ? FULLSCREEN_COLLAPSE_ICON : FULLSCREEN_EXPAND_ICON;
   }
 
-  function setWriteZoom(value) {
-    const next = clampWriteZoom(value);
-    if (next !== writeZoom) {
-      writeZoom = next;
-      try {
-        localStorage.setItem(WRITE_ZOOM_KEY, String(writeZoom));
-      } catch (_err) {
-        /* ignore */
-      }
-    }
-    updateZoomControls();
+  function setWriteFullscreen(active) {
+    const area = $("#draw-area", HD.els.view);
+    const on = !!active && !!area;
+    if (area) area.classList.toggle("is-fullscreen", on);
+    document.body.classList.toggle("write-fullscreen-open", on);
+    setFullscreenButton($("#write-fullscreen", HD.els.view), on);
+  }
+
+  function closeWriteFullscreen() {
+    document.body.classList.remove("write-fullscreen-open");
+    const view = HD.els.view;
+    const area = view ? $("#draw-area", view) : null;
+    if (area) area.classList.remove("is-fullscreen");
+    const btn = view ? $("#write-fullscreen", view) : null;
+    if (btn) setFullscreenButton(btn, false);
   }
 
   function bindTrainEvents(s, cur) {
@@ -765,12 +769,13 @@
     if (undo) undo.addEventListener("click", () => undoStroke(cur));
     const clear = $("#clear-all", view);
     if (clear) clear.addEventListener("click", () => clearAllStrokes(cur));
-    const zoomOut = $("#zoom-out", view);
-    if (zoomOut) zoomOut.addEventListener("click", () => setWriteZoom(writeZoom - WRITE_ZOOM_STEP));
-    const zoomReset = $("#zoom-value", view);
-    if (zoomReset) zoomReset.addEventListener("click", () => setWriteZoom(WRITE_ZOOM_MIN));
-    const zoomIn = $("#zoom-in", view);
-    if (zoomIn) zoomIn.addEventListener("click", () => setWriteZoom(writeZoom + WRITE_ZOOM_STEP));
+    const fullscreen = $("#write-fullscreen", view);
+    if (fullscreen) {
+      fullscreen.addEventListener("click", () => {
+        const area = $("#draw-area", view);
+        setWriteFullscreen(!(area && area.classList.contains("is-fullscreen")));
+      });
+    }
     $$(".cell-clear", view).forEach((btn) => {
       btn.addEventListener("click", (event) => {
         event.preventDefault();
@@ -779,7 +784,6 @@
       });
     });
     syncTrainControls(cur);
-    updateZoomControls();
     if (window.matchMedia && window.matchMedia("(pointer: fine)").matches && input) {
       setTimeout(() => {
         if (HD.state.view === "train" && HD.state.session === s && s.current === cur && cur.phase === "answer") {
@@ -937,24 +941,12 @@
 
   /* --------------------------------------------------------------- drawing */
 
-  function drawStrokePath(ctx, pts) {
-    if (!pts || !pts.length) return;
-    if (pts.length === 1) {
-      ctx.beginPath();
-      ctx.arc(pts[0][0], pts[0][1], STROKE_WIDTH / 2, 0, Math.PI * 2);
-      ctx.fill();
-      return;
-    }
-    ctx.beginPath();
-    ctx.moveTo(pts[0][0], pts[0][1]);
-    for (let i = 1; i < pts.length - 1; i += 1) {
-      const mx = (pts[i][0] + pts[i + 1][0]) / 2;
-      const my = (pts[i][1] + pts[i + 1][1]) / 2;
-      ctx.quadraticCurveTo(pts[i][0], pts[i][1], mx, my);
-    }
-    const last = pts[pts.length - 1];
-    ctx.lineTo(last[0], last[1]);
-    ctx.stroke();
+  function brushSettings() {
+    const settings = HD.state.settings || {};
+    return {
+      style: HD.brushStyleByKey(settings.brush_style).key,
+      color: HD.brushColorByKey(settings.brush_color).key,
+    };
   }
 
   function bindCellCanvas(canvas, idx, cur) {
@@ -964,14 +956,10 @@
 
     function paint(livePoints) {
       ctx.clearRect(0, 0, 256, 256);
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      ctx.strokeStyle = INK;
-      ctx.fillStyle = INK;
-      ctx.lineWidth = STROKE_WIDTH;
+      const brush = brushSettings();
       const strokes = cur.cells[idx] || [];
-      for (const stroke of strokes) drawStrokePath(ctx, stroke);
-      if (livePoints && livePoints.length) drawStrokePath(ctx, livePoints);
+      for (const stroke of strokes) HD.drawBrushStroke(ctx, stroke, brush.style, brush.color);
+      if (livePoints && livePoints.length) HD.drawBrushStroke(ctx, livePoints, brush.style, brush.color);
     }
 
     function toPoint(event) {
@@ -979,6 +967,13 @@
       const x = ((event.clientX - rect.left) / Math.max(1, rect.width)) * 256;
       const y = ((event.clientY - rect.top) / Math.max(1, rect.height)) * 256;
       return [Math.max(0, Math.min(256, x)), Math.max(0, Math.min(256, y))];
+    }
+
+    function addPoint(pt) {
+      const last = active.points[active.points.length - 1];
+      if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) < 0.75) return false;
+      active.points.push(pt);
+      return true;
     }
 
     canvas.addEventListener("pointerdown", (event) => {
@@ -1000,11 +995,23 @@
     canvas.addEventListener("pointermove", (event) => {
       if (!active || event.pointerId !== active.pointerId) return;
       event.preventDefault();
-      const pt = toPoint(event);
-      const last = active.points[active.points.length - 1];
-      if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) < 0.75) return;
-      active.points.push(pt);
-      paint(active.points);
+      // Coalesced moves keep fast strokes (and the calligraphy ribbon) smooth.
+      let moved = false;
+      let samples = null;
+      try {
+        if (typeof event.getCoalescedEvents === "function") samples = event.getCoalescedEvents();
+      } catch (_err) {
+        samples = null;
+      }
+      if (samples && samples.length) {
+        for (let i = 0; i < samples.length; i += 1) {
+          const pt = toPoint(samples[i]);
+          if (addPoint(pt)) moved = true;
+        }
+      } else {
+        moved = addPoint(toPoint(event));
+      }
+      if (moved) paint(active.points);
     });
 
     function finishStroke(event) {
@@ -1103,7 +1110,10 @@
       cur.revealOnly = false;
       cur.lastElapsed = Math.round(performance.now() - cur.startedAt);
       cur.phase = "revealed";
-      if (HD.state.view === "train") revealCard(cur);
+      if (HD.state.view === "train") {
+        revealCard(cur);
+        maybeAutoPronounce(cur);
+      }
     } catch (err) {
       if (HD.state.session !== s || s.current !== cur) return;
       cur.phase = "answer";
@@ -1133,7 +1143,10 @@
       cur.revealOnly = true;
       cur.lastElapsed = Math.round(performance.now() - cur.startedAt);
       cur.phase = "revealed";
-      if (HD.state.view === "train") revealCard(cur);
+      if (HD.state.view === "train") {
+        revealCard(cur);
+        maybeAutoPronounce(cur);
+      }
     } catch (err) {
       if (HD.state.session !== s || s.current !== cur) return;
       cur.phase = "answer";
@@ -1191,7 +1204,7 @@
       if (ev.all_ok) verdicts += '<span class="verdict ok">Всё верно</span>';
     }
 
-    const replayKey = hotkeyLabel("hotkey_replay_strokes", "p");
+    const replayTitle = hotkeyTitle("Повторить порядок черт", "hotkey_replay_strokes", "p");
     return (
       '<section class="answer-panel" id="answer-panel" aria-live="polite">' +
         '<div class="answer-top">' +
@@ -1207,7 +1220,7 @@
             (verdicts ? '<div class="verdict-row">' + verdicts + "</div>" : "") +
           "</div>" +
           '<div class="answer-anim">' +
-            '<div class="answer-anim-head"><span>Порядок черт</span><button type="button" class="link-btn" id="replay-strokes" title="Повторить порядок черт (' + esc(replayKey) + ')">Повторить<kbd class="tool-key">' + esc(replayKey) + "</kbd></button></div>" +
+            '<div class="answer-anim-head"><span>Порядок черт</span><button type="button" class="link-btn" id="replay-strokes" title="' + esc(replayTitle) + '">Повторить' + toolKeyHtml("hotkey_replay_strokes", "p") + "</button></div>" +
             '<div class="writers" id="writers"></div>' +
           "</div>" +
         "</div>" +
@@ -1283,6 +1296,7 @@
 
   function revealCard(cur) {
     const view = HD.els.view;
+    closeWriteFullscreen();
     syncTrainControls(cur);
     const cellsEl = $("#cells", view);
     if (cellsEl) cellsEl.classList.add("is-locked");
@@ -1520,6 +1534,9 @@
     s.waiting = true;
     const view = HD.els.view;
     const undoKey = hotkeyLabel("hotkey_undo_rating", "ctrl+z");
+    const undoHint = HD.isAndroid
+      ? "Можно отменить последнюю оценку кнопкой «Отменить оценку»"
+      : "Можно отменить последнюю оценку (" + esc(undoKey) + ")";
     view.innerHTML =
       '<div class="train train-wait">' +
         trainBarHtml(s) +
@@ -1530,7 +1547,7 @@
           '<h1 class="waiting-title">Следующая карточка скоро вернётся</h1>' +
           '<p class="waiting-text">Карточка на шаге изучения вернётся через <b class="wait-countdown" id="wait-countdown">' +
             esc(formatWaitClock(waitRemainingMs(s))) + "</b>.</p>" +
-          '<p class="waiting-note">Она появится автоматически, когда подойдёт время шага. Можно отменить последнюю оценку (' + esc(undoKey) + ') или завершить тренировку.</p>' +
+          '<p class="waiting-note">Она появится автоматически, когда подойдёт время шага. ' + undoHint + " или завершить тренировку.</p>" +
         "</section>" +
       "</div>";
     const exit = $("#exit-session", view);
@@ -1549,7 +1566,9 @@
     const canUndo = !s.emptyAtStart && !!(s.undoStack && s.undoStack.length);
     const undoKey = hotkeyLabel("hotkey_undo_rating", "ctrl+z");
     const undoBtn = canUndo
-      ? '<button type="button" class="btn btn-secondary btn-lg" id="sum-undo"><span>Отменить последнюю оценку</span> <kbd>' + esc(undoKey) + "</kbd></button>"
+      ? '<button type="button" class="btn btn-secondary btn-lg" id="sum-undo"><span>Отменить последнюю оценку</span>' +
+        (HD.isAndroid ? "" : " <kbd>" + esc(undoKey) + "</kbd>") +
+        "</button>"
       : "";
     let buttons;
     let noteHtml = "";
@@ -1609,6 +1628,14 @@
     const state = HD.state;
     const s = state.session;
     if (state.view !== "train" || !s) return;
+    if (event.key === "Escape") {
+      const area = $("#draw-area", HD.els.view);
+      if (area && area.classList.contains("is-fullscreen")) {
+        event.preventDefault();
+        closeWriteFullscreen();
+      }
+      return;
+    }
     const cur = s.current;
     const target = event.target;
     const editable = !!target && (
@@ -1762,6 +1789,7 @@
       await loadSession(params, seq);
     },
     leave() {
+      closeWriteFullscreen();
       stopWaitTimer(HD.state.session);
       HD.stopAudio();
     },

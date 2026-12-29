@@ -29,10 +29,10 @@ TMP_ROOT = ROOT / "data" / "tmp"
 TMP_ROOT.mkdir(parents=True, exist_ok=True)
 tempfile.tempdir = str(TMP_ROOT)
 
-import app as app_module  # noqa: E402
-import apkg_import  # noqa: E402
-import backup_service  # noqa: E402
-from app import (  # noqa: E402
+from kai import app as app_module  # noqa: E402
+from kai import apkg_import  # noqa: E402
+from kai import backup_service  # noqa: E402
+from kai.app import (  # noqa: E402
     ALLOWED_CARD_ORDERS,
     ALLOWED_EXAMPLE_RATES,
     ALLOWED_FONTS,
@@ -42,8 +42,8 @@ from app import (  # noqa: E402
     HW_CACHE_DIR,
     create_app,
 )
-from kai_seed_data import load_extra_seeds, load_primary_seed  # noqa: E402
-from pinyin_utils import (  # noqa: E402
+from kai.kai_seed_data import load_extra_seeds, load_primary_seed  # noqa: E402
+from kai.pinyin_utils import (  # noqa: E402
     apply_tone,
     compare_pinyin,
     display_pinyin,
@@ -51,7 +51,7 @@ from pinyin_utils import (  # noqa: E402
     numeric_pinyin_to_marks,
     pinyin_plain,
 )
-from srs import AGAIN, GOOD, apply_review, format_interval, preview  # noqa: E402
+from kai.srs import AGAIN, GOOD, apply_review, format_interval, preview  # noqa: E402
 
 DAY_MS = 86_400_000
 MIN_MS = 60_000
@@ -71,6 +71,10 @@ DEFAULT_SETTINGS = {
     "example_rate": 0.75,
     "context_spoiler": False,
     "context_spoiler_pinyin": False,
+    "auto_pronounce": False,
+    "write_zoom": 100,
+    "brush_style": "standard",
+    "brush_color": "light",
     "auto_update": False,
     "new_limit": 0,
     "review_limit": 0,
@@ -2983,6 +2987,10 @@ class ApiTests(unittest.TestCase):
             "example_rate": 0.5,
             "context_spoiler": False,
             "context_spoiler_pinyin": False,
+            "auto_pronounce": False,
+            "write_zoom": 100,
+            "brush_style": "standard",
+            "brush_color": "light",
             "auto_update": False,
             "new_limit": 0,
             "review_limit": 0,
@@ -3063,6 +3071,29 @@ class ApiTests(unittest.TestCase):
             {"context_spoiler_pinyin": 0},
             {"context_spoiler_pinyin": None},
             {"context_spoiler_pinyin": [True]},
+            {"auto_pronounce": "true"},
+            {"auto_pronounce": "false"},
+            {"auto_pronounce": 1},
+            {"auto_pronounce": 0},
+            {"auto_pronounce": None},
+            {"auto_pronounce": [True]},
+            {"write_zoom": 0},
+            {"write_zoom": 110},
+            {"write_zoom": 225},
+            {"write_zoom": "125"},
+            {"write_zoom": None},
+            {"write_zoom": True},
+            {"write_zoom": 125.5},
+            {"brush_style": "fountain"},
+            {"brush_style": ""},
+            {"brush_style": None},
+            {"brush_style": 5},
+            {"brush_style": ["standard"]},
+            {"brush_color": "black"},
+            {"brush_color": ""},
+            {"brush_color": None},
+            {"brush_color": 1},
+            {"brush_color": {"light": True}},
             {"new_limit": -1},
             {"new_limit": 10000},
             {"new_limit": 1.5},
@@ -3124,6 +3155,16 @@ class ApiTests(unittest.TestCase):
                 {"context_spoiler_pinyin": "true"},
                 "Настройка спойлера пиньиня принимает только значение «включено» или «выключено».",
             ),
+            (
+                {"auto_pronounce": "true"},
+                "Настройка автоозвучки принимает только значение «включено» или «выключено».",
+            ),
+            (
+                {"write_zoom": 110},
+                "Масштаб поля для рисования: выберите значение из списка.",
+            ),
+            ({"brush_style": "fountain"}, "Выберите стиль кисти из списка."),
+            ({"brush_color": "black"}, "Выберите цвет кисти из списка."),
             ({"new_limit": -1}, "Лимит новых карточек: целое число от 0 до 9999 (0 — без ограничения)."),
             ({"review_limit": 10000}, "Лимит повторений: целое число от 0 до 9999 (0 — без ограничения)."),
             ({"leech_threshold": 0}, "Порог трудных карточек: целое число от 1 до 99."),
@@ -3169,6 +3210,58 @@ class ApiTests(unittest.TestCase):
             (res.get_json()["new_limit"], res.get_json()["review_limit"], res.get_json()["leech_threshold"]),
             (0, 0, 8),
         )
+        self.assertEqual(
+            (
+                res.get_json()["auto_pronounce"],
+                res.get_json()["write_zoom"],
+                res.get_json()["brush_style"],
+                res.get_json()["brush_color"],
+            ),
+            (False, 100, "standard", "light"),
+        )
+
+        # Writing zoom, brush style/colour and auto-pronounce are validated and persist.
+        res = self.client.put(
+            "/api/settings",
+            json={"auto_pronounce": True, "write_zoom": 175, "brush_style": "Calligraphy", "brush_color": "GOLD"},
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(
+            (
+                res.get_json()["auto_pronounce"],
+                res.get_json()["write_zoom"],
+                res.get_json()["brush_style"],
+                res.get_json()["brush_color"],
+            ),
+            (True, 175, "calligraphy", "gold"),
+        )
+        res = self.client.put("/api/settings", json={"write_zoom": 125})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.get_json()["write_zoom"], 125)
+        self.assertTrue(res.get_json()["auto_pronounce"])
+        self.assertEqual(res.get_json()["brush_style"], "calligraphy")
+        self.assertEqual(res.get_json()["brush_color"], "gold")
+        for zoom in (100, 125, 150, 175, 200):
+            res = self.client.put("/api/settings", json={"write_zoom": zoom})
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.get_json()["write_zoom"], zoom)
+        for style in ("standard", "calligraphy", "brush", "pen", "marker"):
+            res = self.client.put("/api/settings", json={"brush_style": style})
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.get_json()["brush_style"], style)
+        for color in ("light", "white", "gold", "amber", "coral", "pink", "violet", "sky", "mint", "green"):
+            res = self.client.put("/api/settings", json={"brush_color": color})
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.get_json()["brush_color"], color)
+        res = self.client.put(
+            "/api/settings",
+            json={"auto_pronounce": False, "write_zoom": 100, "brush_style": "standard", "brush_color": "light"},
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertFalse(res.get_json()["auto_pronounce"])
+        self.assertEqual(res.get_json()["write_zoom"], 100)
+        self.assertEqual(res.get_json()["brush_style"], "standard")
+        self.assertEqual(res.get_json()["brush_color"], "light")
 
         # Daily limits and the difficult-card threshold are validated and persist.
         res = self.client.put("/api/settings", json={"new_limit": 15})
@@ -3265,6 +3358,10 @@ class ApiTests(unittest.TestCase):
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('card_order', 'sideways')")
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('theme', 'neon')")
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('example_rate', '2.5')")
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('auto_pronounce', 'maybe')")
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('write_zoom', '999')")
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('brush_style', 'ink')")
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('brush_color', 'rainbow')")
         conn.close()
         app2 = create_app(db_path=self.db_path)
         client2 = app2.test_client()
@@ -3286,6 +3383,10 @@ class ApiTests(unittest.TestCase):
                 "example_rate": 0.75,
                 "context_spoiler": False,
                 "context_spoiler_pinyin": False,
+                "auto_pronounce": False,
+                "write_zoom": 100,
+                "brush_style": "standard",
+                "brush_color": "light",
                 "auto_update": False,
                 "new_limit": 0,
                 "review_limit": 0,
@@ -3302,7 +3403,8 @@ class ApiTests(unittest.TestCase):
             {"theme", "font", "hotkey_again", "hotkey_good", "hotkey_word", "hotkey_sentence",
              "hotkey_undo_rating", "hotkey_hint", "hotkey_undo_stroke",
              "hotkey_clear_strokes", "hotkey_replay_strokes",
-             "card_order", "example_rate", "context_spoiler", "context_spoiler_pinyin", "auto_update",
+             "card_order", "example_rate", "context_spoiler", "context_spoiler_pinyin",
+             "auto_pronounce", "write_zoom", "brush_style", "brush_color", "auto_update",
              "new_limit", "review_limit", "leech_threshold"},
         )
         # Legacy/garbled raw values for the spoilers fall back to "off".
@@ -4605,13 +4707,23 @@ class ApiTests(unittest.TestCase):
         self.assertIn("error", res.get_json())
 
     def test_index_page_served(self):
-        res = self.client.get("/")
+        with mock.patch.dict(os.environ, {"KAI_PLATFORM": "windows"}):
+            res = self.client.get("/")
         self.assertEqual(res.status_code, 200)
         html = res.get_data(as_text=True)
         self.assertIn("<title>Kai</title>", html)
         self.assertIn('data-font="bahnschrift"', html)
+        self.assertIn('data-platform="windows"', html)
+        self.assertIn('<meta name="kai-platform" content="windows">', html)
         self.assertIn("/static/icon/kai.svg", html)
         self.assertIn(f'<meta name="kai-version" content="{app_module.APP_VERSION}">', html)
+        with mock.patch.dict(os.environ, {"KAI_PLATFORM": "android"}):
+            res_android = self.client.get("/")
+        self.assertEqual(res_android.status_code, 200)
+        html_android = res_android.get_data(as_text=True)
+        self.assertIn('data-platform="android"', html_android)
+        self.assertIn('<meta name="kai-platform" content="android">', html_android)
+        self.assertIn(f'<meta name="kai-version" content="{app_module.APP_VERSION}">', html_android)
         self.assertIn("hanzilookup.min.js", html)
         self.assertIn("hanzi-writer.min.js", html)
         self.assertIn("core.js", html)
@@ -4882,6 +4994,10 @@ class ApiTests(unittest.TestCase):
                 "example_rate": 0.5,
                 "context_spoiler": False,
                 "context_spoiler_pinyin": False,
+                "auto_pronounce": False,
+                "write_zoom": 100,
+                "brush_style": "standard",
+                "brush_color": "light",
                 "auto_update": False,
                 "new_limit": 0,
                 "review_limit": 0,

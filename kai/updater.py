@@ -12,12 +12,17 @@ Windows installs update the portable folder (``Kai.exe``, ``static/``,
 for the current PID to exit, replaces the files, relaunches ``Kai.exe`` and
 cleans up the staging directory.  Android downloads the APK into private app
 storage; the WebView bridge in ``MainActivity`` hands it to the system package
-installer.
+installer.  When the release provides a delta patch
+(``Kai-<new>-from-<old>-android.patch``), only the patch is downloaded and
+applied to the installed APK; the result is verified against the full APK
+SHA-256 and the full APK is downloaded as a fallback if the patch is missing,
+fails to download or does not apply.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -32,6 +37,8 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable
 
+from . import apk_delta
+
 DEFAULT_REPO = "kayamaraja/Kai"
 API_BASE = "https://api.github.com"
 CHECK_TIMEOUT = 10.0
@@ -43,6 +50,13 @@ VERSION_RE = re.compile(r"^v?(\d+(?:\.\d+){1,2})$")
 SUMS_ASSET_NAME = "SHA256SUMS.txt"
 WINDOWS_DIRS = ("static", "templates", "docs")
 WINDOWS_FILES = ("Kai.exe", "README.md", "LICENSE", "ЗАПУСТИТЬ.txt")
+ANDROID_APK_ENV = "KAI_ANDROID_APK_PATH"
+LOG = logging.getLogger("kai.updater")
+
+
+def normalize_version(value: str) -> str:
+    parsed = parse_version(value)
+    return ".".join(str(part) for part in parsed)
 
 
 class UpdateError(RuntimeError):
@@ -186,8 +200,16 @@ def check_for_update(
     repo: str = DEFAULT_REPO,
     feed_url: str | None = None,
     timeout: float = CHECK_TIMEOUT,
+    source_apk: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Fetch the latest release and choose the asset for ``platform``."""
+    """Fetch the latest release and choose the asset for ``platform``.
+
+    For Android, when the release contains a delta patch built from
+    ``current_version`` and ``source_apk`` exists, the patch is described by
+    ``patch_name``/``patch_url``/``patch_size``/``patch_sha256`` while
+    ``sha256``/``asset_size`` always describe the full target APK (used to
+    verify the patched result and as the fallback download).
+    """
     data = fetch_release_json(repo, feed_url, timeout)
     tag = str(data.get("tag_name") or "").strip()
     raw_latest = tag[1:] if tag[:1].lower() == "v" else tag
@@ -205,6 +227,11 @@ def check_for_update(
         "asset_url": "",
         "asset_size": 0,
         "sha256": "",
+        "patch_available": False,
+        "patch_name": "",
+        "patch_url": "",
+        "patch_size": 0,
+        "patch_sha256": "",
     }
     if not info["update_available"]:
         return info
@@ -234,6 +261,25 @@ def check_for_update(
         "asset_size": int(asset.get("size") or 0),
         "sha256": digest,
     })
+    if platform == "android" and source_apk:
+        try:
+            if Path(source_apk).is_file():
+                current_canonical = normalize_version(current_version)
+                wanted_patch = apk_delta.patch_name(canonical, current_canonical)
+                patch_asset = next((item for item in assets if item.get("name") == wanted_patch), None)
+                if patch_asset is not None:
+                    patch_url = str(patch_asset.get("browser_download_url") or "").strip()
+                    if patch_url:
+                        patch_digest = _asset_digest(patch_asset, assets)
+                        info.update({
+                            "patch_available": True,
+                            "patch_name": wanted_patch,
+                            "patch_url": patch_url,
+                            "patch_size": int(patch_asset.get("size") or 0),
+                            "patch_sha256": patch_digest,
+                        })
+        except UpdateError:
+            info.update({"patch_available": False, "patch_name": "", "patch_url": "", "patch_size": 0, "patch_sha256": ""})
     return info
 
 
@@ -655,12 +701,15 @@ class UpdateService:
         clock: Callable[[], float] | None = None,
         script_launcher: Callable[[Path, Path], None] | None = None,
         download_func: Callable[..., Path] | None = None,
+        source_apk: str | Path | None = None,
     ) -> None:
         self.current_version = str(current_version)
         self.platform = platform or detect_platform()
         self.can_install = can_install_updates(self.platform) if can_install is None else bool(can_install)
         self.updates_dir = Path(updates_dir)
         self.app_dir = Path(app_dir) if app_dir is not None else self.updates_dir.parent
+        raw_apk = source_apk if source_apk is not None else os.environ.get(ANDROID_APK_ENV)
+        self.source_apk = Path(raw_apk) if raw_apk else None
         self.repo = repo
         self.feed_url = feed_url or None
         self.pid = int(pid if pid is not None else os.getpid())
@@ -672,6 +721,9 @@ class UpdateService:
         self._staging_root: Path | None = None
         self._apk_path: Path | None = None
         self._thread: threading.Thread | None = None
+        # Patch URL/digest from the last check; kept off the public state.
+        self._patch_url = ""
+        self._patch_sha256 = ""
 
     def _blank_state(self) -> dict[str, Any]:
         return {
@@ -688,6 +740,10 @@ class UpdateService:
             "asset_url": "",
             "asset_size": 0,
             "sha256": "",
+            "patch_available": False,
+            "patch_name": "",
+            "patch_size": 0,
+            "download_size": 0,
             "progress": 0.0,
             "downloaded_bytes": 0,
             "total_bytes": 0,
@@ -728,6 +784,7 @@ class UpdateService:
                 self.platform,
                 repo=self.repo,
                 feed_url=self.feed_url,
+                source_apk=self.source_apk if self.platform == "android" else None,
             )
         except Exception as exc:  # noqa: BLE001 - every failure becomes UI state
             message = str(exc) if isinstance(exc, UpdateError) else f"Не удалось проверить обновления: {exc}"
@@ -745,14 +802,26 @@ class UpdateService:
                     "asset_url": "",
                     "asset_size": 0,
                     "sha256": "",
+                    "patch_available": False,
+                    "patch_name": "",
+                    "patch_size": 0,
+                    "download_size": 0,
                     "progress": 0.0,
                     "downloaded_bytes": 0,
                     "total_bytes": 0,
                     "downloaded": False,
                     "ready": False,
                 })
+                self._patch_url = ""
+                self._patch_sha256 = ""
                 return self._snapshot_locked()
         with self._lock:
+            patch_available = bool(info.get("patch_available"))
+            patch_size = int(info.get("patch_size") or 0)
+            asset_size = int(info["asset_size"])
+            download_size = patch_size if patch_available and patch_size else asset_size
+            self._patch_url = str(info.get("patch_url") or "") if patch_available else ""
+            self._patch_sha256 = str(info.get("patch_sha256") or "") if patch_available else ""
             self._state.update({
                 "latest_version": info["latest_version"],
                 "update_available": bool(info["update_available"]),
@@ -761,11 +830,15 @@ class UpdateService:
                 "published_at": info["published_at"],
                 "asset_name": info["asset_name"],
                 "asset_url": info["asset_url"],
-                "asset_size": int(info["asset_size"]),
+                "asset_size": asset_size,
                 "sha256": info["sha256"],
+                "patch_available": patch_available,
+                "patch_name": str(info.get("patch_name") or ""),
+                "patch_size": patch_size,
+                "download_size": download_size,
                 "progress": 0.0,
                 "downloaded_bytes": 0,
-                "total_bytes": int(info["asset_size"]),
+                "total_bytes": download_size,
                 "downloaded": False,
                 "ready": False,
                 "installing": False,
@@ -799,7 +872,7 @@ class UpdateService:
                 else:
                     _unlink_quiet(entry)
                 continue
-            if entry.suffix.lower() in (".zip", ".apk", ".part") and entry.name != keep_name:
+            if entry.suffix.lower() in (".zip", ".apk", ".patch", ".part") and entry.name != keep_name:
                 _unlink_quiet(entry)
 
     def start_download(self) -> dict[str, Any]:
@@ -814,7 +887,16 @@ class UpdateService:
             self._state["error"] = ""
             self._state["progress"] = 0.0
             self._state["downloaded_bytes"] = 0
-            self._state["total_bytes"] = int(self._state["asset_size"])
+            patch_usable = bool(
+                self.platform == "android"
+                and self._state.get("patch_available")
+                and self._patch_url
+                and self.source_apk is not None
+                and self.source_apk.is_file()
+            )
+            self._state["total_bytes"] = (
+                int(self._state["patch_size"]) if patch_usable else int(self._state["asset_size"])
+            )
             snapshot = {
                 "asset_name": Path(self._state["asset_name"]).name,
                 "asset_url": self._state["asset_url"],
@@ -822,6 +904,13 @@ class UpdateService:
                 "sha256": self._state["sha256"],
                 "latest_version": self._state["latest_version"],
                 "platform": self.platform,
+                "patch": {
+                    "name": Path(self._state.get("patch_name") or "").name,
+                    "url": self._patch_url,
+                    "size": int(self._state.get("patch_size") or 0),
+                    "sha256": self._patch_sha256,
+                } if patch_usable else None,
+                "source_apk": str(self.source_apk) if self.source_apk is not None else "",
             }
             thread = threading.Thread(
                 target=self._download_worker,
@@ -852,13 +941,34 @@ class UpdateService:
                     if total_for_percent:
                         self._state["progress"] = round(min(99.0, done * 100.0 / total_for_percent), 1)
 
-            self._download_func(
-                snapshot["asset_url"],
-                dest,
-                snapshot["sha256"],
-                snapshot["asset_size"],
-                on_progress,
-            )
+            patch = snapshot.get("patch") if self.platform == "android" else None
+            patch_applied = False
+            if patch and snapshot.get("source_apk"):
+                try:
+                    self._download_and_apply_patch(snapshot, patch, dest)
+                    patch_applied = True
+                except Exception as exc:  # noqa: BLE001 - fall back to the full APK
+                    LOG.warning("Android delta patch failed, downloading full APK: %s", exc)
+                    patch_file = self.updates_dir / str(patch.get("name") or "")
+                    if patch.get("name"):
+                        _unlink_quiet(patch_file)
+                        _unlink_quiet(patch_file.with_name(patch_file.name + ".part"))
+                    _unlink_quiet(dest)
+                    _unlink_quiet(dest.with_name(dest.name + ".part"))
+                    with self._lock:
+                        self._state.update({
+                            "downloaded_bytes": 0,
+                            "total_bytes": int(snapshot.get("asset_size") or 0),
+                            "progress": 0.0,
+                        })
+            if not patch_applied:
+                self._download_func(
+                    snapshot["asset_url"],
+                    dest,
+                    snapshot["sha256"],
+                    snapshot["asset_size"],
+                    on_progress,
+                )
             if self.platform == "windows":
                 staging_dir = self.updates_dir / f"staging-{snapshot['latest_version']}"
                 root = extract_release_archive(dest, staging_dir, snapshot["latest_version"])
@@ -878,7 +988,10 @@ class UpdateService:
                     "ready": True,
                     "error": "",
                 })
-                total = self._state["total_bytes"] or self._state["downloaded_bytes"]
+                if self.platform == "windows" or not patch_applied:
+                    total = self._state["total_bytes"] or self._state["downloaded_bytes"]
+                else:
+                    total = int(self._state["total_bytes"])
                 self._state["downloaded_bytes"] = total
                 self._state["total_bytes"] = total
         except Exception as exc:  # noqa: BLE001 - feed the UI a readable error
@@ -895,6 +1008,61 @@ class UpdateService:
                     "downloaded": False,
                     "ready": False,
                 })
+
+    def _download_and_apply_patch(self, snapshot: dict[str, Any], patch: dict[str, Any], dest: Path) -> None:
+        """Download the delta patch and rebuild the full target APK from it."""
+        patch_name = str(patch.get("name") or "")
+        if not patch_name or not patch.get("url"):
+            raise UpdateError("В релизе нет патча обновления.")
+        patch_file = self.updates_dir / Path(patch_name).name
+        patch_size = int(patch.get("size") or 0)
+
+        def patch_progress(done: int, total: int) -> None:
+            total_for_percent = total or patch_size or 1
+            with self._lock:
+                if self._state["state"] != "downloading":
+                    return
+                self._state["total_bytes"] = int(total_for_percent)
+                self._state["downloaded_bytes"] = int(min(done, total_for_percent))
+                # Patch download takes the first 90% of the progress bar; the
+                # remaining 10% is applying it to the installed APK.
+                self._state["progress"] = round(min(90.0, done * 90.0 / total_for_percent), 1)
+
+        try:
+            self._download_func(
+                str(patch["url"]),
+                patch_file,
+                str(patch.get("sha256") or ""),
+                patch_size,
+                patch_progress,
+            )
+            with self._lock:
+                if self._state["state"] != "downloading":
+                    return
+                self._state["progress"] = 90.0
+                self._state["total_bytes"] = patch_size or int(self._state.get("total_bytes") or 1)
+                self._state["downloaded_bytes"] = self._state["total_bytes"]
+
+            def apply_progress(done: int, total: int) -> None:
+                if total <= 0:
+                    return
+                with self._lock:
+                    if self._state["state"] != "downloading":
+                        return
+                    self._state["progress"] = round(90.0 + min(9.0, done * 9.0 / total), 1)
+
+            apk_delta.apply_patch(
+                snapshot["source_apk"],
+                patch_file,
+                dest,
+                progress=apply_progress,
+            )
+            expected = str(snapshot.get("sha256") or "").upper()
+            if expected and sha256_file(dest) != expected:
+                raise UpdateError("SHA-256 результата патча не совпадает с APK из релиза.")
+        finally:
+            _unlink_quiet(patch_file)
+            _unlink_quiet(patch_file.with_name(patch_file.name + ".part"))
 
     def install(self) -> dict[str, Any]:
         with self._lock:

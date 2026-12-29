@@ -209,6 +209,11 @@ a:focus-visible {
   outline-offset: 2px;
 }
 
+/* Android build: a phone has no hardware keyboard, so keyboard-only hints are hidden. */
+html[data-platform="android"] kbd,
+html[data-platform="android"] .btn-sub,
+html[data-platform="android"] .home-option-key { display: none !important; }
+
 /* --------------------------------------------------------------- app shell */
 
 .app-shell {
@@ -1129,6 +1134,36 @@ a:focus-visible {
   gap: 12px;
 }
 
+.draw-fullscreen-word { display: none; }
+.draw-area.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 16px 14px 20px;
+  background: var(--bg);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.draw-area.is-fullscreen .draw-fullscreen-word {
+  display: block;
+  max-width: 100%;
+  font-size: clamp(18px, 2.6vw, 26px);
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text-strong);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.draw-area.is-fullscreen .cell {
+  width: calc(clamp(120px, min(34vh, 32vw), 280px) * var(--write-zoom, 1));
+}
+body.write-fullscreen-open { overflow: hidden; }
+
 .cells {
   display: flex;
   justify-content: center;
@@ -1282,28 +1317,25 @@ a:focus-visible {
 }
 .tool-btn:hover:not(:disabled) { color: var(--text); background: var(--surface); border-color: var(--border-strong); }
 .tool-btn:disabled { opacity: 0.35; cursor: not-allowed; }
-.zoom-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: 2px;
-  padding-left: 10px;
-  border-left: 1px solid var(--border);
-}
-.zoom-btn {
+.tool-icon-btn {
   justify-content: center;
-  min-width: 32px;
-  padding: 5px 9px 6px;
-  font-size: 16px;
-  line-height: 1;
+  min-width: 34px;
+  padding: 6px 8px;
 }
-.zoom-value {
-  justify-content: center;
-  min-width: 58px;
-  padding-left: 8px;
-  padding-right: 8px;
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
+.tool-icon-btn .tool-icon {
+  display: block;
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.tool-icon-btn.is-active {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
 }
 .tool-key {
   display: inline-block;
@@ -2136,6 +2168,66 @@ table.cards-table {
 .settings-auto-note {
   font-size: 12.5px;
   color: var(--muted);
+}
+
+.brush-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: 330px;
+}
+.brush-swatch {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  background: #242424;
+  transition: transform 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+.brush-swatch:hover { transform: translateY(-1px); border-color: #6a6a6a; }
+.brush-swatch.is-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.35);
+}
+.brush-swatch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.brush-swatch-dot {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--swatch, #ece9f4);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+}
+.brush-preview-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  padding: 12px 0;
+  border-bottom: 1px solid #2b2b2b;
+}
+.brush-preview-box {
+  flex: 0 1 280px;
+  min-width: 180px;
+  max-width: 100%;
+  padding: 4px 6px;
+  border: 1px solid #3b3b3b;
+  border-radius: 8px;
+  background-color: #242424;
+  background-image:
+    linear-gradient(to right, transparent calc(50% - 0.5px), rgba(255, 255, 255, 0.09) calc(50% - 0.5px), rgba(255, 255, 255, 0.09) calc(50% + 0.5px), transparent calc(50% + 0.5px)),
+    linear-gradient(to bottom, transparent calc(50% - 0.5px), rgba(255, 255, 255, 0.09) calc(50% - 0.5px), rgba(255, 255, 255, 0.09) calc(50% + 0.5px), transparent calc(50% + 0.5px));
+}
+.brush-preview-box canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 480 / 144;
 }
 
 .select-wrap { position: relative; }
@@ -3393,6 +3485,10 @@ table.cards-table {
       calc(150px * var(--write-zoom, 1))
     );
   }
+  .draw-area.is-fullscreen .cell {
+    width: calc(clamp(108px, min(30vh, 40vw), 188px) * var(--write-zoom, 1));
+  }
+  .brush-swatches { justify-content: flex-start; max-width: none; }
   .cell-clear { top: 4px; right: 4px; width: 22px; height: 22px; }
   .form-grid { grid-template-columns: 1fr; }
   .form-grid .form-field { margin-bottom: 12px; }

@@ -30,10 +30,11 @@
   }
 
   function optionButton(opts) {
-    const keyHtml = opts.hotkey
+    const showKey = !!opts.hotkey && !HD.isAndroid;
+    const keyHtml = showKey
       ? '<span class="home-option-key" title="Горячая клавиша ' + opts.hotkey + '">' + opts.hotkey + "</span>"
       : '<span class="home-option-key is-empty" aria-hidden="true"></span>';
-    const hotkeyAttr = opts.hotkey ? ' data-home-hotkey="' + opts.hotkey + '"' : "";
+    const hotkeyAttr = showKey ? ' data-home-hotkey="' + opts.hotkey + '"' : "";
     return (
       '<button type="button" class="' + esc(opts.cls || "home-option") + '" id="' + esc(opts.id) + '"' + hotkeyAttr +
         (opts.deckId ? ' data-deck-id="' + opts.deckId + '"' : "") + ">" +
@@ -192,6 +193,7 @@
   }
 
   function handleKeydown(event) {
+    if (HD.isAndroid) return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     const target = event.target;
     const editable = !!target && (

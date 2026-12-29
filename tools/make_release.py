@@ -168,11 +168,16 @@ def main(argv: list[str] | None = None) -> int:
         sums = [f"{zip_sha}  {zip_path.name}"]
         if apk_path.is_file():
             sums.append(f"{sha256(apk_path)}  {apk_path.name}")
+        patch_paths = sorted(DIST.glob(f"Kai-{ver}-from-*-android.patch"))
+        for patch_path in patch_paths:
+            sums.append(f"{sha256(patch_path)}  {patch_path.name}")
         sums_path.write_text("\n".join(sums) + "\n", encoding="utf-8")
         print(f"OK: {zip_path} ({zip_path.stat().st_size:,} байт, файлов: {file_count})")
         print("SHA256", zip_sha)
         if apk_path.is_file():
             print(f"APK: {apk_path.name} ({apk_path.stat().st_size:,} байт), сумма добавлена в {sums_path.name}")
+        for patch_path in patch_paths:
+            print(f"Патч: {patch_path.name} ({patch_path.stat().st_size:,} байт), сумма добавлена в {sums_path.name}")
         print(f"Списки сумм: {sums_path}")
         return 0
     finally:

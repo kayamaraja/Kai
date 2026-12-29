@@ -32,8 +32,8 @@ from typing import Any
 from flask import Flask, Response, current_app, g, has_app_context, jsonify, redirect, render_template, request, send_file
 from flask.config import Config
 
-from apkg_import import ApkgError, parse_apkg
-from backup_service import (
+from .apkg_import import ApkgError, parse_apkg
+from .backup_service import (
     BACKUP_NAME_RE,
     BackupError,
     create_backup,
@@ -41,7 +41,7 @@ from backup_service import (
     restore_backup,
     verify_backup_file,
 )
-from context_words import (
+from .context_words import (
     CJK_ANY_RE,
     CJK_RE,
     UNKNOWN_CHAR_COST,
@@ -49,24 +49,27 @@ from context_words import (
     build_word_data,
     segment_context_words as _segment_context_words,
 )
-from kai_dictionary import load_extra_words, load_word_costs
-from kai_seed_data import (
+from .kai_dictionary import load_extra_words, load_word_costs
+from .kai_seed_data import (
     load_extra_seeds,
     load_primary_seed,
     load_translations as load_embedded_translations,
 )
-from pinyin_utils import (
+from .pinyin_utils import (
     compare_pinyin,
     display_pinyin,
     normalize_pinyin,
     numeric_pinyin_to_marks,
     pinyin_plain,
 )
-from settings_store import (
+from .settings_store import (
+    ALLOWED_BRUSH_COLORS,
+    ALLOWED_BRUSH_STYLES,
     ALLOWED_CARD_ORDERS,
     ALLOWED_EXAMPLE_RATES,
     ALLOWED_FONTS,
     ALLOWED_THEMES,
+    ALLOWED_WRITE_ZOOMS,
     DAILY_LIMIT_MAX,
     DEFAULT_SETTINGS,
     HOTKEY_LABELS,
@@ -79,7 +82,7 @@ from settings_store import (
     save_setting,
     validate_hotkey,
 )
-from srs import (
+from .srs import (
     AGAIN,
     GOOD,
     RATINGS,
@@ -88,7 +91,7 @@ from srs import (
     apply_review,
     preview as srs_preview,
 )
-from updater import UpdateError, UpdateService
+from .updater import UpdateError, UpdateService, detect_platform
 
 # In a PyInstaller one-file build only code and libraries live inside the
 # bundle; templates, static files, audio and the database stay next to
@@ -102,10 +105,10 @@ BASE_DIR = (
     else (
         Path(sys.executable).resolve().parent
         if getattr(sys, "frozen", False)
-        else Path(__file__).resolve().parent
+        else Path(__file__).resolve().parent.parent
     )
 )
-APP_VERSION = (os.environ.get("KAI_VERSION") or "1.3.1").strip()
+APP_VERSION = (os.environ.get("KAI_VERSION") or "1.4.0").strip()
 DATA_DIR = BASE_DIR / "data"
 DEFAULT_DB = DATA_DIR / "app.db"
 VENDOR_DIR = BASE_DIR / "static" / "vendor"
@@ -2225,7 +2228,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
     # ------------------------------------------------------------------ pages
     @app.get("/")
     def index():
-        return render_template("index.html", app_version=APP_VERSION)
+        return render_template("index.html", app_version=APP_VERSION, platform=detect_platform())
 
     # ------------------------------------------------------------------- api
     @app.get("/api/overview")
@@ -2633,6 +2636,34 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                 return jsonify({"error": "Настройка спойлера пиньиня принимает только значение «включено» или «выключено»."}), 400
             context_spoiler_pinyin = value
 
+        auto_pronounce = current["auto_pronounce"]
+        if "auto_pronounce" in data:
+            value = data["auto_pronounce"]
+            if not isinstance(value, bool):
+                return jsonify({"error": "Настройка автоозвучки принимает только значение «включено» или «выключено»."}), 400
+            auto_pronounce = value
+
+        write_zoom = current["write_zoom"]
+        if "write_zoom" in data:
+            value = parse_int_setting(data["write_zoom"], 100, 200)
+            if value is None or value not in ALLOWED_WRITE_ZOOMS:
+                return jsonify({"error": "Масштаб поля для рисования: выберите значение из списка."}), 400
+            write_zoom = value
+
+        brush_style = current["brush_style"]
+        if "brush_style" in data:
+            value = data["brush_style"]
+            if not isinstance(value, str) or value.strip().lower() not in ALLOWED_BRUSH_STYLES:
+                return jsonify({"error": "Выберите стиль кисти из списка."}), 400
+            brush_style = value.strip().lower()
+
+        brush_color = current["brush_color"]
+        if "brush_color" in data:
+            value = data["brush_color"]
+            if not isinstance(value, str) or value.strip().lower() not in ALLOWED_BRUSH_COLORS:
+                return jsonify({"error": "Выберите цвет кисти из списка."}), 400
+            brush_color = value.strip().lower()
+
         auto_update = current["auto_update"]
         if "auto_update" in data:
             value = data["auto_update"]
@@ -2670,6 +2701,10 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             save_setting(conn, "example_rate", example_rate)
             save_setting(conn, "context_spoiler", context_spoiler)
             save_setting(conn, "context_spoiler_pinyin", context_spoiler_pinyin)
+            save_setting(conn, "auto_pronounce", auto_pronounce)
+            save_setting(conn, "write_zoom", write_zoom)
+            save_setting(conn, "brush_style", brush_style)
+            save_setting(conn, "brush_color", brush_color)
             save_setting(conn, "auto_update", auto_update)
             save_setting(conn, "new_limit", new_limit)
             save_setting(conn, "review_limit", review_limit)

@@ -45,7 +45,11 @@ import com.chaquo.python.Python;
 import com.chaquo.python.android.AndroidPlatform;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -345,6 +349,7 @@ public class MainActivity extends Activity {
             @Override
             public void run() {
                 try {
+                    cleanupOldUpdatesIfNeeded();
                     File webroot = WebRootInstaller.ensure(
                             getApplicationContext(),
                             BuildConfig.KAI_WEBROOT_ID,
@@ -424,10 +429,81 @@ public class MainActivity extends Activity {
         File db = new File(dbDir, "app.db");
         Python python = Python.getInstance();
         PyObject module = python.getModule("android_entry");
+        String apkPath = getApplicationInfo() != null && getApplicationInfo().sourceDir != null
+                ? getApplicationInfo().sourceDir : "";
         PyObject port = module.callAttr(
-                "start", webroot.getAbsolutePath(), db.getAbsolutePath(), BuildConfig.VERSION_NAME);
+                "start", webroot.getAbsolutePath(), db.getAbsolutePath(),
+                BuildConfig.VERSION_NAME, apkPath);
         kaiModule = module;
         return port.toInt();
+    }
+
+    /**
+     * Deletes update downloads (full APK, delta patch, partial files) left by
+     * the previous app version after Android has installed a new one.  The
+     * marker stores the version that already cleaned the folder, so downloads
+     * of the currently running version are kept until they are installed.
+     */
+    private void cleanupOldUpdatesIfNeeded() {
+        File dir = new File(getFilesDir(), "kai/updates");
+        if (!dir.isDirectory()) {
+            return;
+        }
+        File marker = new File(dir, ".clean-version");
+        String current = BuildConfig.VERSION_NAME;
+        String previous = marker.isFile() ? readSmallText(marker).trim() : "";
+        if (current.equals(previous)) {
+            return;
+        }
+        File[] children = dir.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                deleteRecursiveFile(child);
+            }
+        }
+        try {
+            if (dir.isDirectory() || dir.mkdirs()) {
+                try (FileOutputStream out = new FileOutputStream(marker)) {
+                    out.write(current.getBytes(StandardCharsets.UTF_8));
+                }
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "Cannot write update cleanup marker", e);
+        }
+        Log.i(TAG, "Cleaned update files left by previous version: " + previous);
+    }
+
+    private static String readSmallText(File file) {
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] data = new byte[(int) Math.min(file.length(), 4096)];
+            int read = 0;
+            while (read < data.length) {
+                int n = in.read(data, read, data.length - read);
+                if (n < 0) {
+                    break;
+                }
+                read += n;
+            }
+            return new String(data, 0, read, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    private static void deleteRecursiveFile(File file) {
+        if (file == null || !file.exists()) {
+            return;
+        }
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    deleteRecursiveFile(child);
+                }
+            }
+        }
+        //noinspection ResultOfMethodCallIgnored
+        file.delete();
     }
 
     private synchronized void stopPython() {

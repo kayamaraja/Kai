@@ -65,7 +65,7 @@ def main() -> int:
     if TRANSLATIONS.is_file():
         translations = json.loads(TRANSLATIONS.read_text(encoding="utf-8"))
     else:
-        from kai_seed_data import load_translations as load_embedded_translations
+        from kai.kai_seed_data import load_translations as load_embedded_translations
 
         translations = dict(load_embedded_translations())
 

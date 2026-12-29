@@ -7,10 +7,10 @@ What it does
    engine (own window and icon, no browser chrome, no msedge.exe process).
 3. Keeps the server alive while the window is open and shuts it down when the
    window closes.
-4. Works both from source (``pythonw launcher.py``) and from the single-file
-   PyInstaller ``Kai.exe``.
+4. Works both from source (``python -m kai`` / ``python -m kai.launcher``)
+   and from the single-file PyInstaller ``Kai.exe``.
 
-Launch by double-clicking ``Kai.exe`` (or run ``python launcher.py`` from the
+Launch by double-clicking ``Kai.exe`` (or run ``python -m kai`` from the
 sources). Logs go to ``data/launcher.log``.
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ from pathlib import Path
 ROOT = (
     Path(sys.executable).resolve().parent
     if getattr(sys, "frozen", False)
-    else Path(__file__).resolve().parent
+    else Path(__file__).resolve().parent.parent
 )
 DATA_DIR = ROOT / "data"
 TMP_DIR = DATA_DIR / "tmp"
@@ -105,7 +105,7 @@ def wait_until_ready(port: int, timeout: float = 15.0) -> bool:
 def run_server_in_thread(port_preference: int):
     from werkzeug.serving import make_server
 
-    from app import create_app
+    from kai.app import create_app
 
     logging.getLogger("werkzeug").setLevel(logging.INFO)
     flask_app = create_app(DB_PATH)

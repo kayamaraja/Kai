@@ -20,6 +20,10 @@
     example_rate: 0.75,
     context_spoiler: false,
     context_spoiler_pinyin: false,
+    auto_pronounce: false,
+    write_zoom: 100,
+    brush_style: "standard",
+    brush_color: "light",
     auto_update: false,
     new_limit: 0,
     review_limit: 0,
@@ -28,6 +32,13 @@
   const LIMIT_MAX = 9999;
   const LEECH_MIN = 1;
   const LEECH_MAX = 99;
+  const WRITE_ZOOM_LABELS = {
+    100: "100% — обычный",
+    125: "125%",
+    150: "150% — крупнее",
+    175: "175%",
+    200: "200% — максимальный",
+  };
   const CARD_ORDERS = [
     { key: "random", label: "В случайном порядке" },
     { key: "forward", label: "С начала" },
@@ -61,6 +72,11 @@
     const num = Number(value);
     if (!Number.isInteger(num) || num < min || num > max) return fallback;
     return num;
+  }
+
+  function zoomOption(value) {
+    const num = Number(value);
+    return HD.WRITE_ZOOMS.indexOf(num) !== -1 ? num : DEFAULTS.write_zoom;
   }
 
   function parseCountInput(input) {
@@ -140,6 +156,10 @@
       example_rate: savedRate.value,
       context_spoiler: settings.context_spoiler === true,
       context_spoiler_pinyin: settings.context_spoiler_pinyin === true,
+      auto_pronounce: settings.auto_pronounce === true,
+      write_zoom: zoomOption(settings.write_zoom),
+      brush_style: HD.brushStyleByKey(settings.brush_style).key,
+      brush_color: HD.brushColorByKey(settings.brush_color).key,
       auto_update: settings.auto_update === true,
       new_limit: intOption(settings.new_limit, DEFAULTS.new_limit, 0, LIMIT_MAX),
       review_limit: intOption(settings.review_limit, DEFAULTS.review_limit, 0, LIMIT_MAX),
@@ -164,6 +184,28 @@
     const rateOptions = EXAMPLE_RATES.map((item) =>
       '<option value="' + esc(String(item.value)) + '"' + (item.value === pending.example_rate ? " selected" : "") + ">" + esc(item.label) + "</option>"
     ).join("");
+    const zoomOptions = HD.WRITE_ZOOMS.map((value) =>
+      '<option value="' + value + '"' + (value === pending.write_zoom ? " selected" : "") + ">" + esc(WRITE_ZOOM_LABELS[value] || value + "%") + "</option>"
+    ).join("");
+    const brushStyleOptions = HD.BRUSH_STYLES.map((item) =>
+      '<option value="' + esc(item.key) + '"' + (item.key === pending.brush_style ? " selected" : "") + ">" + esc(item.label) + "</option>"
+    ).join("");
+    const brushSwatches = HD.BRUSH_COLORS.map((item) =>
+      '<button type="button" class="brush-swatch' + (item.key === pending.brush_color ? " is-active" : "") + '" data-brush-color="' + esc(item.key) + '"' +
+        ' role="radio" aria-checked="' + (item.key === pending.brush_color ? "true" : "false") + '"' +
+        ' aria-label="Цвет кисти: ' + esc(item.label) + '" title="' + esc(item.label) + '" style="--swatch:' + esc(item.hex) + '">' +
+        '<span class="brush-swatch-dot" aria-hidden="true"></span>' +
+      "</button>"
+    ).join("");
+    const hotkeysHtml = HD.isAndroid
+      ? ""
+      : '<div class="settings-heading">Горячие клавиши</div>' +
+        HOTKEYS.map((item) =>
+          '<div class="setting-row hotkey-field" data-key="' + esc(item.key) + '">' +
+            '<div class="setting-label">' + esc(item.label) + ' <span class="conflict-note">— клавиши совпадают</span></div>' +
+            '<button type="button" class="hotkey-btn" data-capture="' + esc(item.key) + '" aria-label="' + esc(item.aria) + '">' + esc(HD.formatHotkey(pending[item.key])) + "</button>" +
+          "</div>"
+        ).join("");
 
     view.innerHTML =
       '<div class="page settings-page">' +
@@ -192,6 +234,35 @@
                 '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>' +
               "</div>" +
             "</div>" +
+          "</div>" +
+          '<div class="settings-heading">Письмо</div>' +
+          '<div class="setting-row">' +
+            '<label class="setting-label" for="set-write-zoom">Масштаб поля для письма<span class="setting-hint">Размер клеток в тренировке Writing: 100% — обычный, 200% — крупный</span></label>' +
+            '<div class="setting-control">' +
+              '<div class="select-wrap">' +
+                '<select id="set-write-zoom" class="select-input" aria-label="Масштаб поля для письма">' + zoomOptions + "</select>" +
+                '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>' +
+              "</div>" +
+            "</div>" +
+          "</div>" +
+          '<div class="setting-row">' +
+            '<label class="setting-label" for="set-brush-style">Стиль кисти<span class="setting-hint">Как рисуются штрихи в Writing: обычная линия, каллиграфия, кисть, перо или маркер</span></label>' +
+            '<div class="setting-control">' +
+              '<div class="select-wrap">' +
+                '<select id="set-brush-style" class="select-input" aria-label="Стиль кисти">' + brushStyleOptions + "</select>" +
+                '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>' +
+              "</div>" +
+            "</div>" +
+          "</div>" +
+          '<div class="setting-row">' +
+            '<div class="setting-label" id="brush-color-label">Цвет кисти<span class="setting-hint">Цвет штрихов в клетках Writing</span></div>' +
+            '<div class="setting-control">' +
+              '<div class="brush-swatches" id="brush-swatches" role="radiogroup" aria-labelledby="brush-color-label">' + brushSwatches + "</div>" +
+            "</div>" +
+          "</div>" +
+          '<div class="brush-preview-row">' +
+            '<span class="setting-label">Предпросмотр кисти</span>' +
+            '<div class="brush-preview-box" aria-hidden="true"><canvas id="brush-preview" width="480" height="144"></canvas></div>' +
           "</div>" +
           '<div class="settings-heading">Тренировка</div>' +
           '<div class="setting-row">' +
@@ -225,6 +296,12 @@
             "</div>" +
           "</div>" +
           '<div class="setting-row">' +
+            '<label class="setting-label" for="set-auto-pronounce">Автоматически озвучивать слово после показа ответа<span class="setting-hint">Слово проигрывается сразу после нажатия «Показать ответ» или проверки/показа ответа в Writing (по умолчанию выключено)</span></label>' +
+            '<div class="setting-control">' +
+              '<input id="set-auto-pronounce" class="switch-input" type="checkbox" role="switch" aria-label="Автоматически озвучивать слово после показа ответа"' + (pending.auto_pronounce ? " checked" : "") + ">" +
+            "</div>" +
+          "</div>" +
+          '<div class="setting-row">' +
             '<label class="setting-label" for="set-new-limit">Новых карточек в день<span class="setting-hint">0 — без ограничения; лимит общий для всех колод режима</span></label>' +
             '<div class="setting-control">' +
               '<input id="set-new-limit" class="num-input" type="number" inputmode="numeric" min="0" max="9999" step="1" autocomplete="off" aria-label="Лимит новых карточек в день" value="' + pending.new_limit + '">' +
@@ -249,13 +326,7 @@
               '<input id="set-auto-update" class="switch-input" type="checkbox" role="switch" aria-label="Автоматически устанавливать обновления"' + (pending.auto_update ? " checked" : "") + ">" +
             "</div>" +
           "</div>" +
-          '<div class="settings-heading">Горячие клавиши</div>' +
-          HOTKEYS.map((item) =>
-            '<div class="setting-row hotkey-field" data-key="' + esc(item.key) + '">' +
-              '<div class="setting-label">' + esc(item.label) + ' <span class="conflict-note">— клавиши совпадают</span></div>' +
-              '<button type="button" class="hotkey-btn" data-capture="' + esc(item.key) + '" aria-label="' + esc(item.aria) + '">' + esc(HD.formatHotkey(pending[item.key])) + "</button>" +
-            "</div>"
-          ).join("") +
+          hotkeysHtml +
           '<div class="form-error" id="settings-error" role="alert" hidden></div>' +
           '<div class="form-success" id="settings-success" role="status" hidden></div>' +
           '<div class="settings-actions">' +
@@ -267,7 +338,7 @@
           '<div class="data-panel-head">' +
             "<div>" +
               '<h2 id="update-title">Обновление приложения</h2>' +
-              '<p class="data-panel-note">Текущая версия: <b id="update-current"></b> · <span id="update-platform"></span>. Обновление скачивается с GitHub и проверяется по контрольной сумме SHA-256; база, прогресс и настройки сохраняются.</p>' +
+              '<p class="data-panel-note">Текущая версия: <b id="update-current"></b> · <span id="update-platform"></span>. Обновление скачивается с GitHub и проверяется по контрольной сумме SHA-256; база, прогресс и настройки сохраняются. В Android обновление может загружаться по частям — только изменения, а старые загруженные файлы удаляются.</p>' +
             "</div>" +
             '<button type="button" class="btn btn-secondary btn-sm" id="update-check-btn">Проверить обновления</button>' +
           "</div>" +
@@ -322,6 +393,11 @@
     const rateSelect = $("#set-example-rate", view);
     const spoilerToggle = $("#set-context-spoiler", view);
     const pinyinSpoilerToggle = $("#set-context-spoiler-pinyin", view);
+    const autoPronounceToggle = $("#set-auto-pronounce", view);
+    const writeZoomSelect = $("#set-write-zoom", view);
+    const brushStyleSelect = $("#set-brush-style", view);
+    const brushSwatchesEl = $("#brush-swatches", view);
+    const brushPreviewCanvas = $("#brush-preview", view);
     const autoUpdateToggle = $("#set-auto-update", view);
     const newLimitInput = $("#set-new-limit", view);
     const reviewLimitInput = $("#set-review-limit", view);
@@ -537,6 +613,39 @@
       if (themeDot) themeDot.style.background = HD.themeByKey(pending.theme).color;
     }
 
+    function refreshBrushControls() {
+      if (brushStyleSelect) brushStyleSelect.value = pending.brush_style;
+      if (brushSwatchesEl) {
+        $$(".brush-swatch", brushSwatchesEl).forEach((btn) => {
+          const active = btn.dataset.brushColor === pending.brush_color;
+          btn.classList.toggle("is-active", active);
+          btn.setAttribute("aria-checked", active ? "true" : "false");
+        });
+      }
+      drawBrushPreview();
+    }
+
+    function drawBrushPreview() {
+      const canvas = brushPreviewCanvas;
+      if (!canvas || !canvas.getContext) return;
+      const ctx = canvas.getContext("2d");
+      const width = 240;
+      const height = 72;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.setTransform(2, 0, 0, 2, 0, 0);
+      const pts = [];
+      for (let i = 0; i <= 56; i += 1) {
+        const t = i / 56;
+        const x = 16 + t * 208;
+        const y = 36 + Math.sin(t * Math.PI * 1.7 - 0.5) * 16;
+        pts.push([x, y]);
+      }
+      HD.drawBrushStroke(ctx, pts, pending.brush_style, pending.brush_color);
+      const dotPts = [[212, 52]];
+      HD.drawBrushStroke(ctx, dotPts, pending.brush_style, pending.brush_color);
+    }
+
     function refreshHotkeys() {
       const counts = {};
       HOTKEYS.forEach((item) => {
@@ -601,12 +710,16 @@
       rateSelect.value = String(pending.example_rate);
       spoilerToggle.checked = pending.context_spoiler === true;
       pinyinSpoilerToggle.checked = pending.context_spoiler_pinyin === true;
+      if (autoPronounceToggle) autoPronounceToggle.checked = pending.auto_pronounce === true;
+      if (writeZoomSelect) writeZoomSelect.value = String(pending.write_zoom);
+      if (brushStyleSelect) brushStyleSelect.value = pending.brush_style;
       if (autoUpdateToggle) autoUpdateToggle.checked = pending.auto_update === true;
       newLimitInput.value = String(pending.new_limit);
       reviewLimitInput.value = String(pending.review_limit);
       leechInput.value = String(pending.leech_threshold);
       refreshPreview();
       refreshThemeDot();
+      refreshBrushControls();
       refreshHotkeys();
     }
 
@@ -620,6 +733,10 @@
       pending.example_rate = rateOption(res.example_rate).value;
       pending.context_spoiler = res.context_spoiler === true;
       pending.context_spoiler_pinyin = res.context_spoiler_pinyin === true;
+      pending.auto_pronounce = res.auto_pronounce === true;
+      pending.write_zoom = zoomOption(res.write_zoom);
+      pending.brush_style = HD.brushStyleByKey(res.brush_style).key;
+      pending.brush_color = HD.brushColorByKey(res.brush_color).key;
       pending.auto_update = res.auto_update === true;
       pending.new_limit = intOption(res.new_limit, DEFAULTS.new_limit, 0, LIMIT_MAX);
       pending.review_limit = intOption(res.review_limit, DEFAULTS.review_limit, 0, LIMIT_MAX);
@@ -637,6 +754,10 @@
         example_rate: pending.example_rate,
         context_spoiler: pending.context_spoiler === true,
         context_spoiler_pinyin: pending.context_spoiler_pinyin === true,
+        auto_pronounce: pending.auto_pronounce === true,
+        write_zoom: pending.write_zoom,
+        brush_style: pending.brush_style,
+        brush_color: pending.brush_color,
         auto_update: pending.auto_update === true,
         new_limit: pending.new_limit,
         review_limit: pending.review_limit,
@@ -781,6 +902,44 @@
       });
     }
 
+    if (autoPronounceToggle) {
+      autoPronounceToggle.addEventListener("change", () => {
+        pending.auto_pronounce = !!autoPronounceToggle.checked;
+        markEdited();
+        scheduleSave(0);
+      });
+    }
+
+    if (writeZoomSelect) {
+      writeZoomSelect.addEventListener("change", () => {
+        pending.write_zoom = zoomOption(writeZoomSelect.value);
+        markEdited();
+        scheduleSave(0);
+      });
+    }
+
+    if (brushStyleSelect) {
+      brushStyleSelect.addEventListener("change", () => {
+        pending.brush_style = HD.brushStyleByKey(brushStyleSelect.value).key;
+        markEdited();
+        refreshBrushControls();
+        scheduleSave(0);
+      });
+    }
+
+    if (brushSwatchesEl) {
+      brushSwatchesEl.addEventListener("click", (event) => {
+        const target = event.target && event.target.closest ? event.target.closest("[data-brush-color]") : null;
+        if (!target) return;
+        const next = HD.brushColorByKey(target.dataset.brushColor).key;
+        if (next === pending.brush_color) return;
+        pending.brush_color = next;
+        markEdited();
+        refreshBrushControls();
+        scheduleSave(0);
+      });
+    }
+
     if (autoUpdateToggle) {
       autoUpdateToggle.addEventListener("change", () => {
         pending.auto_update = !!autoUpdateToggle.checked;
@@ -860,6 +1019,10 @@
         pending.example_rate = DEFAULTS.example_rate;
         pending.context_spoiler = DEFAULTS.context_spoiler;
         pending.context_spoiler_pinyin = DEFAULTS.context_spoiler_pinyin;
+        pending.auto_pronounce = DEFAULTS.auto_pronounce;
+        pending.write_zoom = DEFAULTS.write_zoom;
+        pending.brush_style = DEFAULTS.brush_style;
+        pending.brush_color = DEFAULTS.brush_color;
         pending.auto_update = DEFAULTS.auto_update;
         pending.new_limit = DEFAULTS.new_limit;
         pending.review_limit = DEFAULTS.review_limit;
@@ -979,6 +1142,7 @@
 
     refreshPreview();
     refreshThemeDot();
+    refreshBrushControls();
     refreshHotkeys();
   }
 

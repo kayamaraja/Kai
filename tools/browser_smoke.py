@@ -27,6 +27,12 @@ Drives the real UI in headless Microsoft Edge through Playwright:
     the answer, strict checking, Q/E ratings, stroke orders and the balanced
     answer panel (identity + verdicts beside the stroke-order card, full-width
     context and ratings, stacked on mobile), context sentence, audio,
+    fullscreen drawing field (button toggles, Escape leaves on desktop, word
+    prompt shown only in fullscreen), drawing zoom moved to Settings («Письмо»,
+    100–200%), brush styles (standard, calligraphy, brush, pen, marker) and
+    ten brush colours with a live preview,
+  * auto-pronounce setting (off by default): revealing the answer plays the
+    word once immediately, the next card's front stays silent,
   * rating undo: Ctrl+Z (and the legacy plain Z while it stays the default and
     unassigned), the always-visible «Отменить оценку» button with Ctrl+Z in the
     train bar (disabled while there is nothing to undo), plus the «Отменить
@@ -55,6 +61,10 @@ Drives the real UI in headless Microsoft Edge through Playwright:
     named keys, modifiers and key capture, card order, defaults that save
     themselves, limits validation,
   * help modal with all reference sections,
+  * Android profile (--focus android): data-platform android, hidden keycaps
+    and hotkey fields, Android help overrides, disabled keydown shortcuts,
+    touch drawing, fullscreen button, delta update panel with partial download
+    size,
   * cards page: deck selector (including «Все колоды» with its deck column),
     meta line with only the right-aligned counter (no duplicate deck title or
     built-in badge),
@@ -196,6 +206,10 @@ DEFAULT_SETTINGS = {
     "example_rate": 0.75,
     "context_spoiler": False,
     "context_spoiler_pinyin": False,
+    "auto_pronounce": False,
+    "write_zoom": 100,
+    "brush_style": "standard",
+    "brush_color": "light",
     "auto_update": False,
     "new_limit": 0,
     "review_limit": 0,
@@ -243,12 +257,46 @@ def reset_update_feed() -> None:
     write_update_feed(payload=update_feed_payload())
 
 
-def prepare_update_feed() -> None:
+def prepare_update_feed(platform: str = "windows") -> None:
     """Local file:// release feed so the update panel never touches the network in smoke tests."""
     reset_update_feed()
     os.environ["KAI_UPDATE_FEED_URL"] = UPDATE_FEED_FILE.resolve().as_uri()
-    os.environ["KAI_PLATFORM"] = "windows"
+    os.environ["KAI_PLATFORM"] = platform
     os.environ.pop("KAI_UPDATE_CAN_INSTALL", None)
+
+
+ANDROID_FEED_DIR = TMP_DIR / "ui_update_feed_android"
+ANDROID_BASE_APK = TMP_DIR / "ui_android_base.apk"
+
+
+def prepare_android_fixture() -> dict:
+    """Local Android release feed with a full APK and a delta patch from 1.4.0."""
+    ANDROID_FEED_DIR.mkdir(parents=True, exist_ok=True)
+    ANDROID_BASE_APK.write_bytes(b"Kai-Android-installed-APK-fixture\n" * 400)
+    apk_name = f"Kai-{UPDATE_FEED_VERSION}-android.apk"
+    patch_name = f"Kai-{UPDATE_FEED_VERSION}-from-1.4.0-android.patch"
+    payload = update_feed_payload(with_asset=False)
+    payload["assets"] = [
+        {
+            "name": apk_name,
+            "size": 25_000_000,
+            "browser_download_url": f"https://github.com/kayamaraja/Kai/releases/download/v{UPDATE_FEED_VERSION}/{apk_name}",
+            "digest": "sha256:" + "b" * 64,
+        },
+        {
+            "name": patch_name,
+            "size": 1_200_000,
+            "browser_download_url": f"https://github.com/kayamaraja/Kai/releases/download/v{UPDATE_FEED_VERSION}/{patch_name}",
+            "digest": "sha256:" + "c" * 64,
+        },
+    ]
+    feed = ANDROID_FEED_DIR / "release.json"
+    feed.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    return {
+        "KAI_UPDATE_FEED_URL": feed.resolve().as_uri(),
+        "KAI_ANDROID_APK_PATH": str(ANDROID_BASE_APK),
+        "KAI_PLATFORM": "android",
+    }
 
 
 def check_update_panel_states(page, tag: str) -> None:
@@ -273,10 +321,10 @@ def check_update_panel_states(page, tag: str) -> None:
     check(
         status.get("platform") == "windows"
         and status.get("can_install") is False
-        and status.get("current_version") == "1.3.1"
+        and status.get("current_version") == "1.4.0"
         and status.get("state") == "available"
         and "auto_blocked" in status,
-        f"{tag}: source-mode update status reports Windows, version 1.3.1, no in-app install",
+        f"{tag}: source-mode update status reports Windows, version 1.4.0, no in-app install",
         status,
     )
 
@@ -314,14 +362,14 @@ def check_update_panel_states(page, tag: str) -> None:
     )
 
     # Release equal to the current version -> up-to-date state without action buttons.
-    write_update_feed(payload=update_feed_payload(version="1.3.1", with_asset=False))
+    write_update_feed(payload=update_feed_payload(version="1.4.0", with_asset=False))
     page.click("#update-check-btn")
     page.wait_for_function(
         "() => document.querySelector('#update-status').textContent.includes('У вас последняя версия Kai')",
         timeout=15000,
     )
     check(
-        norm(text(page, "#update-status")) == "У вас последняя версия Kai (1.3.1)."
+        norm(text(page, "#update-status")) == "У вас последняя версия Kai (1.4.0)."
         and page.locator("#update-actions").inner_text().strip() == ""
         and page.locator("#update-message").is_hidden()
         and page.locator("#update-progress").is_hidden(),
@@ -358,13 +406,15 @@ def log(msg: str) -> None:
 
 
 # --------------------------------------------------------------------- server
-def start_server() -> subprocess.Popen:
-    prepare_update_feed()
+def start_server(platform: str = "windows", extra_env: dict | None = None) -> subprocess.Popen:
+    prepare_update_feed(platform)
+    if extra_env:
+        os.environ.update(extra_env)
     logf = open(SERVER_LOG, "ab")
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         proc = subprocess.Popen(
-            [PY, "-X", "utf8", "app.py", "--port", str(PORT), "--db", str(DB)],
+            [PY, "-X", "utf8", "-m", "kai.app", "--port", str(PORT), "--db", str(DB)],
             cwd=str(ROOT),
             stdout=logf,
             stderr=subprocess.STDOUT,
@@ -372,6 +422,9 @@ def start_server() -> subprocess.Popen:
         )
     finally:
         logf.close()
+        if extra_env:
+            for key in extra_env:
+                os.environ.pop(key, None)
     deadline = time.time() + 25
     while time.time() < deadline:
         if proc.poll() is not None:
@@ -2041,65 +2094,100 @@ def run_flow(page, state):
     )
     check(cell["bg"] == "rgb(36, 36, 36)", "drawing cell is dark", cell)
 
-    # Zoom controls enlarge the writing cells from 100% to 200%, reset on a
-    # click on the percentage and remember the chosen scale.
+    # 1.4.0: no inline zoom controls in the Writing field; zoom is chosen in
+    # Settings → «Письмо» and applied to the cells on return; the fullscreen
+    # button expands the drawing area and toggles back.
     zoom_ui_js = """() => {
         const cells = Array.from(document.querySelectorAll('#cells .cell'));
         const rects = cells.map(c => c.getBoundingClientRect());
+        const word = document.querySelector('.draw-fullscreen-word');
         return {
             count: cells.length,
             widths: rects.map(r => Math.round(r.width * 100) / 100),
             heights: rects.map(r => Math.round(r.height * 100) / 100),
-            label: document.querySelector('#zoom-value').textContent.trim(),
-            outDisabled: document.querySelector('#zoom-out').disabled,
-            inDisabled: document.querySelector('#zoom-in').disabled,
-            outTitle: document.querySelector('#zoom-out').title,
-            inTitle: document.querySelector('#zoom-in').title,
-            stored: localStorage.getItem('kai-writing-zoom'),
+            inlineControls: document.querySelectorAll('#zoom-out, #zoom-in, #zoom-value').length,
+            fullscreen: !!document.querySelector('#write-fullscreen'),
+            wordVisible: !!(word && getComputedStyle(word).display !== 'none' && word.getBoundingClientRect().height > 0),
         };
     }"""
     zoom_100 = page.evaluate(zoom_ui_js)
     check(
-        zoom_100["count"] == 2 and zoom_100["label"] == "100%"
-        and zoom_100["outDisabled"] and not zoom_100["inDisabled"]
-        and zoom_100["outTitle"] == "Отдалить поле для рисования"
-        and zoom_100["inTitle"] == "Приблизить поле для рисования"
+        zoom_100["count"] == 2 and zoom_100["inlineControls"] == 0 and zoom_100["fullscreen"]
+        and not zoom_100["wordVisible"]
         and zoom_100["widths"][0] == zoom_100["widths"][1]
         and abs(zoom_100["widths"][0] - zoom_100["heights"][0]) < 0.5,
-        "Writing has zoom controls: 100% by default, minus disabled, both cells square",
+        "Writing has no inline zoom controls: 100% by default, both cells square, fullscreen button present",
         zoom_100,
     )
-    page.click("#zoom-in")
-    zoom_125 = page.evaluate(zoom_ui_js)
-    check(
-        zoom_125["label"] == "125%" and not zoom_125["outDisabled"] and not zoom_125["inDisabled"]
-        and zoom_125["stored"] == "125"
-        and abs(zoom_125["widths"][0] / zoom_100["widths"][0] - 1.25) < 0.01
-        and zoom_125["widths"][0] == zoom_125["widths"][1]
-        and abs(zoom_125["widths"][0] - zoom_125["heights"][0]) < 0.5,
-        "zoom + enlarges both drawing cells to 125% and remembers the scale",
-        zoom_125,
+    page.click("#write-fullscreen")
+    fs_state = page.evaluate(
+        """() => {
+            const area = document.querySelector('#draw-area');
+            const rect = area.getBoundingClientRect();
+            const word = document.querySelector('.draw-fullscreen-word');
+            return {
+                active: area.classList.contains('is-fullscreen'),
+                body: document.body.classList.contains('write-fullscreen-open'),
+                fixed: getComputedStyle(area).position,
+                full: Math.round(rect.width) === window.innerWidth && Math.round(rect.height) === window.innerHeight,
+                wordVisible: getComputedStyle(word).display !== 'none' && word.getBoundingClientRect().height > 0,
+                word: word.textContent.trim(),
+                pressed: document.querySelector('#write-fullscreen').getAttribute('aria-pressed'),
+            };
+        }"""
     )
-    for _ in range(3):
-        page.click("#zoom-in")
-    zoom_200 = page.evaluate(zoom_ui_js)
     check(
-        zoom_200["label"] == "200%" and zoom_200["inDisabled"] and not zoom_200["outDisabled"]
-        and zoom_200["stored"] == "200"
-        and abs(zoom_200["widths"][0] / zoom_100["widths"][0] - 2.0) < 0.02
-        and zoom_200["widths"][0] == zoom_200["widths"][1]
-        and abs(zoom_200["widths"][0] - zoom_200["heights"][0]) < 0.5,
-        "zoom stops at 200% and doubles the cell size",
-        zoom_200,
+        fs_state["active"] and fs_state["body"] and fs_state["fixed"] == "fixed" and fs_state["full"]
+        and fs_state["wordVisible"] and fs_state["word"] == c4["ru"] and fs_state["pressed"] == "true",
+        "fullscreen button expands the Writing field over the viewport with the word prompt",
+        fs_state,
     )
-    page.click("#zoom-value")
+    page.click("#write-fullscreen")
+    fs_closed = page.evaluate(zoom_ui_js)
+    check(
+        page.evaluate(
+            "() => !document.querySelector('#draw-area').classList.contains('is-fullscreen')"
+            " && !document.body.classList.contains('write-fullscreen-open')"
+        )
+        and not fs_closed["wordVisible"],
+        "second click on the fullscreen button restores the normal Writing layout",
+        fs_closed,
+    )
+    nav(page, "settings")
+    wait_visible(page, "#settings-form")
+    page.select_option("#set-write-zoom", "150")
+    zoom_settings = settings_with(card_order="forward", write_zoom=150)
+    check(
+        wait_settings(zoom_settings) == zoom_settings,
+        "Settings → «Письмо» changes the Writing zoom to 150%",
+        api("/api/settings"),
+    )
+    nav(page, "train")
+    wait_visible(page, "#cells")
+    zoom_150 = page.evaluate(zoom_ui_js)
+    check(
+        zoom_150["count"] == 2
+        and abs(zoom_150["widths"][0] / zoom_100["widths"][0] - 1.5) < 0.01
+        and abs(zoom_150["widths"][0] - zoom_150["heights"][0]) < 0.5,
+        "150% from Settings enlarges both Writing cells and keeps them square",
+        zoom_150,
+    )
+    nav(page, "settings")
+    wait_visible(page, "#settings-form")
+    page.select_option("#set-write-zoom", "100")
+    zoom_back_settings = settings_with(card_order="forward")
+    check(
+        wait_settings(zoom_back_settings) == zoom_back_settings,
+        "Writing zoom reset to 100% in Settings",
+        api("/api/settings"),
+    )
+    nav(page, "train")
+    wait_visible(page, "#cells")
     zoom_reset = page.evaluate(zoom_ui_js)
     check(
-        zoom_reset["label"] == "100%" and zoom_reset["outDisabled"] and not zoom_reset["inDisabled"]
-        and zoom_reset["stored"] == "100"
-        and abs(zoom_reset["widths"][0] - zoom_100["widths"][0]) < 0.5
+        abs(zoom_reset["widths"][0] - zoom_100["widths"][0]) < 0.5
         and abs(zoom_reset["heights"][0] - zoom_100["heights"][0]) < 0.5,
-        "clicking the zoom percentage resets the drawing cells to 100%",
+        "returning to Writing applies 100% zoom again",
         zoom_reset,
     )
 
@@ -2805,8 +2893,8 @@ def run_flow(page, state):
     log("[4] Settings: auto-save on every change, 14 fonts, theme, speed, order, spoiler switch, defaults, limits validation, nine hotkeys (conflicts, special keys, combos) -> blue + Georgia + 0.5x + forward + A/D/G/Y")
     nav(page, "settings")
     wait_visible(page, "#settings-form")
-    check(page.locator('meta[name="kai-version"]').get_attribute("content") == "1.3.1", "page meta carries app version 1.3.1", page.locator('meta[name="kai-version"]').get_attribute("content"))
-    check(text(page, "#settings-version") == "Kai · версия 1.3.1", "settings shows app version", text(page, "#settings-version"))
+    check(page.locator('meta[name="kai-version"]').get_attribute("content") == "1.4.0", "page meta carries app version 1.4.0", page.locator('meta[name="kai-version"]').get_attribute("content"))
+    check(text(page, "#settings-version") == "Kai · версия 1.4.0", "settings shows app version", text(page, "#settings-version"))
     check(
         page.locator("#settings-save").count() == 0
         and page.locator("#settings-defaults").count() == 1
@@ -2882,7 +2970,7 @@ def run_flow(page, state):
     check(
         page.locator("#update-panel").count() == 1
         and page.locator("#update-title").count() == 1
-        and text(page, "#update-current") == "1.3.1"
+        and text(page, "#update-current") == "1.4.0"
         and text(page, "#update-platform") == "Windows"
         and page.locator("#update-check-btn").count() == 1
         and norm(text(page, "#update-status")) == "Нажмите «Проверить обновления», чтобы узнать о новой версии.",
@@ -3715,9 +3803,18 @@ def run_flow(page, state):
         "help explains Cards sorting by Writing/Anki status",
     )
     check(
-        "приближают поле для рисования" in help_text and "от 100% до 200%" in help_text
-        and "нажатие на процент сбрасывает масштаб" in help_text and "запоминается между карточками" in help_text,
-        "help documents Writing drawing-field zoom controls and persistence",
+        "масштаб клеток (от 100% до 200%) выбирается в «настройках» в разделе «письмо»" in help_text
+        and "сразу применяется к тренировке" in help_text
+        and "стиль кисти (обычная, каллиграфия, кисть, перо, маркер) и её цвет" in help_text
+        and "кнопка с иконкой разворачивания открывает поле для письма на весь экран" in help_text,
+        "help documents Writing zoom in Settings, brush styles/colours and the fullscreen field",
+    )
+    check(
+        "автоматически озвучивать слово после показа ответа" in help_text
+        and "по умолчанию выключен" in help_text
+        and "загружаются только изменения между установленной и новой версией apk" in help_text
+        and "старые загруженные обновления и устаревшие файлы веб-интерфейса удаляются" in help_text,
+        "help documents auto-pronounce and Android delta updates with cleanup",
     )
     check("цвет темы" in help_text and "скорость озвучки предложений" in help_text and "0,5×" in help_text and "0,75×" in help_text and "1×" in help_text, "help documents theme color and sentence speed settings")
     check("свободная" not in help_text, "help no longer mentions free training")
@@ -7769,7 +7866,7 @@ def run_flow(page, state):
     check(
         zip_names == ["app.db", "manifest.json"] and zip_test is None
         and b_manifest.get("format") == "kai-backup" and b_manifest.get("version") == 1
-        and b_manifest.get("app_version") == "1.3.1"
+        and b_manifest.get("app_version") == "1.4.0"
         and str(b_manifest.get("created_at", "")).endswith("Z")
         and b_manifest.get("database") == {
             "path": "app.db", "size": len(b_db_bytes),
@@ -8586,7 +8683,220 @@ def run_flow(page, state):
 
 
 # ----------------------------------------------------------------- focus mode
-FOCUS_GROUPS = ("anki", "writing", "settings", "spoiler", "help")
+def focus_android(page, state):
+    log("  focus[android] -> " + BASE)
+    api("/api/settings", "PUT", {"card_order": "forward"})
+    focus_start(page)
+    platform_info = page.evaluate(
+        """() => {
+            const visibleKbds = Array.from(document.querySelectorAll('kbd')).filter((el) => {
+                const cs = getComputedStyle(el);
+                return cs.display !== 'none' && cs.visibility !== 'hidden' && el.getBoundingClientRect().width > 0;
+            });
+            return {
+                htmlPlatform: document.documentElement.dataset.platform,
+                meta: (document.querySelector('meta[name="kai-platform"]') || {}).content || '',
+                hdPlatform: window.HD.platform,
+                hdAndroid: !!window.HD.isAndroid,
+                visibleKbds: visibleKbds.length,
+                homeOptionKeys: document.querySelectorAll('.home-option-key:not(.is-empty)').length,
+                hotkeyAttrs: document.querySelectorAll('[data-home-hotkey]').length,
+            };
+        }"""
+    )
+    check(
+        platform_info["htmlPlatform"] == "android" and platform_info["meta"] == "android"
+        and platform_info["hdPlatform"] == "android" and platform_info["hdAndroid"]
+        and platform_info["visibleKbds"] == 0 and platform_info["homeOptionKeys"] == 0
+        and platform_info["hotkeyAttrs"] == 0,
+        "focus[android]: Android platform is passed to the UI and hotkey badges/keycaps are hidden",
+        platform_info,
+    )
+    page.keyboard.press("1")
+    page.wait_for_timeout(180)
+    check(
+        page.locator(".home-title").is_visible() and page.locator("#home-type-anki").is_visible(),
+        "focus[android]: digit hotkeys do not navigate the home screen on Android",
+    )
+    page.click("#help-btn")
+    wait_visible(page, ".help-modal")
+    help_text = norm(page.locator(".help-modal").inner_text()).casefold()
+    help_html = page.locator(".help-modal").inner_html()
+    check(
+        "клавиш" not in help_text and "space/enter" not in help_text and "ctrl+z" not in help_text
+        and "<kbd" not in help_html
+        and "кнопка «назад» возвращает на предыдущий шаг" in help_text
+        and "кнопка с иконкой разворачивания открывает поле для письма на весь экран" in help_text
+        and "загружаются только изменения между установленной и новой версией apk" in help_text
+        and "кнопка с иконкой динамика" in help_text,
+        "focus[android]: help is adapted for touch devices without hotkeys",
+        help_text[:220],
+    )
+    page.keyboard.press("Escape")
+    wait_modal_closed(page)
+
+    # Anki on Android: no Space/Enter helper, Space does not reveal, no keycaps.
+    focus_open_deck(page, "anki")
+    wait_visible(page, "#flashcard")
+    cards = api("/api/cards?deck_id=1")["cards"]
+    c1 = cards[0]
+    wait_exact(page, ".flash-hanzi-front", c1["hanzi"])
+    check(
+        page.locator("#show-answer .btn-sub").count() == 0
+        and norm(text(page, "#show-answer")) == "Показать ответ",
+        "focus[android]: Anki show-answer button has no Space/Enter helper",
+        norm(text(page, "#show-answer")),
+    )
+    page.locator(".flash-hanzi-front").click()
+    page.keyboard.press("Space")
+    page.wait_for_timeout(220)
+    check(
+        page.locator("#flash-back").count() == 0 and page.locator(".rate-btn").count() == 0,
+        "focus[android]: Space does not reveal the Anki answer on Android",
+    )
+    page.click("#show-answer")
+    wait_visible(page, "#flash-back")
+    check(
+        page.locator("#flash-back kbd").count() == 0
+        and page.locator(".rate-btn kbd").count() == 0
+        and page.locator("#say-btn kbd").count() == 0
+        and not page.locator("#say-btn").inner_text().strip()
+        and page.locator("#undo-rating kbd").count() == 0,
+        "focus[android]: Anki rating, audio and undo buttons have no keycaps on Android",
+    )
+    page.click("#exit-session")
+    wait_home(page)
+
+    # Writing on Android: touch drawing, no keycaps/tooltips with keys, fullscreen via button.
+    focus_start(page)
+    focus_open_deck(page, "writing")
+    wait_visible(page, ".prompt-text")
+    writing_android = page.evaluate(
+        """() => {
+            const hint = document.querySelector('#hint-btn');
+            const undo = document.querySelector('#undo-stroke');
+            const clear = document.querySelector('#clear-all');
+            return {
+                toolKeys: document.querySelectorAll('.draw-tools kbd').length,
+                hintTitle: hint.title,
+                undoTitle: undo.title,
+                clearTitle: clear.title,
+                hintText: hint.innerText.trim(),
+                undoText: undo.innerText.trim(),
+                clearText: clear.innerText.trim(),
+                fullscreen: !!document.querySelector('#write-fullscreen'),
+                inlineZoom: document.querySelectorAll('#zoom-out, #zoom-in, #zoom-value').length,
+            };
+        }"""
+    )
+    check(
+        writing_android["toolKeys"] == 0 and writing_android["inlineZoom"] == 0 and writing_android["fullscreen"]
+        and writing_android["hintTitle"] == "Показать подсказку по штрихам"
+        and writing_android["undoTitle"] == "Отменить последний штрих"
+        and writing_android["clearTitle"] == "Очистить все клетки"
+        and writing_android["hintText"] == "Подсказка"
+        and "Backspace" not in writing_android["undoText"]
+        and "Delete" not in writing_android["clearText"],
+        "focus[android]: Writing tool buttons drop keycaps and keyboard hints on Android",
+        writing_android,
+    )
+    draw_char(page, 0, c1["hanzi"][0], touch=True)
+    check(
+        page.locator('.cell-box[data-cell="0"].has-strokes').count() == 1
+        and page.locator("#undo-stroke").is_enabled(),
+        "focus[android]: touch drawing works in Writing cells",
+    )
+    page.click("#write-fullscreen")
+    fullscreen = page.evaluate(
+        """() => {
+            const area = document.querySelector('#draw-area');
+            const rect = area.getBoundingClientRect();
+            const word = document.querySelector('.draw-fullscreen-word');
+            return {
+                active: area.classList.contains('is-fullscreen'),
+                full: Math.round(rect.width) === window.innerWidth && Math.round(rect.height) === window.innerHeight,
+                word: getComputedStyle(word).display !== 'none' && word.getBoundingClientRect().height > 0
+                    ? word.textContent.trim() : '',
+                pressed: document.querySelector('#write-fullscreen').getAttribute('aria-pressed'),
+            };
+        }"""
+    )
+    check(
+        fullscreen["active"] and fullscreen["full"] and fullscreen["word"] == c1["ru"]
+        and fullscreen["pressed"] == "true",
+        "focus[android]: fullscreen button opens the Writing field over the viewport with the word",
+        fullscreen,
+    )
+    page.click("#write-fullscreen")
+    page.locator(".prompt-text").click()
+    page.keyboard.press("Space")
+    page.wait_for_timeout(220)
+    check(
+        page.locator("#draw-area.is-fullscreen").count() == 0
+        and page.locator(".draw-fullscreen-word").is_hidden()
+        and page.locator("#answer-panel").count() == 0,
+        "focus[android]: second tap closes fullscreen and Space does not reveal the Writing answer",
+    )
+
+    # Settings on Android: no hotkey fields, Android update status and delta size note.
+    nav(page, "settings")
+    wait_visible(page, "#settings-form")
+    settings_android = page.evaluate(
+        """() => {
+            const headings = Array.from(document.querySelectorAll('#settings-form .settings-heading')).map(el => el.textContent.trim());
+            return {
+                headings,
+                hotkeyFields: document.querySelectorAll('.hotkey-field').length,
+                hotkeyText: document.querySelector('#settings-form').innerText.includes('Горячие клавиши'),
+                autoPronounce: !!document.querySelector('#set-auto-pronounce'),
+                writingHeading: headings.includes('Письмо'),
+                writeZoom: !!document.querySelector('#set-write-zoom'),
+                brushStyle: !!document.querySelector('#set-brush-style'),
+                brushSwatches: document.querySelectorAll('#brush-swatches [data-brush-color]').length,
+            };
+        }"""
+    )
+    check(
+        settings_android["hotkeyFields"] == 0 and not settings_android["hotkeyText"]
+        and settings_android["autoPronounce"] and settings_android["writingHeading"]
+        and settings_android["writeZoom"] and settings_android["brushStyle"]
+        and settings_android["brushSwatches"] == 10,
+        "focus[android]: Settings has no hotkey section on Android but keeps Writing and auto-pronounce",
+        settings_android,
+    )
+    check(
+        text(page, "#update-platform") == "Android" and text(page, "#update-current") == "1.4.0",
+        "focus[android]: update panel reports Android and version 1.4.0",
+        (text(page, "#update-platform"), text(page, "#update-current")),
+    )
+    page.click("#update-check-btn")
+    page.wait_for_function(
+        "() => document.querySelector('#update-status').textContent.includes('Доступна новая версия Kai 9.9.9')",
+        timeout=15000,
+    )
+    update_status = api("/api/update/status")
+    check(
+        update_status["platform"] == "android" and update_status["can_install"] is True
+        and update_status["patch_available"] is True
+        and update_status["patch_name"] == f"Kai-{UPDATE_FEED_VERSION}-from-1.4.0-android.patch"
+        and update_status["patch_size"] == 1_200_000 and update_status["download_size"] == 1_200_000
+        and update_status["asset_size"] == 25_000_000
+        and "patch_url" not in update_status and "patch_sha256" not in update_status,
+        "focus[android]: update status exposes the delta patch without leaking its URL/digest",
+        {k: update_status.get(k) for k in ("platform", "patch_available", "patch_name", "patch_size", "download_size", "asset_size")},
+    )
+    check(
+        norm(text(page, "#update-status")) == "Доступна новая версия Kai 9.9.9 · 2026-12-29."
+        and norm(text(page, "#update-actions .update-meta")) == "Загрузка по частям: ~1,1 МБ вместо 23,8 МБ"
+        and page.locator('#update-actions [data-update-action="download"]').count() == 1
+        and page.locator('#update-actions [data-update-action="release"]').count() == 1
+        and page.locator("#update-message").is_hidden(),
+        "focus[android]: update panel offers the delta download and shows the partial download size",
+        (norm(text(page, "#update-actions .update-meta")), norm(text(page, "#update-message"))),
+    )
+
+
+FOCUS_GROUPS = ("anki", "writing", "settings", "spoiler", "help", "android")
 
 
 def focus_start(page):
@@ -8635,6 +8945,12 @@ def focus_anki(page, state):
     page.locator("#anki-pinyin").click()
     page.keyboard.press("Space")
     wait_visible(page, "#flash-back")
+    page.wait_for_timeout(200)
+    check(
+        audio_count(page) == 0,
+        "focus[anki]: auto-pronounce is off by default so revealing the answer starts no audio",
+        audio_count(page),
+    )
     back_text = norm(page.locator("#flash-back").inner_text())
     check(
         page.locator("#flash-back .verdict-row").count() == 0
@@ -8675,6 +8991,38 @@ def focus_anki(page, state):
         page.locator('.flash-hanzi-front[data-hz-locked]').count() == 1
         and page.locator("#hz-lock-btn").get_attribute("aria-pressed") == "false",
         "focus[anki]: the next card starts locked again",
+    )
+    # Auto-pronounce: once enabled in settings, revealing the answer plays the
+    # word immediately; the next card's front stays silent until it is revealed.
+    enabled = page.evaluate(
+        """async () => {
+            const res = await fetch('/api/settings', {
+                method: 'PUT',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({auto_pronounce: true}),
+            });
+            if (res.ok) HD.state.settings.auto_pronounce = true;
+            return res.ok;
+        }"""
+    )
+    before_auto = audio_count(page)
+    page.locator("#anki-pinyin").click()
+    page.keyboard.press("Space")
+    wait_visible(page, "#flash-back")
+    wait_audio_new(page, before_auto, c2["audio"])
+    check(
+        enabled and audio_count(page) == before_auto + 1,
+        "focus[anki]: auto-pronounce plays the word right after «Показать ответ» is triggered",
+        (enabled, before_auto, audio_count(page)),
+    )
+    c3 = cards[2]
+    page.keyboard.press("q")
+    wait_exact(page, ".flash-hanzi-front", c3["hanzi"])
+    page.wait_for_timeout(250)
+    check(
+        audio_count(page) == before_auto + 1,
+        "focus[anki]: auto-pronounce does not play on the next card's front before reveal",
+        audio_count(page),
     )
 
     # Card 家 (idx 147): «我家在学校后边。» — 后边 is not a deck prompt but
@@ -8847,36 +9195,113 @@ def focus_writing(page, state):
     zoom_js = """() => {
         const cell = document.querySelector('#cells .cell');
         const rect = cell.getBoundingClientRect();
+        const word = document.querySelector('.draw-fullscreen-word');
+        const btn = document.querySelector('#write-fullscreen');
         return {
             width: Math.round(rect.width * 100) / 100,
             height: Math.round(rect.height * 100) / 100,
-            label: document.querySelector('#zoom-value').textContent.trim(),
-            outDisabled: document.querySelector('#zoom-out').disabled,
-            inDisabled: document.querySelector('#zoom-in').disabled,
-            stored: localStorage.getItem('kai-writing-zoom'),
+            zoomControls: document.querySelectorAll('#zoom-out, #zoom-in, #zoom-value').length,
+            fullscreenBtn: !!btn,
+            fullscreenTitle: btn ? btn.title : "",
+            fullscreenPressed: btn ? btn.getAttribute('aria-pressed') : null,
+            fullscreenIcon: btn ? btn.querySelectorAll('svg').length : 0,
+            wordText: word ? word.textContent.trim() : null,
+            wordVisible: !!(word && getComputedStyle(word).display !== 'none' && word.getBoundingClientRect().height > 0),
         };
     }"""
     zoom_100 = page.evaluate(zoom_js)
     check(
-        zoom_100["label"] == "100%" and zoom_100["outDisabled"] and not zoom_100["inDisabled"]
+        zoom_100["zoomControls"] == 0 and zoom_100["fullscreenBtn"] and zoom_100["fullscreenIcon"] == 1
+        and zoom_100["fullscreenTitle"] == "Открыть на весь экран"
+        and zoom_100["fullscreenPressed"] == "false"
+        and zoom_100["wordText"] == card["ru"] and not zoom_100["wordVisible"]
         and abs(zoom_100["width"] - zoom_100["height"]) < 0.5,
-        "focus[writing]: drawing zoom starts at 100% with a square cell",
+        "focus[writing]: drawing has no inline zoom buttons, starts square and shows a fullscreen icon button",
         zoom_100,
     )
-    page.click("#zoom-in")
-    page.click("#zoom-in")
+    page.click("#write-fullscreen")
+    fullscreen = page.evaluate(
+        """() => {
+            const area = document.querySelector('#draw-area');
+            const word = document.querySelector('.draw-fullscreen-word');
+            const btn = document.querySelector('#write-fullscreen');
+            const rect = area.getBoundingClientRect();
+            const close = btn.getBoundingClientRect();
+            return {
+                area: area.classList.contains('is-fullscreen'),
+                body: document.body.classList.contains('write-fullscreen-open'),
+                pressed: btn.getAttribute('aria-pressed'),
+                title: btn.title,
+                wordDisplay: getComputedStyle(word).display,
+                words: Array.from(document.querySelectorAll('.draw-fullscreen-word')).map(w => w.textContent.trim()),
+                position: getComputedStyle(area).position,
+                left: Math.round(rect.left), top: Math.round(rect.top),
+                width: Math.round(rect.width), height: Math.round(rect.height),
+                vw: window.innerWidth, vh: window.innerHeight,
+                buttonVisible: close.width > 0 && close.height > 0 && close.bottom <= window.innerHeight + 1,
+                cells: document.querySelectorAll('#cells .cell').length,
+            };
+        }"""
+    )
+    check(
+        fullscreen["area"] and fullscreen["body"] and fullscreen["pressed"] == "true"
+        and fullscreen["title"] == "Выйти из полноэкранного режима"
+        and fullscreen["wordDisplay"] != "none" and fullscreen["words"] == [card["ru"]]
+        and fullscreen["position"] == "fixed"
+        and [fullscreen["left"], fullscreen["top"], fullscreen["width"], fullscreen["height"]]
+        == [0, 0, fullscreen["vw"], fullscreen["vh"]]
+        and fullscreen["buttonVisible"] and fullscreen["cells"] == len(card["hanzi"]),
+        "focus[writing]: fullscreen button opens the drawing area over the whole viewport and shows the word",
+        fullscreen,
+    )
+    page.keyboard.press("Escape")
+    zoom_esc = page.evaluate(zoom_js)
+    check(
+        page.evaluate(
+            "() => !document.querySelector('#draw-area').classList.contains('is-fullscreen')"
+            " && !document.body.classList.contains('write-fullscreen-open')"
+        )
+        and zoom_esc["fullscreenPressed"] == "false" and zoom_esc["fullscreenTitle"] == "Открыть на весь экран"
+        and not zoom_esc["wordVisible"]
+        and abs(zoom_esc["width"] - zoom_100["width"]) < 0.5,
+        "focus[writing]: Escape leaves fullscreen and hides the fullscreen word",
+        zoom_esc,
+    )
+    # Zoom and brush live in Settings now: 150% enlarges the drawing cells and
+    # calligraphy + gold paints the stored strokes with the chosen ink colour.
+    api("/api/settings", "PUT", {"write_zoom": 150, "brush_style": "calligraphy", "brush_color": "gold"})
+    focus_start(page)
+    focus_open_deck(page, "writing")
+    wait_visible(page, ".prompt-text")
     zoom_150 = page.evaluate(zoom_js)
     check(
-        zoom_150["label"] == "150%" and not zoom_150["outDisabled"] and not zoom_150["inDisabled"]
-        and zoom_150["stored"] == "150"
-        and abs(zoom_150["width"] / zoom_100["width"] - 1.5) < 0.01
+        abs(zoom_150["width"] / zoom_100["width"] - 1.5) < 0.01
         and abs(zoom_150["width"] - zoom_150["height"]) < 0.5,
-        "focus[writing]: two clicks on + zoom the drawing cell to 150% and remember it",
+        "focus[writing]: write_zoom 150% from settings enlarges the cells and keeps them square",
         zoom_150,
     )
     # The Check button submits even with an empty pinyin field: the drawn 一 is
     # recognized at 150% zoom and the verdict reports the missing pinyin without grading.
     draw_char(page, 0, card["hanzi"][0])
+    brush_ink = page.evaluate(
+        """() => {
+            const canvas = document.querySelector('.cell-canvas');
+            const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+            let painted = 0, gold = 0;
+            for (let i = 0; i < data.length; i += 4) {
+                if (data[i + 3] > 0) {
+                    painted += 1;
+                    if (Math.abs(data[i] - 242) <= 24 && Math.abs(data[i + 1] - 193) <= 24 && Math.abs(data[i + 2] - 78) <= 32) gold += 1;
+                }
+            }
+            return {painted, gold};
+        }"""
+    )
+    check(
+        brush_ink["painted"] > 40 and brush_ink["gold"] / max(1, brush_ink["painted"]) > 0.9,
+        "focus[writing]: calligraphy brush paints the drawn stroke with the selected gold colour",
+        brush_ink,
+    )
     page.click("#check-btn")
     wait_visible(page, "#answer-panel")
     empty_check_verdicts = norm(text(page, ".verdict-row"))
@@ -8896,30 +9321,12 @@ def focus_writing(page, state):
     wait_visible(page, ".prompt-text")
     zoom_reloaded = page.evaluate(zoom_js)
     check(
-        zoom_reloaded["label"] == "150%" and zoom_reloaded["stored"] == "150"
-        and not zoom_reloaded["outDisabled"] and not zoom_reloaded["inDisabled"]
-        and abs(zoom_reloaded["width"] / zoom_100["width"] - 1.5) < 0.01,
+        abs(zoom_reloaded["width"] / zoom_100["width"] - 1.5) < 0.01
+        and abs(zoom_reloaded["width"] - zoom_reloaded["height"]) < 0.5,
         "focus[writing]: the chosen zoom persists when Writing opens again",
         zoom_reloaded,
     )
-    page.click("#zoom-in")
-    page.click("#zoom-in")
-    zoom_200 = page.evaluate(zoom_js)
-    check(
-        zoom_200["label"] == "200%" and zoom_200["inDisabled"] and zoom_200["stored"] == "200"
-        and abs(zoom_200["width"] / zoom_100["width"] - 2.0) < 0.02,
-        "focus[writing]: zoom stops at 200% and disables +",
-        zoom_200,
-    )
-    page.click("#zoom-value")
-    zoom_back = page.evaluate(zoom_js)
-    check(
-        zoom_back["label"] == "100%" and zoom_back["outDisabled"] and not zoom_back["inDisabled"]
-        and zoom_back["stored"] == "100"
-        and abs(zoom_back["width"] - zoom_100["width"]) < 0.5,
-        "focus[writing]: clicking the percentage resets zoom to 100%",
-        zoom_back,
-    )
+    api("/api/settings", "PUT", {"write_zoom": 100, "brush_style": "standard", "brush_color": "light"})
     # Regression: a clean hand-drawn 午 (four straight strokes, no hooks) used
     # to lose to 手 at HanziLookup's default looseness and was reported as not
     # recognized. Shape reranking must put the drawn character first.
@@ -9215,9 +9622,9 @@ def focus_settings(page, state):
     nav(page, "settings")
     wait_visible(page, "#settings-form")
     check(
-        page.locator('meta[name="kai-version"]').get_attribute("content") == "1.3.1"
-        and text(page, "#settings-version") == "Kai · версия 1.3.1",
-        "focus[settings]: app version 1.3.1 is shown",
+        page.locator('meta[name="kai-version"]').get_attribute("content") == "1.4.0"
+        and text(page, "#settings-version") == "Kai · версия 1.4.0",
+        "focus[settings]: app version 1.4.0 is shown",
     )
     check(
         page.locator("#settings-save").count() == 0
@@ -9232,9 +9639,9 @@ def focus_settings(page, state):
         page.locator("#set-auto-update").count() == 1
         and not page.locator("#set-auto-update").is_checked()
         and page.locator("#update-panel").count() == 1
-        and text(page, "#update-current") == "1.3.1"
+        and text(page, "#update-current") == "1.4.0"
         and text(page, "#update-platform") == "Windows",
-        "focus[settings]: update panel, auto-update switch off and version 1.3.1 are shown",
+        "focus[settings]: update panel, auto-update switch off and version 1.4.0 are shown",
     )
     page.click("#update-check-btn")
     page.wait_for_function(
@@ -9304,6 +9711,100 @@ def focus_settings(page, state):
         and not page.locator("#set-context-spoiler").is_checked()
         and not page.locator("#set-context-spoiler-pinyin").is_checked(),
         "focus[settings]: defaults reset both spoiler switches and selects",
+    )
+    # --- Writing section: zoom moved here, brush style/colour + preview,
+    # auto-pronounce switch (off by default), auto-save and defaults reset.
+    writing_controls = page.evaluate(
+        """() => {
+            const zoom = document.querySelector('#set-write-zoom');
+            const style = document.querySelector('#set-brush-style');
+            const swatches = Array.from(document.querySelectorAll('#brush-swatches [data-brush-color]'));
+            const canvas = document.querySelector('#brush-preview');
+            const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+            let painted = 0;
+            for (let i = 3; i < data.length; i += 4) if (data[i] > 0) painted += 1;
+            return {
+                headings: Array.from(document.querySelectorAll('#settings-form .settings-heading')).map(el => el.textContent.trim()),
+                zoomValues: Array.from(zoom.options).map(o => o.value),
+                zoomLabels: Array.from(zoom.options).map(o => o.textContent.trim()),
+                zoomValue: zoom.value,
+                styleValues: Array.from(style.options).map(o => o.value),
+                styleLabels: Array.from(style.options).map(o => o.textContent.trim()),
+                styleValue: style.value,
+                swatches: swatches.map(s => s.dataset.brushColor),
+                activeSwatch: swatches.filter(s => s.getAttribute('aria-checked') === 'true').map(s => s.dataset.brushColor),
+                previewPainted: painted,
+                autoPronounce: document.querySelector('#set-auto-pronounce').checked,
+                inCellZoomControls: document.querySelectorAll('#zoom-out, #zoom-in, #zoom-value').length,
+            };
+        }"""
+    )
+    check(
+        "Письмо" in writing_controls["headings"]
+        and writing_controls["zoomValues"] == ["100", "125", "150", "175", "200"]
+        and writing_controls["zoomValue"] == "100"
+        and writing_controls["styleValues"] == ["standard", "calligraphy", "brush", "pen", "marker"]
+        and writing_controls["styleLabels"] == ["Обычная", "Каллиграфия", "Кисть", "Перо", "Маркер"]
+        and writing_controls["styleValue"] == "standard"
+        and writing_controls["swatches"] == ["light", "white", "gold", "amber", "coral", "pink", "violet", "sky", "mint", "green"]
+        and writing_controls["activeSwatch"] == ["light"]
+        and writing_controls["previewPainted"] > 100
+        and not writing_controls["autoPronounce"],
+        "focus[settings]: «Письмо» section has zoom, five brush styles, ten colours, a painted preview and auto-pronounce off",
+        writing_controls,
+    )
+    check(
+        page.locator("#set-auto-pronounce").count() == 1
+        and norm(text(page, 'label[for="set-auto-pronounce"]')).startswith("Автоматически озвучивать слово после показа ответа"),
+        "focus[settings]: auto-pronounce switch is labelled as playing the word after the answer is shown",
+    )
+    page.select_option("#set-write-zoom", "150")
+    page.select_option("#set-brush-style", "calligraphy")
+    page.click('#brush-swatches [data-brush-color="gold"]')
+    page.check("#set-auto-pronounce")
+    expected = settings_with(write_zoom=150, brush_style="calligraphy", brush_color="gold", auto_pronounce=True)
+    check(
+        wait_settings(expected) == expected,
+        "focus[settings]: zoom, brush style, brush colour and auto-pronounce auto-save",
+        api("/api/settings"),
+    )
+    brush_ui = page.evaluate(
+        """() => {
+            const swatches = Array.from(document.querySelectorAll('#brush-swatches [data-brush-color]'));
+            const canvas = document.querySelector('#brush-preview');
+            const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+            let painted = 0, gold = 0;
+            for (let i = 0; i < data.length; i += 4) {
+                if (data[i + 3] > 0) {
+                    painted += 1;
+                    if (Math.abs(data[i] - 242) <= 24 && Math.abs(data[i + 1] - 193) <= 24 && Math.abs(data[i + 2] - 78) <= 32) gold += 1;
+                }
+            }
+            return {
+                active: swatches.filter(s => s.getAttribute('aria-checked') === 'true').map(s => s.dataset.brushColor),
+                goldClass: swatches.find(s => s.dataset.brushColor === 'gold').classList.contains('is-active'),
+                painted, gold,
+            };
+        }"""
+    )
+    check(
+        brush_ui["active"] == ["gold"] and brush_ui["goldClass"]
+        and brush_ui["painted"] > 100 and brush_ui["gold"] / max(1, brush_ui["painted"]) > 0.9,
+        "focus[settings]: choosing the gold swatch marks it active and repaints the preview in gold",
+        brush_ui,
+    )
+    page.click("#settings-defaults")
+    check(
+        wait_settings(DEFAULT_SETTINGS) == DEFAULT_SETTINGS,
+        "focus[settings]: defaults also reset the «Письмо» settings and auto-pronounce",
+        api("/api/settings"),
+    )
+    check(
+        page.locator("#set-write-zoom").input_value() == "100"
+        and page.locator("#set-brush-style").input_value() == "standard"
+        and page.locator('#brush-swatches [data-brush-color="light"]').get_attribute("aria-checked") == "true"
+        and not page.locator("#set-auto-pronounce").is_checked(),
+        "focus[settings]: controls show defaults again after the reset",
     )
     page.fill("#set-new-limit", "-1")
     wait_visible(page, "#settings-error")
@@ -9472,6 +9973,12 @@ def focus_help(page, state):
         ("все изменения сохраняются автоматически сразу после изменения настройки", "automatic settings saving"),
         ("маленькая кнопка с иконкой zhonga.ru", "zhonga.ru icon button"),
         ("«проверить» работает и с пустым полем пиньиня", "Check button works with an empty pinyin field"),
+        ("кнопка с иконкой разворачивания открывает поле для письма на весь экран", "fullscreen writing field"),
+        ("выбирается в «настройках» в разделе «письмо»", "writing zoom moved to Settings"),
+        ("стиль кисти (обычная, каллиграфия, кисть, перо, маркер) и её цвет", "brush styles and colours"),
+        ("автоматически озвучивать слово после показа ответа", "auto-pronounce setting"),
+        ("загружаются только изменения между установленной и новой версией apk", "Android delta updates"),
+        ("старые загруженные обновления и устаревшие файлы веб-интерфейса удаляются", "Android cleanup of old data"),
         ("обновление приложения", "in-app update panel"),
         ("проверить обновления", "update check button"),
         ("sha-256", "SHA-256 verification"),
@@ -9496,6 +10003,7 @@ FOCUS_RUNNERS = {
     "settings": focus_settings,
     "spoiler": focus_spoiler,
     "help": focus_help,
+    "android": focus_android,
 }
 
 
@@ -9516,7 +10024,10 @@ def run_focus_mode(groups):
         pw_manager = None
         started = time.time()
         try:
-            state["proc"] = start_server()
+            if group == "android":
+                state["proc"] = start_server(platform="android", extra_env=prepare_android_fixture())
+            else:
+                state["proc"] = start_server()
             pw_manager = sync_playwright().start()
             browser = pw_manager.chromium.launch(
                 executable_path=EDGE,
@@ -9633,7 +10144,7 @@ def main(argv=None) -> int:
         nargs="?",
         const="all",
         default=None,
-        help="быстрый режим на временной БД: anki, writing, settings, spoiler, help, all (или список через запятую)",
+        help="быстрый режим на временной БД: anki, writing, settings, spoiler, help, android, all (или список через запятую)",
     )
     args = parser.parse_args(argv)
     if args.focus is not None:

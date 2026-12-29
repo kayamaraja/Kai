@@ -52,7 +52,7 @@ DEFAULT_STAGE = ROOT / "data" / "tmp" / "zhonga_fetch"
 def read_seed() -> dict[str, Any]:
     if SEED_PATH.is_file():
         return json.loads(SEED_PATH.read_text(encoding="utf-8"))
-    from kai_seed_data import load_primary_seed
+    from kai.kai_seed_data import load_primary_seed
 
     return copy.deepcopy(load_primary_seed())
 

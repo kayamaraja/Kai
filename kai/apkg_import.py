@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
 
-from pinyin_utils import display_pinyin, normalize_pinyin, numeric_pinyin_to_marks
+from .pinyin_utils import display_pinyin, normalize_pinyin, numeric_pinyin_to_marks
 
 TAG_RE = re.compile(r"<[^>]+>")
 AUDIO_TAG_RE = re.compile(r"""<audio\b[^>]*\bsrc=["']([^"']+)["']""", re.IGNORECASE)

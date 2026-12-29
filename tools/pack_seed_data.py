@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PRIMARY = ROOT / "seed_cards.json"
 EXTRA_DIR = ROOT / "seed_decks"
 TRANSLATIONS = ROOT / "tools" / "ru_translations.json"
-OUT = ROOT / "kai_seed_data.py"
+OUT = ROOT / "kai" / "kai_seed_data.py"
 LINE_WIDTH = 120
 
 HEADER = '''"""Compressed bundled data for Kai: HSKStory seeds and Russian translations.
