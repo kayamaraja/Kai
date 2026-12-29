@@ -1903,6 +1903,68 @@ def run_flow(page, state):
     )
     check(cell["bg"] == "rgb(36, 36, 36)", "drawing cell is dark", cell)
 
+    # Zoom controls enlarge the writing cells from 100% to 200%, reset on a
+    # click on the percentage and remember the chosen scale.
+    zoom_ui_js = """() => {
+        const cells = Array.from(document.querySelectorAll('#cells .cell'));
+        const rects = cells.map(c => c.getBoundingClientRect());
+        return {
+            count: cells.length,
+            widths: rects.map(r => Math.round(r.width * 100) / 100),
+            heights: rects.map(r => Math.round(r.height * 100) / 100),
+            label: document.querySelector('#zoom-value').textContent.trim(),
+            outDisabled: document.querySelector('#zoom-out').disabled,
+            inDisabled: document.querySelector('#zoom-in').disabled,
+            outTitle: document.querySelector('#zoom-out').title,
+            inTitle: document.querySelector('#zoom-in').title,
+            stored: localStorage.getItem('kai-writing-zoom'),
+        };
+    }"""
+    zoom_100 = page.evaluate(zoom_ui_js)
+    check(
+        zoom_100["count"] == 2 and zoom_100["label"] == "100%"
+        and zoom_100["outDisabled"] and not zoom_100["inDisabled"]
+        and zoom_100["outTitle"] == "Отдалить поле для рисования"
+        and zoom_100["inTitle"] == "Приблизить поле для рисования"
+        and zoom_100["widths"][0] == zoom_100["widths"][1]
+        and abs(zoom_100["widths"][0] - zoom_100["heights"][0]) < 0.5,
+        "Writing has zoom controls: 100% by default, minus disabled, both cells square",
+        zoom_100,
+    )
+    page.click("#zoom-in")
+    zoom_125 = page.evaluate(zoom_ui_js)
+    check(
+        zoom_125["label"] == "125%" and not zoom_125["outDisabled"] and not zoom_125["inDisabled"]
+        and zoom_125["stored"] == "125"
+        and abs(zoom_125["widths"][0] / zoom_100["widths"][0] - 1.25) < 0.01
+        and zoom_125["widths"][0] == zoom_125["widths"][1]
+        and abs(zoom_125["widths"][0] - zoom_125["heights"][0]) < 0.5,
+        "zoom + enlarges both drawing cells to 125% and remembers the scale",
+        zoom_125,
+    )
+    for _ in range(3):
+        page.click("#zoom-in")
+    zoom_200 = page.evaluate(zoom_ui_js)
+    check(
+        zoom_200["label"] == "200%" and zoom_200["inDisabled"] and not zoom_200["outDisabled"]
+        and zoom_200["stored"] == "200"
+        and abs(zoom_200["widths"][0] / zoom_100["widths"][0] - 2.0) < 0.02
+        and zoom_200["widths"][0] == zoom_200["widths"][1]
+        and abs(zoom_200["widths"][0] - zoom_200["heights"][0]) < 0.5,
+        "zoom stops at 200% and doubles the cell size",
+        zoom_200,
+    )
+    page.click("#zoom-value")
+    zoom_reset = page.evaluate(zoom_ui_js)
+    check(
+        zoom_reset["label"] == "100%" and zoom_reset["outDisabled"] and not zoom_reset["inDisabled"]
+        and zoom_reset["stored"] == "100"
+        and abs(zoom_reset["widths"][0] - zoom_100["widths"][0]) < 0.5
+        and abs(zoom_reset["heights"][0] - zoom_100["heights"][0]) < 0.5,
+        "clicking the zoom percentage resets the drawing cells to 100%",
+        zoom_reset,
+    )
+
     # Writing hint: not a mode and without an auto-play timer — every click on
     # "Подсказка" reveals exactly one next stroke in pale SVG layers behind the
     # ink, fetched on demand on the first click.
@@ -2605,8 +2667,8 @@ def run_flow(page, state):
     log("[4] Settings: auto-save on every change, 14 fonts, theme, speed, order, spoiler switch, defaults, limits validation, nine hotkeys (conflicts, special keys, combos) -> blue + Georgia + 0.5x + forward + A/D/G/Y")
     nav(page, "settings")
     wait_visible(page, "#settings-form")
-    check(page.locator('meta[name="kai-version"]').get_attribute("content") == "1.2.2", "page meta carries app version 1.2.2", page.locator('meta[name="kai-version"]').get_attribute("content"))
-    check(text(page, "#settings-version") == "Kai · версия 1.2.2", "settings shows app version", text(page, "#settings-version"))
+    check(page.locator('meta[name="kai-version"]').get_attribute("content") == "1.2.3", "page meta carries app version 1.2.3", page.locator('meta[name="kai-version"]').get_attribute("content"))
+    check(text(page, "#settings-version") == "Kai · версия 1.2.3", "settings shows app version", text(page, "#settings-version"))
     check(
         page.locator("#settings-save").count() == 0
         and page.locator("#settings-defaults").count() == 1
@@ -3440,6 +3502,11 @@ def run_flow(page, state):
         "сортировкой по статусу" in help_text and "writing" in help_text and "anki/quizlet" in help_text
         and "новые → повторение" in help_text,
         "help explains Cards sorting by Writing/Anki status",
+    )
+    check(
+        "приближают поле для рисования" in help_text and "от 100% до 200%" in help_text
+        and "нажатие на процент сбрасывает масштаб" in help_text and "запоминается между карточками" in help_text,
+        "help documents Writing drawing-field zoom controls and persistence",
     )
     check("цвет темы" in help_text and "скорость озвучки предложений" in help_text and "0,5×" in help_text and "0,75×" in help_text and "1×" in help_text, "help documents theme color and sentence speed settings")
     check("свободная" not in help_text, "help no longer mentions free training")
@@ -8450,8 +8517,38 @@ def focus_writing(page, state):
         and page.locator("#pinyin-input").input_value() == "",
         "focus[writing]: no «Показать ответ» button; «Проверить» is enabled with an empty field",
     )
+    zoom_js = """() => {
+        const cell = document.querySelector('#cells .cell');
+        const rect = cell.getBoundingClientRect();
+        return {
+            width: Math.round(rect.width * 100) / 100,
+            height: Math.round(rect.height * 100) / 100,
+            label: document.querySelector('#zoom-value').textContent.trim(),
+            outDisabled: document.querySelector('#zoom-out').disabled,
+            inDisabled: document.querySelector('#zoom-in').disabled,
+            stored: localStorage.getItem('kai-writing-zoom'),
+        };
+    }"""
+    zoom_100 = page.evaluate(zoom_js)
+    check(
+        zoom_100["label"] == "100%" and zoom_100["outDisabled"] and not zoom_100["inDisabled"]
+        and abs(zoom_100["width"] - zoom_100["height"]) < 0.5,
+        "focus[writing]: drawing zoom starts at 100% with a square cell",
+        zoom_100,
+    )
+    page.click("#zoom-in")
+    page.click("#zoom-in")
+    zoom_150 = page.evaluate(zoom_js)
+    check(
+        zoom_150["label"] == "150%" and not zoom_150["outDisabled"] and not zoom_150["inDisabled"]
+        and zoom_150["stored"] == "150"
+        and abs(zoom_150["width"] / zoom_100["width"] - 1.5) < 0.01
+        and abs(zoom_150["width"] - zoom_150["height"]) < 0.5,
+        "focus[writing]: two clicks on + zoom the drawing cell to 150% and remember it",
+        zoom_150,
+    )
     # The Check button submits even with an empty pinyin field: the drawn 一 is
-    # recognized and the verdict reports the missing pinyin without grading.
+    # recognized at 150% zoom and the verdict reports the missing pinyin without grading.
     draw_char(page, 0, card["hanzi"][0])
     page.click("#check-btn")
     wait_visible(page, "#answer-panel")
@@ -8463,13 +8560,39 @@ def focus_writing(page, state):
         and "Всё верно" not in empty_check_verdicts
         and page.locator("#check-btn").is_hidden()
         and page.locator("#reveal-btn").count() == 0,
-        "focus[writing]: «Проверить» with an empty pinyin field checks the drawing and shows «Пиньинь: не введён»",
+        "focus[writing]: «Проверить» with an empty pinyin field recognizes a drawing made at 150% zoom and shows «Пиньинь: не введён»",
         empty_check_verdicts,
     )
     # Reload for the remaining scenario; checking did not record a review.
     focus_start(page)
     focus_open_deck(page, "writing")
     wait_visible(page, ".prompt-text")
+    zoom_reloaded = page.evaluate(zoom_js)
+    check(
+        zoom_reloaded["label"] == "150%" and zoom_reloaded["stored"] == "150"
+        and not zoom_reloaded["outDisabled"] and not zoom_reloaded["inDisabled"]
+        and abs(zoom_reloaded["width"] / zoom_100["width"] - 1.5) < 0.01,
+        "focus[writing]: the chosen zoom persists when Writing opens again",
+        zoom_reloaded,
+    )
+    page.click("#zoom-in")
+    page.click("#zoom-in")
+    zoom_200 = page.evaluate(zoom_js)
+    check(
+        zoom_200["label"] == "200%" and zoom_200["inDisabled"] and zoom_200["stored"] == "200"
+        and abs(zoom_200["width"] / zoom_100["width"] - 2.0) < 0.02,
+        "focus[writing]: zoom stops at 200% and disables +",
+        zoom_200,
+    )
+    page.click("#zoom-value")
+    zoom_back = page.evaluate(zoom_js)
+    check(
+        zoom_back["label"] == "100%" and zoom_back["outDisabled"] and not zoom_back["inDisabled"]
+        and zoom_back["stored"] == "100"
+        and abs(zoom_back["width"] - zoom_100["width"]) < 0.5,
+        "focus[writing]: clicking the percentage resets zoom to 100%",
+        zoom_back,
+    )
     # Draw, undo with Backspace (outside the input), then verify native editing in a non-empty field.
     draw_char(page, 0, card["hanzi"][0])
     check(
@@ -8745,9 +8868,9 @@ def focus_settings(page, state):
     nav(page, "settings")
     wait_visible(page, "#settings-form")
     check(
-        page.locator('meta[name="kai-version"]').get_attribute("content") == "1.2.2"
-        and text(page, "#settings-version") == "Kai · версия 1.2.2",
-        "focus[settings]: app version 1.2.2 is shown",
+        page.locator('meta[name="kai-version"]').get_attribute("content") == "1.2.3"
+        and text(page, "#settings-version") == "Kai · версия 1.2.3",
+        "focus[settings]: app version 1.2.3 is shown",
     )
     check(
         page.locator("#settings-save").count() == 0

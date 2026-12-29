@@ -914,7 +914,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Сборка, проверка и публикация релиза Kai на GitHub.",
         epilog=(
             "Примеры: release_kai.py build; release_kai.py check; "
-            "release_kai.py publish --notes data\\tmp\\release-notes-1.2.2.md; release_kai.py all"
+            "release_kai.py publish --notes data\\tmp\\release-notes-1.2.3.md; release_kai.py all"
         ),
     )
     parser.add_argument("--repo", default=DEFAULT_REPO, help=f"репозиторий GitHub (по умолчанию {DEFAULT_REPO})")

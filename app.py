@@ -70,7 +70,7 @@ BASE_DIR = (
         else Path(__file__).resolve().parent
     )
 )
-APP_VERSION = (os.environ.get("KAI_VERSION") or "1.2.2").strip()
+APP_VERSION = (os.environ.get("KAI_VERSION") or "1.2.3").strip()
 DATA_DIR = BASE_DIR / "data"
 DEFAULT_DB = DATA_DIR / "app.db"
 VENDOR_DIR = BASE_DIR / "static" / "vendor"

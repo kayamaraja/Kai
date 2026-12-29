@@ -7,6 +7,28 @@
   const INK = "#ece9f4";
   const STROKE_WIDTH = 9;
   const hintDataCache = new Map();
+  const WRITE_ZOOM_MIN = 100;
+  const WRITE_ZOOM_MAX = 200;
+  const WRITE_ZOOM_STEP = 25;
+  const WRITE_ZOOM_KEY = "kai-writing-zoom";
+
+  function clampWriteZoom(value) {
+    const num = Number(value);
+    if (!Number.isFinite(num) || num <= 0) return WRITE_ZOOM_MIN;
+    const stepped = Math.round(num / WRITE_ZOOM_STEP) * WRITE_ZOOM_STEP;
+    return Math.max(WRITE_ZOOM_MIN, Math.min(WRITE_ZOOM_MAX, stepped));
+  }
+
+  function loadWriteZoom() {
+    try {
+      return clampWriteZoom(localStorage.getItem(WRITE_ZOOM_KEY));
+    } catch (_err) {
+      return WRITE_ZOOM_MIN;
+    }
+  }
+
+  // Drawing-cell scale in percent; remembered between cards and app launches.
+  let writeZoom = loadWriteZoom();
 
   function makeCurrent(card, type) {
     return {
@@ -608,11 +630,16 @@
         trainBarHtml(s) +
         '<section class="prompt"><h1 class="prompt-text">' + esc(cur.card.ru) + "</h1></section>" +
         '<div class="draw-area">' +
-          '<div class="cells" id="cells">' + cellsHtml + "</div>" +
+          '<div class="cells" id="cells" style="--write-zoom:' + (writeZoom / 100) + '">' + cellsHtml + "</div>" +
           '<div class="draw-tools">' +
             '<button type="button" class="tool-btn" id="hint-btn" title="Показать подсказку по штрихам (' + esc(hintKey) + ')">Подсказка<kbd class="tool-key">' + esc(hintKey) + "</kbd></button>" +
             '<button type="button" class="tool-btn" id="undo-stroke" disabled title="Отменить последний штрих (' + esc(undoKey) + ')">↶ Отменить<kbd class="tool-key">' + esc(undoKey) + "</kbd></button>" +
             '<button type="button" class="tool-btn" id="clear-all" disabled title="Очистить все клетки (' + esc(clearKey) + ')">Очистить<kbd class="tool-key">' + esc(clearKey) + "</kbd></button>" +
+            '<div class="zoom-group" role="group" aria-label="Масштаб поля для рисования">' +
+              '<button type="button" class="tool-btn zoom-btn" id="zoom-out" title="Отдалить поле для рисования" aria-label="Отдалить поле для рисования">−</button>' +
+              '<button type="button" class="tool-btn zoom-value" id="zoom-value" title="Масштаб поля для рисования">' + writeZoom + "%</button>" +
+              '<button type="button" class="tool-btn zoom-btn" id="zoom-in" title="Приблизить поле для рисования" aria-label="Приблизить поле для рисования">+</button>' +
+            "</div>" +
           "</div>" +
         "</div>" +
         '<form class="answer-form" id="answer-form" autocomplete="off" novalidate>' +
@@ -674,6 +701,39 @@
     });
   }
 
+  function updateZoomControls() {
+    const view = HD.els.view;
+    const cells = $("#cells", view);
+    if (cells) cells.style.setProperty("--write-zoom", String(writeZoom / 100));
+    const zoomOut = $("#zoom-out", view);
+    const zoomValue = $("#zoom-value", view);
+    const zoomIn = $("#zoom-in", view);
+    if (zoomOut) zoomOut.disabled = writeZoom <= WRITE_ZOOM_MIN;
+    if (zoomIn) zoomIn.disabled = writeZoom >= WRITE_ZOOM_MAX;
+    if (zoomValue) {
+      zoomValue.textContent = writeZoom + "%";
+      const canReset = writeZoom > WRITE_ZOOM_MIN;
+      zoomValue.title = canReset ? "Сбросить масштаб поля к 100%" : "Масштаб поля для рисования";
+      zoomValue.setAttribute(
+        "aria-label",
+        canReset ? "Масштаб поля: " + writeZoom + "%. Сбросить к 100%" : "Масштаб поля: " + writeZoom + "%"
+      );
+    }
+  }
+
+  function setWriteZoom(value) {
+    const next = clampWriteZoom(value);
+    if (next !== writeZoom) {
+      writeZoom = next;
+      try {
+        localStorage.setItem(WRITE_ZOOM_KEY, String(writeZoom));
+      } catch (_err) {
+        /* ignore */
+      }
+    }
+    updateZoomControls();
+  }
+
   function bindTrainEvents(s, cur) {
     const view = HD.els.view;
     cur.painters = [];
@@ -705,6 +765,12 @@
     if (undo) undo.addEventListener("click", () => undoStroke(cur));
     const clear = $("#clear-all", view);
     if (clear) clear.addEventListener("click", () => clearAllStrokes(cur));
+    const zoomOut = $("#zoom-out", view);
+    if (zoomOut) zoomOut.addEventListener("click", () => setWriteZoom(writeZoom - WRITE_ZOOM_STEP));
+    const zoomReset = $("#zoom-value", view);
+    if (zoomReset) zoomReset.addEventListener("click", () => setWriteZoom(WRITE_ZOOM_MIN));
+    const zoomIn = $("#zoom-in", view);
+    if (zoomIn) zoomIn.addEventListener("click", () => setWriteZoom(writeZoom + WRITE_ZOOM_STEP));
     $$(".cell-clear", view).forEach((btn) => {
       btn.addEventListener("click", (event) => {
         event.preventDefault();
@@ -713,6 +779,7 @@
       });
     });
     syncTrainControls(cur);
+    updateZoomControls();
     if (window.matchMedia && window.matchMedia("(pointer: fine)").matches && input) {
       setTimeout(() => {
         if (HD.state.view === "train" && HD.state.session === s && s.current === cur && cur.phase === "answer") {

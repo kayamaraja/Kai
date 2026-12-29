@@ -1147,7 +1147,11 @@ a:focus-visible {
 .cell {
   position: relative;
   container-type: inline-size;
-  width: clamp(122px, 22vw, 196px);
+  width: clamp(
+    calc(122px * var(--write-zoom, 1)),
+    calc(22vw * var(--write-zoom, 1)),
+    calc(196px * var(--write-zoom, 1))
+  );
   aspect-ratio: 1 / 1;
   border-radius: 8px;
   background-color: #242424;
@@ -1278,6 +1282,29 @@ a:focus-visible {
 }
 .tool-btn:hover:not(:disabled) { color: var(--text); background: var(--surface); border-color: var(--border-strong); }
 .tool-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+.zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 2px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+}
+.zoom-btn {
+  justify-content: center;
+  min-width: 32px;
+  padding: 5px 9px 6px;
+  font-size: 16px;
+  line-height: 1;
+}
+.zoom-value {
+  justify-content: center;
+  min-width: 58px;
+  padding-left: 8px;
+  padding-right: 8px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
 .tool-key {
   display: inline-block;
   height: 17px;
@@ -3359,7 +3386,13 @@ table.cards-table {
 }
 
 @media (max-width: 520px) {
-  .cell { width: clamp(96px, 27vw, 150px); }
+  .cell {
+    width: clamp(
+      calc(96px * var(--write-zoom, 1)),
+      calc(27vw * var(--write-zoom, 1)),
+      calc(150px * var(--write-zoom, 1))
+    );
+  }
   .cell-clear { top: 4px; right: 4px; width: 22px; height: 22px; }
   .form-grid { grid-template-columns: 1fr; }
   .form-grid .form-field { margin-bottom: 12px; }
