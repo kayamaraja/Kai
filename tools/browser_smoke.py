@@ -10334,11 +10334,14 @@ def focus_settings(page, state):
             const colorValue = document.querySelector('#brush-color-value');
             const canvas = document.querySelector('#brush-preview');
             const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
-            let painted = 0, opaque = 0;
+            let painted = 0, opaque = 0, previewEdge = 0;
             for (let i = 0; i < data.length; i += 4) {
+                const p = i / 4;
+                const x = p % canvas.width, y = (p / canvas.width) | 0;
                 if (data[i + 3] > 0) {
                     painted += 1;
                     if (data[i + 3] === 255) opaque += 1;
+                    if (x <= 2 || x >= canvas.width - 3 || y <= 2 || y >= canvas.height - 3) previewEdge += 1;
                 }
             }
             const attr = (sel) => {
@@ -10396,6 +10399,7 @@ def focus_settings(page, state):
                 colorValue: colorValue ? colorValue.textContent.trim() : '',
                 previewPainted: painted,
                 previewOpaque: opaque,
+                previewEdge,
                 autoPronounce: document.querySelector('#set-auto-pronounce').checked,
                 inCellZoomControls: document.querySelectorAll('#zoom-out, #zoom-in, #zoom-value').length,
             };
@@ -10454,6 +10458,7 @@ def focus_settings(page, state):
         and writing_controls["colorValue"] == "#ECE9F4"
         and writing_controls["previewPainted"] > 100
         and writing_controls["previewOpaque"] / max(1, writing_controls["previewPainted"]) > 0.75
+        and writing_controls["previewEdge"] == 0
         and not writing_controls["autoPronounce"],
         "focus[settings]: «Письмо» has zoom to 300%, exact fullscreen size, a font-style brush select (Перо + 9 Krita) with per-brush 100% scales, thickness/opacity sliders without Krita wording, four preset colours, a colour palette, a painted pen preview and auto-pronounce off",
         writing_controls,
@@ -10518,17 +10523,20 @@ def focus_settings(page, state):
             """() => {
                 const canvas = document.querySelector('#brush-preview');
                 const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
-                let painted = 0, opaque = 0, alphaSum = 0, gold = 0, sky = 0;
+                let painted = 0, opaque = 0, alphaSum = 0, gold = 0, sky = 0, edge = 0;
                 for (let i = 0; i < data.length; i += 4) {
                     if (data[i + 3] > 0) {
+                        const p = i / 4;
+                        const x = p % canvas.width, y = (p / canvas.width) | 0;
                         painted += 1;
                         alphaSum += data[i + 3];
                         if (data[i + 3] === 255) opaque += 1;
+                        if (x <= 2 || x >= canvas.width - 3 || y <= 2 || y >= canvas.height - 3) edge += 1;
                         if (Math.abs(data[i] - 242) <= 24 && Math.abs(data[i + 1] - 193) <= 24 && Math.abs(data[i + 2] - 78) <= 32) gold += 1;
                         if (Math.abs(data[i] - 92) <= 24 && Math.abs(data[i + 1] - 200) <= 24 && Math.abs(data[i + 2] - 255) <= 32) sky += 1;
                     }
                 }
-                return {painted, opaque, alphaSum, gold, sky, width: canvas.width, height: canvas.height};
+                return {painted, opaque, alphaSum, gold, sky, edge, width: canvas.width, height: canvas.height};
             }"""
         )
 
@@ -10690,7 +10698,8 @@ def focus_settings(page, state):
     chalk_preview = preview_info()
     check(
         select_ui == {"value": "chalk_soft", "hint": "Мягкая пастель с зернистым штрихом", "tiles": 0}
-        and chalk_preview["painted"] > 100 and chalk_preview["alphaSum"] != pen_preview["alphaSum"],
+        and chalk_preview["painted"] > 100 and chalk_preview["alphaSum"] != pen_preview["alphaSum"]
+        and pen_preview["edge"] == 0 and chalk_preview["edge"] == 0,
         "focus[settings]: Chalk Soft becomes the selected option, shows its hint and repaints the preview with the brush",
         (select_ui, pen_preview, chalk_preview),
     )
@@ -10714,7 +10723,8 @@ def focus_settings(page, state):
     size_preview = preview_info()
     check(
         size_ui == {"range": "140", "num": "140"}
-        and size_preview["painted"] > 100 and size_preview["alphaSum"] != chalk_preview["alphaSum"],
+        and size_preview["painted"] > 100 and size_preview["alphaSum"] != chalk_preview["alphaSum"]
+        and size_preview["edge"] == 0,
         "focus[settings]: changing the thickness slider updates the number field and repaints the preview at the new size",
         (size_ui, size_preview),
     )
@@ -10739,7 +10749,8 @@ def focus_settings(page, state):
     check(
         opacity_ui == {"range": "65", "num": "65"}
         and opacity_preview["painted"] > 100
-        and opacity_preview["alphaSum"] < size_preview["alphaSum"] * 0.9,
+        and opacity_preview["alphaSum"] < size_preview["alphaSum"] * 0.9
+        and opacity_preview["edge"] == 0,
         "focus[settings]: changing opacity updates its slider and makes the preview visibly more transparent",
         (opacity_ui, size_preview, opacity_preview),
     )
@@ -10786,10 +10797,58 @@ def focus_settings(page, state):
         hint = text(page, "#brush-style-hint")
         check(
             info["painted"] > 100 and info["width"] == 480 and info["height"] == 144
-            and hint == expected_hint,
+            and info["edge"] == 0 and hint == expected_hint,
             "focus[settings]: " + label + " repaints a non-empty preview and shows its hint",
             (info, hint),
         )
+    # Preview fit regression: for every brush at the extreme slider values
+    # (20/100/200/400 %) the whole stroke must stay inside the strip — the
+    # preview used to clip the pen at the bottom and thick dab brushes at
+    # the sides.
+    preview_fit = page.evaluate(
+        """() => {
+            const sel = document.querySelector('#set-brush-style');
+            const num = document.querySelector('#set-brush-size-num');
+            const cv = document.querySelector('#brush-preview');
+            const ctx = cv.getContext('2d');
+            const W = cv.width, H = cv.height;
+            const rows = [];
+            const bad = [];
+            for (const style of Array.from(sel.options).map(o => o.value)) {
+                sel.value = style;
+                sel.dispatchEvent(new Event('change', {bubbles: true}));
+                for (const size of [20, 100, 200, 400]) {
+                    num.value = String(size);
+                    num.dispatchEvent(new Event('input', {bubbles: true}));
+                    const d = ctx.getImageData(0, 0, W, H).data;
+                    let painted = 0, edge = 0, minX = W, maxX = -1, minY = H, maxY = -1;
+                    for (let y = 0; y < H; y += 1) for (let x = 0; x < W; x += 1) {
+                        const a = d[(y * W + x) * 4 + 3];
+                        if (a > 0) {
+                            painted += 1;
+                            if (x < minX) minX = x; if (x > maxX) maxX = x;
+                            if (y < minY) minY = y; if (y > maxY) maxY = y;
+                            if (x <= 2 || x >= W - 3 || y <= 2 || y >= H - 3) edge += 1;
+                        }
+                    }
+                    const row = {style, size, painted, edge, x0: minX, x1: maxX, y0: minY, y1: maxY};
+                    rows.push(row);
+                    if (painted < 100 || edge > 0) bad.push(row);
+                }
+            }
+            return {total: rows.length, bad,
+                    minPainted: Math.min(...rows.map(r => r.painted)),
+                    widest: Math.max(...rows.map(r => r.x1 - r.x0 + 1)),
+                    tallest: Math.max(...rows.map(r => r.y1 - r.y0 + 1))};
+        }"""
+    )
+    check(
+        preview_fit["total"] == 40 and not preview_fit["bad"]
+        and preview_fit["minPainted"] > 100
+        and preview_fit["widest"] <= 480 and preview_fit["tallest"] <= 144,
+        "focus[settings]: every brush at 20/100/200/400% draws a visible preview stroke fully inside the 480x144 strip (no clipped edges, no detached pen tick)",
+        preview_fit,
+    )
     # Defaults reset every Writing control, including the sampled brush option and sliders.
     page.click("#settings-defaults")
     check(
@@ -10825,7 +10884,8 @@ def focus_settings(page, state):
         and reset_state["customValue"] == "#ece9f4" and reset_state["hex"] == "#ECE9F4"
         and not page.locator("#set-auto-pronounce").is_checked()
         and reset_preview["painted"] > 100
-        and reset_preview["opaque"] / max(1, reset_preview["painted"]) > 0.75,
+        and reset_preview["opaque"] / max(1, reset_preview["painted"]) > 0.75
+        and reset_preview["edge"] == 0,
         "focus[settings]: controls show defaults again after the reset (select back to Перо, thickness/opacity 100%, light colour, painted opaque preview)",
         {"reset": reset_state, "preview": reset_preview, "zoom": page.locator("#set-write-zoom").input_value()},
     )

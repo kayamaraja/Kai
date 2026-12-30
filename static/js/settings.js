@@ -725,7 +725,6 @@
       ctx.setTransform(layout.a, 0, 0, layout.d, layout.tx, layout.ty);
       if (layout.mode === "pen") {
         HD.drawBrushStroke(ctx, layout.points, style, pending.brush_color, opts);
-        HD.drawBrushStroke(ctx, [[222, 55], [228, 49], [231, 42]], style, pending.brush_color, opts);
       } else {
         HD.drawBrushStroke(
           ctx,

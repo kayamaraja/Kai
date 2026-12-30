@@ -1555,33 +1555,28 @@
     paintDabStroke(ctx, style.key, pts, color, sizePct, opacityPct, seed);
   }
 
-  // A smooth wave used by the Settings brush preview (240 x 120 logical
-  // space), with a loaded start and gentle pressure variation.
+  // Gentle pressure profile shared by both preview strokes: a slightly
+  // loaded start that eases into a steady middle and end.  It stays in the
+  // upper range of every brush pressure curve (so chalk/charcoal/dry brushes
+  // show their textures, not a thin tail) and keeps the smudge-based wet
+  // brushes in their stable full-colour range.
+  function previewPressure(t) {
+    const load = 0.8 + 0.08 * Math.exp(-t * 6) - 0.04 * t;
+    const drift = 0.025 * Math.sin(t * Math.PI * 3.2 - 0.4);
+    return Math.max(0.25, Math.min(0.95, load + drift));
+  }
+
+  // A smooth wave used by the Settings pen preview (240 x 72 logical space),
+  // centred vertically with a loaded start and gentle pressure variation.
+  // At the maximum 400 % thickness the pen is 26 logical units wide, so the
+  // wave keeps >10 logical units of clearance to the top and bottom edges.
   function previewStrokePoints() {
     const pts = [];
     for (let i = 0; i <= 72; i += 1) {
       const t = i / 72;
-      const x = 14 + t * 212;
-      const y = 60 + Math.sin(t * Math.PI * 1.55 - 0.45) * 17 - t * 5;
-      const load = 0.58 + 0.26 * Math.exp(-t * 12);
-      const drift = 0.045 * Math.sin(t * Math.PI * 3.2 - 0.4);
-      pts.push([x, y, Math.max(0.25, Math.min(0.95, load + drift))]);
-    }
-    return pts;
-  }
-
-  // Points for the brush preview in the dab engine's 256 x 256 logical
-  // space (the Settings strip shows the central horizontal band around
-  // y = 128).
-  function previewDabPoints() {
-    const pts = [];
-    for (let i = 0; i <= 72; i += 1) {
-      const t = i / 72;
-      const x = 10 + t * 236;
-      const y = 128 + Math.sin(t * Math.PI * 1.55 - 0.45) * 11 - t * 3;
-      const load = 0.58 + 0.26 * Math.exp(-t * 12);
-      const drift = 0.045 * Math.sin(t * Math.PI * 3.2 - 0.4);
-      pts.push([x, y, Math.max(0.25, Math.min(0.95, load + drift))]);
+      const x = 16 + t * 208;
+      const y = 36 + Math.sin(t * Math.PI * 1.55 - 0.45) * 13;
+      pts.push([x, y, previewPressure(t)]);
     }
     return pts;
   }
@@ -1589,8 +1584,10 @@
   // Layout for the Settings preview canvas: returns the context transform
   // and stroke points for the chosen brush and size.  The pen keeps the
   // 240 x 72 logical preview space; dab brushes are drawn in the engine's
-  // 256 x 256 space and auto-zoomed so even the widest dab brush fits the
-  // preview strip at any size.
+  // 256 x 256 space and auto-fitted so the whole stroke (including the
+  // widest 400 % footprint) stays inside the strip.  The dab path ends are
+  // inset by the estimated dab radius because the 512 px engine buffer
+  // clips stamps at its 256-logical border.
   function previewLayout(styleKey, size, canvasW, canvasH) {
     const style = brushStyleByKey(styleKey);
     const width = Number(canvasW) || 480;
@@ -1610,16 +1607,50 @@
     let nativeLogical = spec.tip.type === "gauss" ? spec.tip.native / 2 : 35;
     if (tip) nativeLogical = Math.max(tip.baseW, tip.baseH) / 2;
     const sizePct = effectiveBrushSize(style.key, size);
-    const maxLogical = Math.max(8, nativeLogical * (sizePct / 100) * 1.12);
-    const zoom = Math.min(1, 50 / maxLogical);
-    const pxPerLogical = (width / 256) * zoom;
+    // Upper bound of the dab footprint radius in the 256-logical engine
+    // space (pressure size curves only shrink it; 1.12 covers scatter and
+    // soft texture fringes).
+    const radius = Math.max(0.5, nativeLogical * (sizePct / 100) * 1.12);
+    // At zoom 1 one logical unit maps to width / 256 pixels, matching the
+    // 512 px engine buffer rendered into the 480 px preview canvas (1:1).
+    const base = width / 256;
+    const pad = Math.max(4, Math.min(width, height) * 0.045);
+    const maxRadiusPx = height / 2 - pad;
+    const fullRadiusPx = radius * base;
+    const idealWavePx = height * 0.15;
+    const minWavePx = Math.max(4, height * 0.04);
+    let wavePx = idealWavePx;
+    let pxPerLogical = base;
+    if (fullRadiusPx + wavePx > maxRadiusPx) {
+      const room = maxRadiusPx - fullRadiusPx;
+      if (room >= minWavePx) {
+        wavePx = room;
+      } else {
+        // Very thick brushes: keep a minimal wave and zoom out instead.
+        wavePx = minWavePx;
+        pxPerLogical = base * Math.max(0.05, (maxRadiusPx - wavePx) / fullRadiusPx);
+      }
+    }
+    const padLogical = 1.5;
+    const x0 = radius + padLogical;
+    const x1 = 256 - radius - padLogical;
+    const waveLogical = wavePx / pxPerLogical;
+    const points = [];
+    for (let i = 0; i <= 72; i += 1) {
+      const t = i / 72;
+      points.push([
+        x0 + t * (x1 - x0),
+        128 + Math.sin(t * Math.PI * 1.55 - 0.45) * waveLogical,
+        previewPressure(t),
+      ]);
+    }
     return {
       mode: "dab",
       a: pxPerLogical,
       d: pxPerLogical,
       tx: (width - 256 * pxPerLogical) / 2,
       ty: height / 2 - 128 * pxPerLogical,
-      points: previewDabPoints(),
+      points,
     };
   }
 

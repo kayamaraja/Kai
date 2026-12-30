@@ -5183,6 +5183,13 @@ class ApiTests(unittest.TestCase):
         self.assertIn('id="set-brush-opacity"', settings_js)
         self.assertIn('id="brush-preview"', settings_js)
         self.assertIn("Предпросмотр кисти", settings_js)
+        # The pen preview is one centred wave: the old detached tick stroke
+        # and the off-centre wave were clipped at the bottom of the strip.
+        self.assertNotIn("[[222, 55], [228, 49], [231, 42]]", settings_js)
+        self.assertIn("const y = 36 + Math.sin(t * Math.PI * 1.55 - 0.45) * 13;", brush_js)
+        self.assertIn("function previewPressure(t)", brush_js)
+        self.assertIn("function previewLayout(styleKey, size, canvasW, canvasH)", brush_js)
+        self.assertIn("const x0 = radius + padLogical;", brush_js)
         self.assertIn('brush_style: pending.brush_style', settings_js)
         self.assertIn("brush_size: pending.brush_size", settings_js)
         self.assertIn("brush_opacity: pending.brush_opacity", settings_js)
