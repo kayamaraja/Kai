@@ -2,13 +2,28 @@
 (function () {
   "use strict";
 
-  // One short click — "UI Click Soft Wood V04" by zenosounds (CC BY 4.0,
-  // see static/audio/sounds/CREDITS.txt). Off by default; volume 0..100 %.
+  // Two bundled clicks (see static/audio/sounds/CREDITS.txt):
+  //   soft_wood  — "UI Click Soft Wood V04" by zenosounds (CC BY 4.0)
+  //   menu_click — "Videogame Menu BUTTON CLICK" by Christopherderp (CC0 1.0)
+  // Off by default; volume 0..100 %; the variant is chosen in Settings.
   const DEFAULT_DRAW_SOUND = false;
   const DRAW_SOUND_VOLUME_MIN = 0;
   const DRAW_SOUND_VOLUME_MAX = 100;
   const DEFAULT_DRAW_SOUND_VOLUME = 80;
-  const SOUND_FILE = "/static/audio/sounds/soft-wood-tap.wav";
+  const DRAW_SOUND_STYLES = {
+    soft_wood: {
+      file: "/static/audio/sounds/soft-wood-tap.wav",
+      label: "Мягкий деревянный клик",
+      hint: "Мягкий деревянный щелчок от zenosounds (по умолчанию)",
+    },
+    menu_click: {
+      file: "/static/audio/sounds/menu-button-click.wav",
+      label: "Щелчок кнопки меню",
+      hint: "Короткий щелчок кнопки меню от Christopherderp (CC0)",
+    },
+  };
+  const DRAW_SOUND_STYLE_KEYS = Object.keys(DRAW_SOUND_STYLES);
+  const DEFAULT_DRAW_SOUND_STYLE = "soft_wood";
   const PITCH_JITTER = 0.03;
 
   function normalizeDrawSound(value) {
@@ -32,6 +47,14 @@
     return num;
   }
 
+  function normalizeDrawSoundStyle(value) {
+    if (typeof value === "string") {
+      const raw = value.trim().toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(DRAW_SOUND_STYLES, raw)) return raw;
+    }
+    return DEFAULT_DRAW_SOUND_STYLE;
+  }
+
   function clamp(value, lo, hi) {
     return value < lo ? lo : (value > hi ? hi : value);
   }
@@ -49,9 +72,9 @@
   /* --------------------------------------------------------- sample loading */
 
   const rng = makeRng(0x5a17c0de);
-  let buffer = null;
-  let rawPromise = null;
-  let pending = null;
+  const buffers = {};
+  const rawPromises = {};
+  const pendingDecodes = {};
   let decodeCtx = null;
 
   function offlineContext() {
@@ -66,20 +89,25 @@
     return decodeCtx;
   }
 
-  function loadRaw() {
-    if (!rawPromise) {
+  function soundFile(style) {
+    return DRAW_SOUND_STYLES[normalizeDrawSoundStyle(style)].file;
+  }
+
+  function loadRaw(style) {
+    const key = normalizeDrawSoundStyle(style);
+    if (!rawPromises[key]) {
       if (typeof fetch !== "function") return Promise.reject(new Error("fetch unavailable"));
-      rawPromise = fetch(SOUND_FILE, { cache: "force-cache" })
+      rawPromises[key] = fetch(soundFile(key), { cache: "force-cache" })
         .then((response) => {
           if (!response.ok) throw new Error("HTTP " + response.status);
           return response.arrayBuffer();
         })
         .catch((err) => {
-          rawPromise = null;
+          rawPromises[key] = null;
           throw err;
         });
     }
-    return rawPromise;
+    return rawPromises[key];
   }
 
   function decodeRaw(ctx, raw) {
@@ -106,33 +134,36 @@
     });
   }
 
-  function ensureBuffer(ctx) {
-    if (buffer) return Promise.resolve(buffer);
-    if (pending) return pending;
-    const task = loadRaw()
+  function ensureBuffer(ctx, style) {
+    const key = normalizeDrawSoundStyle(style);
+    if (buffers[key]) return Promise.resolve(buffers[key]);
+    if (pendingDecodes[key]) return pendingDecodes[key];
+    const task = loadRaw(key)
       .then((raw) => decodeRaw(ctx, raw))
       .then(
         (decoded) => {
-          buffer = decoded;
-          pending = null;
+          buffers[key] = decoded;
+          pendingDecodes[key] = null;
           return decoded;
         },
         (err) => {
-          pending = null;
+          pendingDecodes[key] = null;
           throw err;
         }
       );
-    pending = task;
+    pendingDecodes[key] = task;
     return task;
   }
 
-  // Decode the small WAV ahead of time through an OfflineAudioContext so it
+  // Decode the small WAVs ahead of time through an OfflineAudioContext so it
   // never creates (or unlocks) a live AudioContext before the user acts.
   function preload() {
     const decoder = offlineContext();
     if (!decoder) return; // decoded lazily on the first tap instead
-    ensureBuffer(decoder).catch(() => {
-      counters.errors += 1;
+    DRAW_SOUND_STYLE_KEYS.forEach((key) => {
+      ensureBuffer(decoder, key).catch(() => {
+        counters.errors += 1;
+      });
     });
   }
 
@@ -141,7 +172,9 @@
   let audioCtx = null;
   let active = false;
   const playing = new Set();
-  const counters = { strokes: 0, ended: 0, taps: 0, lastLevel: 0, lastVolume: 0, errors: 0 };
+  const counters = {
+    strokes: 0, ended: 0, taps: 0, lastLevel: 0, lastVolume: 0, lastStyle: "", errors: 0,
+  };
 
   function ensureContext() {
     if (audioCtx) return audioCtx;
@@ -165,12 +198,16 @@
     }
   }
 
-  // Play the click once for one pointerdown.  Volume is a whole percentage
-  // (0..100); there is no loop and no repeated tapping while the pointer moves.
-  function playTap(volume) {
+  // Play the selected click once for one pointerdown.  Volume is a whole
+  // percentage (0..100); there is no loop and no repeated tapping while the
+  // pointer moves.
+  function playTap(volume, style) {
+    const key = normalizeDrawSoundStyle(style);
     const level = clamp(volume / 100, 0, 1);
     counters.lastVolume = volume;
     counters.lastLevel = level;
+    counters.lastStyle = key;
+    const buffer = buffers[key];
     if (level <= 0 || !audioCtx || !buffer) return false;
     try {
       const ctx = audioCtx;
@@ -196,22 +233,23 @@
     return true;
   }
 
-  function start(value, volume) {
+  function start(value, volume, style) {
     if (active) end();
     if (!normalizeDrawSound(value)) return false;
+    const key = normalizeDrawSoundStyle(style);
     const vol = normalizeDrawSoundVolume(volume);
     const ctx = ensureContext();
     if (!ctx) return false;
     wakeContext(ctx);
     active = true;
     counters.strokes += 1;
-    if (buffer) {
-      playTap(vol);
+    if (buffers[key]) {
+      playTap(vol, key);
     } else {
       // Normally preloaded; decode on demand once if the preload was not ready.
-      ensureBuffer(ctx).then(
+      ensureBuffer(ctx, key).then(
         (decoded) => {
-          if (decoded) playTap(vol);
+          if (decoded) playTap(vol, key);
         },
         () => { counters.errors += 1; }
       );
@@ -238,22 +276,29 @@
     DRAW_SOUND_VOLUME_MIN,
     DRAW_SOUND_VOLUME_MAX,
     DEFAULT_DRAW_SOUND_VOLUME,
+    DRAW_SOUND_STYLES,
+    DRAW_SOUND_STYLE_KEYS,
+    DEFAULT_DRAW_SOUND_STYLE,
     normalizeDrawSound,
     normalizeDrawSoundVolume,
+    normalizeDrawSoundStyle,
     start,
     end,
     stats() {
+      const loadedStyles = DRAW_SOUND_STYLE_KEYS.filter((key) => !!buffers[key]);
       return {
         supported: !!(window.AudioContext || window.webkitAudioContext),
         context: !!audioCtx,
         state: audioCtx ? audioCtx.state || "" : "",
         active: active ? "on" : "",
-        loaded: !!buffer,
+        loaded: loadedStyles.length === DRAW_SOUND_STYLE_KEYS.length,
+        loadedStyles: loadedStyles,
         taps: counters.taps,
         strokes: counters.strokes,
         ended: counters.ended,
         lastLevel: counters.lastLevel,
         lastVolume: counters.lastVolume,
+        lastStyle: counters.lastStyle,
         errors: counters.errors,
       };
     },

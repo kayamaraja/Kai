@@ -80,6 +80,7 @@ DEFAULT_SETTINGS = {
     "brush_opacity": 100,
     "brush_color": "#ece9f4",
     "draw_sound": False,
+    "draw_sound_style": "soft_wood",
     "draw_sound_volume": 80,
     "auto_update": False,
     "new_limit": 0,
@@ -3009,6 +3010,7 @@ class ApiTests(unittest.TestCase):
             "brush_opacity": 100,
             "brush_color": "#ece9f4",
             "draw_sound": False,
+            "draw_sound_style": "soft_wood",
             "draw_sound_volume": 80,
             "auto_update": False,
             "new_limit": 0,
@@ -3165,6 +3167,17 @@ class ApiTests(unittest.TestCase):
             {"draw_sound": None},
             {"draw_sound": 0},
             {"draw_sound": 1},
+            {"draw_sound_style": "wood"},
+            {"draw_sound_style": "chalk"},
+            {"draw_sound_style": "menu"},
+            {"draw_sound_style": "sleep"},
+            {"draw_sound_style": ""},
+            {"draw_sound_style": "   "},
+            {"draw_sound_style": None},
+            {"draw_sound_style": 0},
+            {"draw_sound_style": True},
+            {"draw_sound_style": ["menu_click"]},
+            {"draw_sound_style": {"style": "menu_click"}},
             {"draw_sound": ["on"]},
             {"draw_sound": {"on": True}},
             {"draw_sound_volume": -1},
@@ -3265,6 +3278,7 @@ class ApiTests(unittest.TestCase):
             ({"draw_sound": "off"}, "Настройка звука рисования принимает только значение «включено» или «выключено»."),
             ({"draw_sound": 1}, "Настройка звука рисования принимает только значение «включено» или «выключено»."),
             ({"draw_sound": None}, "Настройка звука рисования принимает только значение «включено» или «выключено»."),
+            ({"draw_sound_style": "wood"}, "Звук нажатия: выберите значение из списка."),
             ({"draw_sound_volume": -1}, "Громкость звука рисования: целое число от 0 до 100%."),
             ({"draw_sound_volume": 101}, "Громкость звука рисования: целое число от 0 до 100%."),
             ({"draw_sound_volume": "50"}, "Громкость звука рисования: целое число от 0 до 100%."),
@@ -3323,13 +3337,14 @@ class ApiTests(unittest.TestCase):
                 res.get_json()["brush_opacity"],
                 res.get_json()["brush_color"],
                 res.get_json()["draw_sound"],
+                res.get_json()["draw_sound_style"],
                 res.get_json()["draw_sound_volume"],
             ),
-            (False, 100, 0, "pen", 100, 100, "#ece9f4", False, 80),
+            (False, 100, 0, "pen", 100, 100, "#ece9f4", False, "soft_wood", 80),
         )
 
         # Writing zoom, fullscreen size, brush style/size/opacity/colour,
-        # drawing sound and volume and auto-pronounce are validated and persist.
+        # drawing sound, its style and volume and auto-pronounce are validated and persist.
         res = self.client.put(
             "/api/settings",
             json={
@@ -3341,6 +3356,7 @@ class ApiTests(unittest.TestCase):
                 "brush_opacity": 70,
                 "brush_color": "#F2C14E",
                 "draw_sound": True,
+                "draw_sound_style": " Menu_Click ",
                 "draw_sound_volume": 35,
             },
         )
@@ -3355,9 +3371,10 @@ class ApiTests(unittest.TestCase):
                 res.get_json()["brush_opacity"],
                 res.get_json()["brush_color"],
                 res.get_json()["draw_sound"],
+                res.get_json()["draw_sound_style"],
                 res.get_json()["draw_sound_volume"],
             ),
-            (True, 175, 1000, "chalk_soft", 140, 70, "#f2c14e", True, 35),
+            (True, 175, 1000, "chalk_soft", 140, 70, "#f2c14e", True, "menu_click", 35),
         )
         res = self.client.put("/api/settings", json={"write_zoom": 125})
         self.assertEqual(res.status_code, 200)
@@ -3369,6 +3386,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(res.get_json()["brush_opacity"], 70)
         self.assertEqual(res.get_json()["brush_color"], "#f2c14e")
         self.assertIs(res.get_json()["draw_sound"], True)
+        self.assertEqual(res.get_json()["draw_sound_style"], "menu_click")
         self.assertEqual(res.get_json()["draw_sound_volume"], 35)
         for zoom in (100, 125, 150, 175, 200, 225, 250, 275, 300):
             res = self.client.put("/api/settings", json={"write_zoom": zoom})
@@ -3451,6 +3469,19 @@ class ApiTests(unittest.TestCase):
                     res.get_json(),
                     {"error": "Громкость звука рисования: целое число от 0 до 100%."},
                 )
+        # Both bundled clicks are accepted case-insensitively with spaces;
+        # unknown names are rejected and leave the saved style untouched.
+        for style, stored in (("soft_wood", "soft_wood"), ("menu_click", "menu_click"), ("soft_wood", "soft_wood")):
+            with self.subTest(sound_style=style):
+                res = self.client.put("/api/settings", json={"draw_sound_style": f"  {style.upper()}  "})
+                self.assertEqual(res.status_code, 200)
+                self.assertEqual(res.get_json()["draw_sound_style"], stored)
+        for style in ("wood", "chalk", "pencil", "sleep", "menu", "menu_click_2", "", "   "):
+            with self.subTest(bad_sound_style=style):
+                res = self.client.put("/api/settings", json={"draw_sound_style": style})
+                self.assertEqual(res.status_code, 400)
+                self.assertEqual(res.get_json(), {"error": "Звук нажатия: выберите значение из списка."})
+                self.assertEqual(self.client.get("/api/settings").get_json()["draw_sound_style"], "soft_wood")
         res = self.client.put(
             "/api/settings",
             json={
@@ -3462,6 +3493,7 @@ class ApiTests(unittest.TestCase):
                 "brush_opacity": 100,
                 "brush_color": "#ece9f4",
                 "draw_sound": False,
+                "draw_sound_style": "menu_click",
                 "draw_sound_volume": 80,
             },
         )
@@ -3474,6 +3506,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(res.get_json()["brush_opacity"], 100)
         self.assertEqual(res.get_json()["brush_color"], "#ece9f4")
         self.assertIs(res.get_json()["draw_sound"], False)
+        self.assertEqual(res.get_json()["draw_sound_style"], "menu_click")
         self.assertEqual(res.get_json()["draw_sound_volume"], 80)
 
         # Daily limits and the difficult-card threshold are validated and persist.
@@ -3579,6 +3612,7 @@ class ApiTests(unittest.TestCase):
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('brush_opacity', 'abc')")
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('brush_color', 'rainbow')")
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('draw_sound', 'music')")
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('draw_sound_style', 'chalk')")
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('draw_sound_volume', '999')")
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('hotkey_undo_stroke', 'backspace')")
         conn.close()
@@ -3610,6 +3644,7 @@ class ApiTests(unittest.TestCase):
                 "brush_opacity": 100,
                 "brush_color": "#ece9f4",
                 "draw_sound": False,
+                "draw_sound_style": "soft_wood",
                 "draw_sound_volume": 80,
                 "auto_update": False,
                 "new_limit": 0,
@@ -3625,6 +3660,7 @@ class ApiTests(unittest.TestCase):
             conn.close()
         self.assertEqual(raw["brush_color"], "#ece9f4")
         self.assertEqual(raw["draw_sound"], "False")
+        self.assertEqual(raw["draw_sound_style"], "soft_wood")
         self.assertEqual(raw["draw_sound_volume"], "80")
         self.assertEqual(raw["brush_style"], "pen")
         self.assertEqual(raw["brush_size"], "100")
@@ -3637,8 +3673,8 @@ class ApiTests(unittest.TestCase):
              "hotkey_clear_strokes", "hotkey_replay_strokes",
              "card_order", "example_rate", "context_spoiler", "context_spoiler_pinyin",
              "auto_pronounce", "write_zoom", "write_fullscreen_size", "brush_style",
-             "brush_size", "brush_opacity", "brush_color", "draw_sound", "draw_sound_volume",
-             "auto_update", "new_limit", "review_limit", "leech_threshold"},
+             "brush_size", "brush_opacity", "brush_color", "draw_sound", "draw_sound_style",
+             "draw_sound_volume", "auto_update", "new_limit", "review_limit", "leech_threshold"},
         )
         # Legacy/garbled raw values for the spoilers fall back to "off".
         conn = sqlite3.connect(self.db_path)
@@ -5278,10 +5314,13 @@ class ApiTests(unittest.TestCase):
         self.assertIn("hotkeyFor(\"hotkey_undo_stroke\", \"z\")", train_js)
 
     def test_draw_sound_is_one_bundled_wood_click_toggled_on_off(self):
-        # One bundled tap ("UI Click Soft Wood V04" by zenosounds, CC BY 4.0)
-        # played once on pointerdown; Settings offers an off-by-default switch
-        # and a 0..100 % volume control.
+        # Two bundled taps played once on pointerdown: a soft wood click
+        # ("UI Click Soft Wood V04" by zenosounds, CC BY 4.0) and a menu button
+        # click ("Videogame Menu BUTTON CLICK" by Christopherderp, CC0 1.0);
+        # Settings offers an off-by-default switch, a sound chooser and a
+        # 0..100 % volume control.
         self.assertIs(DEFAULT_SETTINGS["draw_sound"], False)
+        self.assertEqual(DEFAULT_SETTINGS["draw_sound_style"], "soft_wood")
         self.assertEqual(DEFAULT_SETTINGS["draw_sound_volume"], 80)
         html = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
         self.assertIn('<script src="/static/js/sound.js"></script>', html)
@@ -5295,58 +5334,82 @@ class ApiTests(unittest.TestCase):
         self.assertIn("const DRAW_SOUND_VOLUME_MIN = 0;", sound_js)
         self.assertIn("const DRAW_SOUND_VOLUME_MAX = 100;", sound_js)
         self.assertIn("const DEFAULT_DRAW_SOUND_VOLUME = 80;", sound_js)
-        self.assertIn('const SOUND_FILE = "/static/audio/sounds/soft-wood-tap.wav";', sound_js)
+        self.assertIn('file: "/static/audio/sounds/soft-wood-tap.wav"', sound_js)
+        self.assertIn('file: "/static/audio/sounds/menu-button-click.wav"', sound_js)
+        self.assertIn("const DRAW_SOUND_STYLES = {", sound_js)
+        self.assertIn('const DEFAULT_DRAW_SOUND_STYLE = "soft_wood";', sound_js)
         self.assertIn("AudioContext", sound_js)
         self.assertIn("window.KaiSound", sound_js)
         self.assertIn("CC BY 4.0", sound_js)
+        self.assertIn("CC0 1.0", sound_js)
         self.assertIn("function normalizeDrawSoundVolume", sound_js)
+        self.assertIn("function normalizeDrawSoundStyle", sound_js)
+        self.assertIn("function playTap(volume, style)", sound_js)
         for retired in (
             "chalk", "pencil", "DRAW_SOUNDS", "drawSoundByKey", "Кисть по бумаге",
             "function move", "TAP_INTERVAL", "setInterval", "drawSoundMove",
         ):
             self.assertNotIn(retired, sound_js)
-        wav = self.client.get("/static/audio/sounds/soft-wood-tap.wav")
-        self.assertEqual(wav.status_code, 200)
-        wav_bytes = wav.get_data()
-        wav.close()
-        self.assertTrue(wav_bytes.startswith(b"RIFF"))
-        self.assertEqual(wav_bytes[8:12], b"WAVE")
-        self.assertLess(len(wav_bytes), 20000)
+        for wav_name in ("soft-wood-tap.wav", "menu-button-click.wav"):
+            with self.subTest(wav=wav_name):
+                wav = self.client.get("/static/audio/sounds/" + wav_name)
+                self.assertEqual(wav.status_code, 200)
+                wav_bytes = wav.get_data()
+                wav.close()
+                self.assertTrue(wav_bytes.startswith(b"RIFF"))
+                self.assertEqual(wav_bytes[8:12], b"WAVE")
+                self.assertLess(len(wav_bytes), 20000)
         self.assertEqual(
             sorted(p.name for p in (ROOT / "static" / "audio" / "sounds").iterdir()),
-            ["CREDITS.txt", "soft-wood-tap.wav"],
+            ["CREDITS.txt", "menu-button-click.wav", "soft-wood-tap.wav"],
         )
         credits = (ROOT / "static" / "audio" / "sounds" / "CREDITS.txt").read_text(encoding="utf-8")
         self.assertIn("UI Click Soft Wood V04", credits)
         self.assertIn("zenosounds", credits)
         self.assertIn("https://freesound.org/people/zenosounds/sounds/885316/", credits)
         self.assertIn("CC BY 4.0", credits)
+        self.assertIn("Videogame Menu BUTTON CLICK", credits)
+        self.assertIn("Christopherderp", credits)
+        self.assertIn("https://freesound.org/people/Christopherderp/sounds/342200/", credits)
+        self.assertIn("CC0 1.0", credits)
         settings_js = (ROOT / "static" / "js" / "settings.js").read_text(encoding="utf-8")
         self.assertIn('id="set-draw-sound"', settings_js)
         self.assertIn('id="set-draw-sound" class="switch-input" type="checkbox" role="switch" aria-label="Звук рисования"', settings_js)
         self.assertIn('id="draw-sound-hint"', settings_js)
-        self.assertIn("Короткий деревянный клик при нажатии на клетку", settings_js)
+        self.assertIn("Короткий щелчок при нажатии на клетку", settings_js)
+        self.assertIn('id="set-draw-sound-style"', settings_js)
+        self.assertIn('id="draw-sound-style-hint"', settings_js)
+        self.assertIn("const drawSoundOptions = HD.DRAW_SOUND_STYLES.map", settings_js)
+        self.assertIn('aria-label="Звук нажатия при рисовании"', settings_js)
         self.assertIn('id="set-draw-sound-volume"', settings_js)
         self.assertIn('id="set-draw-sound-volume-num"', settings_js)
         self.assertIn("Громкость звука рисования", settings_js)
         self.assertIn("pending.draw_sound = !!drawSoundToggle.checked;", settings_js)
         self.assertIn("draw_sound: pending.draw_sound === true,", settings_js)
+        self.assertIn("draw_sound_style: pending.draw_sound_style,", settings_js)
         self.assertIn("draw_sound_volume: pending.draw_sound_volume,", settings_js)
         self.assertIn("pending.draw_sound = DEFAULTS.draw_sound;", settings_js)
+        self.assertIn("pending.draw_sound_style = DEFAULTS.draw_sound_style;", settings_js)
         self.assertIn("pending.draw_sound_volume = DEFAULTS.draw_sound_volume;", settings_js)
         self.assertIn("pending.draw_sound = HD.normalizeDrawSound(res.draw_sound);", settings_js)
+        self.assertIn("pending.draw_sound_style = HD.normalizeDrawSoundStyle(res.draw_sound_style);", settings_js)
         self.assertIn("pending.draw_sound_volume = HD.normalizeDrawSoundVolume(res.draw_sound_volume);", settings_js)
-        for retired in ("DRAW_SOUNDS", "drawSoundByKey", "drawSoundOptions", "<select id=\"set-draw-sound\""):
+        self.assertIn('const next = HD.normalizeDrawSoundStyle(drawSoundStyleSelect.value);', settings_js)
+        for retired in ("DRAW_SOUNDS", "drawSoundByKey", "<select id=\"set-draw-sound\""):
             self.assertNotIn(retired, settings_js)
         train_js = (ROOT / "static" / "js" / "train.js").read_text(encoding="utf-8")
         self.assertIn("sound: HD.normalizeDrawSound(settings.draw_sound)", train_js)
+        self.assertIn("soundStyle: HD.normalizeDrawSoundStyle(settings.draw_sound_style)", train_js)
         self.assertIn("soundVolume: HD.normalizeDrawSoundVolume(settings.draw_sound_volume)", train_js)
-        self.assertIn("HD.drawSoundStart(brush.sound, brush.soundVolume)", train_js)
+        self.assertIn("HD.drawSoundStart(brush.sound, brush.soundVolume, brush.soundStyle)", train_js)
         self.assertIn("HD.drawSoundEnd(soundKey)", train_js)
         self.assertNotIn("HD.drawSoundMove", train_js)
         core_js = (ROOT / "static" / "js" / "core.js").read_text(encoding="utf-8")
         self.assertIn("DEFAULT_DRAW_SOUND", core_js)
         self.assertIn("DEFAULT_DRAW_SOUND_VOLUME", core_js)
+        self.assertIn("DEFAULT_DRAW_SOUND_STYLE", core_js)
+        self.assertIn("DRAW_SOUND_STYLES", core_js)
+        self.assertIn("normalizeDrawSoundStyle, drawSoundStyleByKey", core_js)
         self.assertIn("normalizeDrawSoundVolume, drawSoundStart, drawSoundEnd", core_js)
         self.assertNotIn("drawSoundMove", core_js)
         self.assertNotIn("DRAW_SOUNDS", core_js)
@@ -5421,6 +5484,46 @@ class ApiTests(unittest.TestCase):
             for stored, expected in ((" 0 ", 0), ("55", 55), ("100", 100), ("101", 80), ("x", 80)):
                 conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('draw_sound_volume', ?)", (stored,))
                 self.assertEqual(load_settings(conn)["draw_sound_volume"], expected)
+        finally:
+            conn.close()
+        # Sound style is a named bundled click; known names round-trip
+        # case-insensitively and legacy/unknown names fall back to soft_wood.
+        for stored, expected in (
+            ("soft_wood", "soft_wood"),
+            ("menu_click", "menu_click"),
+            (" Menu_Click ", "menu_click"),
+            ("SOFT_WOOD", "soft_wood"),
+            ("wood", "soft_wood"),
+            ("chalk", "soft_wood"),
+            ("sleep", "soft_wood"),
+            ("", "soft_wood"),
+        ):
+            with self.subTest(stored_style=stored):
+                conn = sqlite3.connect(self.db_path)
+                with conn:
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('draw_sound_style', ?)", (stored,))
+                conn.close()
+                app2 = create_app(db_path=self.db_path)
+                client2 = app2.test_client()
+                self.assertEqual(client2.get("/api/settings").get_json()["draw_sound_style"], expected)
+                conn = sqlite3.connect(self.db_path)
+                try:
+                    raw = conn.execute("SELECT value FROM settings WHERE key = 'draw_sound_style'").fetchone()[0]
+                finally:
+                    conn.close()
+                self.assertEqual(raw, expected)
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        try:
+            for stored, expected in (
+                (" soft_wood ", "soft_wood"),
+                ("menu_click", "menu_click"),
+                (" MENU_CLICK ", "menu_click"),
+                ("wood", "soft_wood"),
+                ("junk", "soft_wood"),
+            ):
+                conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('draw_sound_style', ?)", (stored,))
+                self.assertEqual(load_settings(conn)["draw_sound_style"], expected)
         finally:
             conn.close()
 
@@ -5679,6 +5782,7 @@ class ApiTests(unittest.TestCase):
                 "brush_size": 165,
                 "brush_opacity": 80,
                 "draw_sound": False,
+                "draw_sound_style": "menu_click",
                 "draw_sound_volume": 35,
             },
         )
@@ -5723,6 +5827,7 @@ class ApiTests(unittest.TestCase):
                 "brush_opacity": 80,
                 "brush_color": "#ece9f4",
                 "draw_sound": False,
+                "draw_sound_style": "menu_click",
                 "draw_sound_volume": 35,
                 "auto_update": False,
                 "new_limit": 0,

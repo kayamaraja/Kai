@@ -1,5 +1,5 @@
-Drawing sound for Kai
-=====================
+Drawing sounds for Kai
+=======================
 
 soft-wood-tap.wav
 "UI Click Soft Wood V04" by zenosounds
@@ -10,3 +10,14 @@ https://creativecommons.org/licenses/by/4.0/
 Changes for Kai: the 185 ms recording was trimmed to the 114 ms click, the
 stereo channels were summed to mono, the peak level was normalised and short
 fade-in/fade-out ramps were added.
+
+menu-button-click.wav
+"Videogame Menu BUTTON CLICK" by Christopherderp
+https://freesound.org/people/Christopherderp/sounds/342200/
+License: Creative Commons 0 (CC0 1.0)
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Changes for Kai: made from the Freesound HQ MP3 preview; the 13 ms MP3
+lead-in was trimmed to the 127 ms click, the stereo channels were averaged to
+mono, the peak level was normalised and short fade-in/fade-out ramps were
+added.

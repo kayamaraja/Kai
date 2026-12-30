@@ -1058,6 +1058,7 @@
       size: HD.normalizeBrushSize(settings.brush_size),
       opacity: HD.normalizeBrushOpacity(settings.brush_opacity),
       sound: HD.normalizeDrawSound(settings.draw_sound),
+      soundStyle: HD.normalizeDrawSoundStyle(settings.draw_sound_style),
       soundVolume: HD.normalizeDrawSoundVolume(settings.draw_sound_volume),
     };
   }
@@ -1253,7 +1254,7 @@
       } else {
         active.renderer = startDabLive(active.points, brush);
       }
-      HD.drawSoundStart(brush.sound, brush.soundVolume);
+      HD.drawSoundStart(brush.sound, brush.soundVolume, brush.soundStyle);
     });
 
     canvas.addEventListener("pointermove", (event) => {

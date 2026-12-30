@@ -53,8 +53,11 @@ BRUSH_OPACITY_MIN = 1
 BRUSH_OPACITY_MAX = 100
 DEFAULT_BRUSH_OPACITY = 100
 DEFAULT_BRUSH_COLOR = "#ece9f4"
-# Drawing sound: one soft wood click (static/audio/sounds/soft-wood-tap.wav)
-# played once on pointerdown. Off by default; volume is 0..100 %.
+# Drawing sounds bundled in static/audio/sounds/ (sound.js maps each key to
+# its WAV file): one short click played once on pointerdown. Off by default;
+# volume is 0..100 %.
+DRAW_SOUND_STYLES = ("soft_wood", "menu_click")
+DEFAULT_DRAW_SOUND_STYLE = "soft_wood"
 DEFAULT_DRAW_SOUND = False
 DRAW_SOUND_VOLUME_MIN = 0
 DRAW_SOUND_VOLUME_MAX = 100
@@ -121,6 +124,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "brush_opacity": DEFAULT_BRUSH_OPACITY,
     "brush_color": DEFAULT_BRUSH_COLOR,
     "draw_sound": DEFAULT_DRAW_SOUND,
+    "draw_sound_style": DEFAULT_DRAW_SOUND_STYLE,
     "draw_sound_volume": DEFAULT_DRAW_SOUND_VOLUME,
     "auto_update": False,
     "new_limit": 0,
@@ -200,6 +204,15 @@ def normalize_draw_sound(value: Any) -> bool:
         if raw in ("false", "0", "no"):
             return False
     return DEFAULT_DRAW_SOUND
+
+
+def normalize_draw_sound_style(value: Any) -> str:
+    """Return a bundled drawing-sound variant; unknown values become the default."""
+    if isinstance(value, str):
+        raw = value.strip().lower()
+        if raw in DRAW_SOUND_STYLES:
+            return raw
+    return DEFAULT_DRAW_SOUND_STYLE
 
 
 def parse_stored_int(value: Any, minimum: int, maximum: int, default: int) -> int:
@@ -295,6 +308,9 @@ def load_settings(conn: sqlite3.Connection) -> dict[str, Any]:
     if brush_color is None:
         brush_color = DEFAULT_SETTINGS["brush_color"]
     draw_sound = normalize_draw_sound(raw.get("draw_sound", DEFAULT_SETTINGS["draw_sound"]))
+    draw_sound_style = normalize_draw_sound_style(
+        raw.get("draw_sound_style", DEFAULT_SETTINGS["draw_sound_style"])
+    )
     draw_sound_volume = parse_stored_int(
         raw.get("draw_sound_volume", DEFAULT_SETTINGS["draw_sound_volume"]),
         DRAW_SOUND_VOLUME_MIN,
@@ -363,6 +379,7 @@ def load_settings(conn: sqlite3.Connection) -> dict[str, Any]:
         "brush_opacity": brush_opacity,
         "brush_color": brush_color,
         "draw_sound": draw_sound,
+        "draw_sound_style": draw_sound_style,
         "draw_sound_volume": draw_sound_volume,
         "auto_update": auto_update,
         "new_limit": new_limit,

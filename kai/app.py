@@ -85,7 +85,9 @@ from .settings_store import (
     DEFAULT_BRUSH_COLOR,
     DEFAULT_BRUSH_STYLE,
     DEFAULT_DRAW_SOUND,
+    DEFAULT_DRAW_SOUND_STYLE,
     DEFAULT_DRAW_SOUND_VOLUME,
+    DRAW_SOUND_STYLES,
     DRAW_SOUND_VOLUME_MAX,
     DRAW_SOUND_VOLUME_MIN,
     canonical_hotkey,
@@ -93,6 +95,7 @@ from .settings_store import (
     normalize_brush_color,
     normalize_brush_style,
     normalize_draw_sound,
+    normalize_draw_sound_style,
     parse_hex_color,
     parse_int_setting,
     parse_stored_int,
@@ -640,6 +643,14 @@ def init_db(db_path: str | Path) -> None:
             conn.execute(
                 "UPDATE settings SET value = ? WHERE key = 'draw_sound'",
                 (str(migrated_sound),),
+            )
+            row = conn.execute("SELECT value FROM settings WHERE key = 'draw_sound_style'").fetchone()
+            migrated_sound_style = (
+                normalize_draw_sound_style(row["value"]) if row is not None else DEFAULT_DRAW_SOUND_STYLE
+            )
+            conn.execute(
+                "UPDATE settings SET value = ? WHERE key = 'draw_sound_style'",
+                (migrated_sound_style,),
             )
             for int_key, low, high, fallback in (
                 ("brush_size", BRUSH_SIZE_MIN, BRUSH_SIZE_MAX, DEFAULT_BRUSH_SIZE),
@@ -2760,6 +2771,13 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                 return jsonify({"error": "Настройка звука рисования принимает только значение «включено» или «выключено»."}), 400
             draw_sound = value
 
+        draw_sound_style = current["draw_sound_style"]
+        if "draw_sound_style" in data:
+            value = data["draw_sound_style"]
+            if not isinstance(value, str) or value.strip().lower() not in DRAW_SOUND_STYLES:
+                return jsonify({"error": "Звук нажатия: выберите значение из списка."}), 400
+            draw_sound_style = value.strip().lower()
+
         draw_sound_volume = current["draw_sound_volume"]
         if "draw_sound_volume" in data:
             value = parse_int_setting(data["draw_sound_volume"], DRAW_SOUND_VOLUME_MIN, DRAW_SOUND_VOLUME_MAX)
@@ -2812,6 +2830,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             save_setting(conn, "brush_opacity", brush_opacity)
             save_setting(conn, "brush_color", brush_color)
             save_setting(conn, "draw_sound", draw_sound)
+            save_setting(conn, "draw_sound_style", draw_sound_style)
             save_setting(conn, "draw_sound_volume", draw_sound_volume)
             save_setting(conn, "auto_update", auto_update)
             save_setting(conn, "new_limit", new_limit)
