@@ -613,8 +613,9 @@ def init_db(db_path: str | Path) -> None:
                 "UPDATE settings SET value = ? WHERE key = 'brush_color'",
                 (migrated or DEFAULT_BRUSH_COLOR,),
             )
-            # Kai 1.4.2 retired the "standard" brush style: it becomes the
-            # new default "pen" (unknown values fall back to it too).
+            # Only the pressure-sensitive "pen" remains.  Retired styles from
+            # earlier versions ("standard" and the extra 1.4.2 styles) and
+            # any invalid value are migrated to it and persisted.
             row = conn.execute("SELECT value FROM settings WHERE key = 'brush_style'").fetchone()
             migrated_style = normalize_brush_style(row["value"]) if row is not None else DEFAULT_BRUSH_STYLE
             conn.execute(
@@ -2682,7 +2683,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         if "brush_style" in data:
             value = data["brush_style"]
             if not isinstance(value, str) or value.strip().lower() not in ALLOWED_BRUSH_STYLES:
-                return jsonify({"error": "Выберите стиль кисти из списка."}), 400
+                return jsonify({"error": "Доступен только стиль кисти «Перо»."}), 400
             brush_style = value.strip().lower()
 
         brush_color = current["brush_color"]

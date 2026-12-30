@@ -1037,7 +1037,7 @@
   function brushSettings() {
     const settings = HD.state.settings || {};
     return {
-      style: HD.brushStyleByKey(settings.brush_style).key,
+      style: HD.DEFAULT_BRUSH_STYLE,
       color: HD.brushColorByKey(settings.brush_color).hex,
     };
   }

@@ -51,6 +51,7 @@ from kai.pinyin_utils import (  # noqa: E402
     numeric_pinyin_to_marks,
     pinyin_plain,
 )
+from kai.settings_store import load_settings  # noqa: E402
 from kai.srs import AGAIN, GOOD, apply_review, format_interval, preview  # noqa: E402
 
 DAY_MS = 86_400_000
@@ -3097,7 +3098,14 @@ class ApiTests(unittest.TestCase):
             {"brush_style": "fountain"},
             {"brush_style": "standard"},
             {"brush_style": "ordinary"},
+            {"brush_style": "pencil"},
+            {"brush_style": "marker"},
+            {"brush_style": "brush"},
+            {"brush_style": "calligraphy"},
+            {"brush_style": "airbrush"},
+            {"brush_style": "watercolor"},
             {"brush_style": ""},
+            {"brush_style": "   "},
             {"brush_style": None},
             {"brush_style": 5},
             {"brush_style": ["pen"]},
@@ -3186,8 +3194,11 @@ class ApiTests(unittest.TestCase):
                 {"write_fullscreen_size": 900},
                 "Размер поля на весь экран: выберите значение из списка.",
             ),
-            ({"brush_style": "fountain"}, "Выберите стиль кисти из списка."),
-            ({"brush_style": "standard"}, "Выберите стиль кисти из списка."),
+            ({"brush_style": "fountain"}, "Доступен только стиль кисти «Перо»."),
+            ({"brush_style": "standard"}, "Доступен только стиль кисти «Перо»."),
+            ({"brush_style": "calligraphy"}, "Доступен только стиль кисти «Перо»."),
+            ({"brush_style": "watercolor"}, "Доступен только стиль кисти «Перо»."),
+            ({"brush_style": "airbrush"}, "Доступен только стиль кисти «Перо»."),
             ({"brush_color": "black"}, "Цвет кисти: укажите цвет в формате #RRGGBB."),
             ({"brush_color": "gold"}, "Цвет кисти: укажите цвет в формате #RRGGBB."),
             ({"new_limit": -1}, "Лимит новых карточек: целое число от 0 до 9999 (0 — без ограничения)."),
@@ -3246,14 +3257,14 @@ class ApiTests(unittest.TestCase):
             (False, 100, 0, "pen", "#ece9f4"),
         )
 
-        # Writing zoom, fullscreen size, brush style/colour and auto-pronounce are validated and persist.
+        # Writing zoom, fullscreen size, brush colour and auto-pronounce are validated and persist.
         res = self.client.put(
             "/api/settings",
             json={
                 "auto_pronounce": True,
                 "write_zoom": 175,
                 "write_fullscreen_size": 1000,
-                "brush_style": "Calligraphy",
+                "brush_style": " Pen ",
                 "brush_color": "#F2C14E",
             },
         )
@@ -3266,14 +3277,14 @@ class ApiTests(unittest.TestCase):
                 res.get_json()["brush_style"],
                 res.get_json()["brush_color"],
             ),
-            (True, 175, 1000, "calligraphy", "#f2c14e"),
+            (True, 175, 1000, "pen", "#f2c14e"),
         )
         res = self.client.put("/api/settings", json={"write_zoom": 125})
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.get_json()["write_zoom"], 125)
         self.assertTrue(res.get_json()["auto_pronounce"])
         self.assertEqual(res.get_json()["write_fullscreen_size"], 1000)
-        self.assertEqual(res.get_json()["brush_style"], "calligraphy")
+        self.assertEqual(res.get_json()["brush_style"], "pen")
         self.assertEqual(res.get_json()["brush_color"], "#f2c14e")
         for zoom in (100, 125, 150, 175, 200, 225, 250, 275, 300):
             res = self.client.put("/api/settings", json={"write_zoom": zoom})
@@ -3283,15 +3294,22 @@ class ApiTests(unittest.TestCase):
             res = self.client.put("/api/settings", json={"write_fullscreen_size": size})
             self.assertEqual(res.status_code, 200)
             self.assertEqual(res.get_json()["write_fullscreen_size"], size)
-        for style in ("pen", "pencil", "marker", "brush", "calligraphy", "airbrush", "watercolor"):
+        for style in ("pen", "PEN", " Pen ", "  pen  "):
             res = self.client.put("/api/settings", json={"brush_style": style})
             self.assertEqual(res.status_code, 200)
-            self.assertEqual(res.get_json()["brush_style"], style)
-        # The retired "standard" style is rejected by the API (no longer in
-        # the list): clients pick one of the seven current styles instead.
-        res = self.client.put("/api/settings", json={"brush_style": "standard"})
-        self.assertEqual(res.status_code, 400)
-        self.assertEqual(res.get_json(), {"error": "Выберите стиль кисти из списка."})
+            self.assertEqual(res.get_json()["brush_style"], "pen")
+        # Only the pen remains: every retired or unknown style is rejected by
+        # the API and leaves the saved settings untouched.
+        for style in (
+            "standard", "ordinary", "ink", "fountain", "pencil", "marker",
+            "brush", "calligraphy", "airbrush", "watercolor", "Calligraphy",
+            "Watercolor", "", "   ",
+        ):
+            with self.subTest(retired_style=style):
+                res = self.client.put("/api/settings", json={"brush_style": style})
+                self.assertEqual(res.status_code, 400)
+                self.assertEqual(res.get_json(), {"error": "Доступен только стиль кисти «Перо»."})
+                self.assertEqual(self.client.get("/api/settings").get_json()["brush_style"], "pen")
         for color, stored in (
             ("#ece9f4", "#ece9f4"),
             ("#FFFFFF", "#ffffff"),
@@ -3525,22 +3543,17 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.get_json()["brush_color"], "#a1b2c3")
 
-    def test_legacy_standard_brush_style_is_migrated_to_pen(self):
-        # Kai <= 1.4.1 saved "standard" as the default brush style. On load it
-        # is migrated to the new default "pen" and persisted, so the old
-        # style never lingers in the database. Current styles stay untouched.
-        for legacy, expected in (
-            ("standard", "pen"),
-            ("STANDARD", "pen"),
-            ("  standard  ", "pen"),
-            ("ink", "pen"),
-            ("calligraphy", "calligraphy"),
-            ("brush", "brush"),
-            ("marker", "marker"),
-            ("pencil", "pencil"),
-            ("airbrush", "airbrush"),
-            ("watercolor", "watercolor"),
-            ("pen", "pen"),
+    def test_retired_brush_styles_are_migrated_to_pen(self):
+        # Kai <= 1.4.1 saved "standard", Kai 1.4.2 briefly saved six extra
+        # styles, and older databases may hold invalid text.  The pen is now
+        # the only brush: every saved value migrates to "pen" on load and is
+        # persisted, so no retired style lingers in the database.
+        for legacy in (
+            "standard", "STANDARD", "  standard  ", "ink", "fountain",
+            "pencil", "Pencil", "marker", "brush", "calligraphy",
+            "Calligraphy", "  calligraphy  ", "airbrush", "watercolor",
+            "Watercolor", "", "   ", "рen", "перо", "pen\n",
+            "pen", " PEN ", "  Pen  ",
         ):
             with self.subTest(legacy=legacy):
                 conn = sqlite3.connect(self.db_path)
@@ -3549,13 +3562,23 @@ class ApiTests(unittest.TestCase):
                 conn.close()
                 app2 = create_app(db_path=self.db_path)
                 client2 = app2.test_client()
-                self.assertEqual(client2.get("/api/settings").get_json()["brush_style"], expected)
+                self.assertEqual(client2.get("/api/settings").get_json()["brush_style"], "pen")
                 conn = sqlite3.connect(self.db_path)
                 try:
                     raw = conn.execute("SELECT value FROM settings WHERE key = 'brush_style'").fetchone()[0]
                 finally:
                     conn.close()
-                self.assertEqual(raw, expected)
+                self.assertEqual(raw, "pen")
+        # load_settings itself normalizes any retired value even when called
+        # without init_db (for example on a database opened directly).
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        try:
+            with conn:
+                conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('brush_style', 'watercolor')")
+            self.assertEqual(load_settings(conn)["brush_style"], "pen")
+        finally:
+            conn.close()
 
     def test_legacy_audio_hotkeys_pick_free_keys_around_saved_ones(self):
         # Older databases had no word/sentence audio keys, and a rating key
@@ -4910,6 +4933,26 @@ class ApiTests(unittest.TestCase):
         self.assertNotIn("HanziDraw", html)
         self.assertNotIn("new_per_day", html)
         self.assertNotIn("plan-list", html)
+
+    def test_brush_engine_and_settings_offer_only_pen(self):
+        brush_js = (ROOT / "static" / "js" / "brush.js").read_text(encoding="utf-8")
+        # One brush only: the pen.  No procedural styles, textures or random
+        # sources remain in the engine.
+        for retired in ("pencil", "marker", "calligraphy", "airbrush", "watercolor", "Math.random"):
+            self.assertNotIn(retired, brush_js, retired)
+        self.assertIn('{ key: "pen", label: "Перо"', brush_js)
+        self.assertIn('const DEFAULT_BRUSH_STYLE = "pen";', brush_js)
+        self.assertIn("PerfectFreehand", brush_js)
+        # Settings has no style selector; the colour picker and pen preview stay.
+        settings_js = (ROOT / "static" / "js" / "settings.js").read_text(encoding="utf-8")
+        self.assertNotIn("set-brush-style", settings_js)
+        self.assertNotIn("Стиль кисти", settings_js)
+        self.assertIn('id="brush-preview"', settings_js)
+        self.assertIn('brush_style: HD.DEFAULT_BRUSH_STYLE', settings_js)
+        # Training always asks the engine for the pen and only picks a colour.
+        train_js = (ROOT / "static" / "js" / "train.js").read_text(encoding="utf-8")
+        self.assertIn("style: HD.DEFAULT_BRUSH_STYLE", train_js)
+        self.assertNotIn("settings.brush_style", train_js)
 
     def test_android_bottom_navigation_styles(self):
         css = (ROOT / "static" / "css" / "style.css").read_text(encoding="utf-8")

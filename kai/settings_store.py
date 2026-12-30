@@ -30,13 +30,11 @@ ALLOWED_EXAMPLE_RATES = (0.5, 0.75, 1.0)
 ALLOWED_CARD_ORDERS = ("random", "forward", "reverse")
 ALLOWED_WRITE_ZOOMS = (100, 125, 150, 175, 200, 225, 250, 275, 300)
 ALLOWED_WRITE_FULLSCREEN_SIZES = (0, 800, 1000, 1200, 1400, 1600)
-# Kai 1.4.2 replaced the old "standard" style with "pen" (now the default)
-# and reworked the rest into distinct drawing mechanisms; the order here is
-# the order shown in Settings.
-ALLOWED_BRUSH_STYLES = ("pen", "pencil", "marker", "brush", "calligraphy", "airbrush", "watercolor")
+# Only the pressure-sensitive "pen" remains.  Brush styles tried in earlier
+# versions ("standard" up to 1.4.1 and six extra styles in 1.4.2) and invalid
+# values are migrated to it on load and persisted by init_db.
+ALLOWED_BRUSH_STYLES = ("pen",)
 DEFAULT_BRUSH_STYLE = "pen"
-# Retired keys from older versions are migrated to the new default.
-LEGACY_BRUSH_STYLES = {"standard": "pen"}
 DEFAULT_BRUSH_COLOR = "#ece9f4"
 # Fixed palette keys from Kai 1.4.0 are migrated to hex colours on load.
 LEGACY_BRUSH_COLORS = {
@@ -151,10 +149,9 @@ def parse_hex_color(value: Any) -> str | None:
 
 
 def normalize_brush_style(value: Any) -> str:
-    """Return a supported brush style, migrating retired keys to the default."""
+    """Return the only supported brush style; retired and invalid values become pen."""
     if isinstance(value, str):
         raw = value.strip().lower()
-        raw = LEGACY_BRUSH_STYLES.get(raw, raw)
         if raw in ALLOWED_BRUSH_STYLES:
             return raw
     return DEFAULT_BRUSH_STYLE

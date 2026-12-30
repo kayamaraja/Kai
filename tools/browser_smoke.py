@@ -30,11 +30,9 @@ Drives the real UI in headless Microsoft Edge through Playwright:
     fullscreen drawing field (button toggles, Escape leaves on desktop, word
     prompt shown only in fullscreen; the cells fill the viewport as a grid and
     can be pinned to an exact size in Settings), drawing zoom moved to Settings
-    («Письмо», 100–300%), seven brush styles with distinct drawing mechanisms
-    (pen by default — vendored perfect-freehand ink, grainy graphite pencil,
-    flat translucent marker, dry-brush ink streaks, broad-edge calligraphy nib,
-    soft airbrush mist, layered watercolour wash) with deterministic textures,
-    four base brush colours plus a free colour palette with a live preview,
+    («Письмо», 100–300%), a single pressure-sensitive pen (vendored
+    perfect-freehand ink, the only brush), four base brush colours plus a free
+    colour palette with a live pen preview,
   * auto-pronounce setting (off by default): revealing the answer plays the
     word once immediately, the next card's front stays silent,
   * rating undo: Ctrl+Z (and the legacy plain Z while it stays the default and
@@ -3911,11 +3909,17 @@ def run_flow(page, state):
         "масштаб клеток (от 100% до 300%)" in help_text
         and "размер клеток в полноэкранном режиме (по размеру экрана или 800–1600 px)" in help_text
         and "выбираются в «настройках» в разделе «письмо» и сразу применяются к тренировке" in help_text
-        and "стиль кисти (перо, карандаш, маркер, кисть, каллиграфия, аэрограф, акварель; по умолчанию — перо) и её цвет" in help_text
+        and "там же выбирается цвет кисти" in help_text
         and "один из четырёх базовых или любой свой через палитру" in help_text
+        and "иероглифы рисуются пером" in help_text
         and "кнопка с иконкой разворачивания открывает поле для письма на весь экран" in help_text
         and "клетки максимально увеличиваются под размер экрана" in help_text,
-        "help documents Writing zoom (to 300%), fullscreen size, brush styles/colours and the maximized fullscreen field",
+        "help documents Writing zoom (to 300%), fullscreen size, pen colour choices and the maximized fullscreen field",
+    )
+    check(
+        "стиль кисти" not in help_text
+        and all(word not in help_text for word in ("карандаш", "маркер", "каллиграф", "аэрограф", "акварел")),
+        "help no longer mentions the removed brush styles",
     )
     check(
         "автоматически озвучивать слово после показа ответа" in help_text
@@ -8990,7 +8994,10 @@ def focus_android(page, state):
         and "кнопка «назад» возвращает на предыдущий шаг" in help_text
         and "кнопка с иконкой разворачивания открывает поле для письма на весь экран" in help_text
         and "масштаб клеток (от 100% до 300%)" in help_text
+        and "там же выбирается цвет кисти" in help_text
         and "четырёх базовых или любой свой через палитру" in help_text
+        and "иероглифы рисуются пером" in help_text
+        and "стиль кисти" not in help_text
         and "размер клеток в полноэкранном режиме (по размеру экрана или 800–1600 px)" in help_text
         and "загружаются только изменения между установленной и новой версией apk" in help_text
         and "кнопка с иконкой динамика" in help_text,
@@ -9125,7 +9132,10 @@ def focus_android(page, state):
                 writingHeading: headings.includes('Письмо'),
                 writeZoom: !!document.querySelector('#set-write-zoom'),
                 writeFullscreenSize: !!document.querySelector('#set-write-fullscreen-size'),
-                brushStyle: !!document.querySelector('#set-brush-style'),
+                brushStyleSelects: document.querySelectorAll('#set-brush-style').length,
+                brushStyleLabels: Array.from(document.querySelectorAll('#settings-form .setting-label'))
+                    .filter(el => el.textContent.includes('Стиль кисти')).length,
+                brushPreview: !!document.querySelector('#brush-preview'),
                 brushSwatches: document.querySelectorAll('#brush-swatches [data-brush-color]').length,
                 brushCustom: !!document.querySelector('#set-brush-color-custom'),
             };
@@ -9135,9 +9145,10 @@ def focus_android(page, state):
         settings_android["hotkeyFields"] == 0 and not settings_android["hotkeyText"]
         and settings_android["autoPronounce"] and settings_android["writingHeading"]
         and settings_android["writeZoom"] and settings_android["writeFullscreenSize"]
-        and settings_android["brushStyle"] and settings_android["brushCustom"]
+        and settings_android["brushStyleSelects"] == 0 and settings_android["brushStyleLabels"] == 0
+        and settings_android["brushPreview"] and settings_android["brushCustom"]
         and settings_android["brushSwatches"] == 4,
-        "focus[android]: Settings has no hotkey section on Android but keeps Writing, fullscreen size, 4 preset colours + palette and auto-pronounce",
+        "focus[android]: Settings has no hotkey section or style selector on Android but keeps Writing, fullscreen size, pen preview, 4 preset colours + palette and auto-pronounce",
         settings_android,
     )
     check(
@@ -9582,9 +9593,9 @@ def focus_writing(page, state):
         "focus[writing]: Escape leaves fullscreen, hides the fullscreen word and restores 512px canvases",
         zoom_esc,
     )
-    # Zoom and brush live in Settings now: 150% enlarges the drawing cells and
-    # calligraphy + gold paints the stored strokes with the chosen ink colour.
-    api("/api/settings", "PUT", {"write_zoom": 150, "brush_style": "calligraphy", "brush_color": "#f2c14e"})
+    # Zoom and pen colour live in Settings now: 150% enlarges the drawing cells
+    # and the pen paints the stored strokes opaque with the chosen gold colour.
+    api("/api/settings", "PUT", {"write_zoom": 150, "brush_style": "pen", "brush_color": "#f2c14e"})
     focus_start(page)
     focus_open_deck(page, "writing")
     wait_visible(page, ".prompt-text")
@@ -9602,19 +9613,23 @@ def focus_writing(page, state):
         """() => {
             const canvas = document.querySelector('.cell-canvas');
             const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
-            let painted = 0, gold = 0;
+            let painted = 0, gold = 0, opaque = 0;
             for (let i = 0; i < data.length; i += 4) {
                 if (data[i + 3] > 0) {
                     painted += 1;
+                    if (data[i + 3] === 255) opaque += 1;
                     if (Math.abs(data[i] - 242) <= 24 && Math.abs(data[i + 1] - 193) <= 24 && Math.abs(data[i + 2] - 78) <= 32) gold += 1;
                 }
             }
-            return {painted, gold};
+            return {painted, gold, opaque};
         }"""
     )
+    # The solid interior must be fully opaque; only the antialiased outline of
+    # the filled perfect-freehand polygon may have partial alpha.
     check(
-        brush_ink["painted"] > 40 and brush_ink["gold"] / max(1, brush_ink["painted"]) > 0.9,
-        "focus[writing]: calligraphy brush paints the drawn stroke with the selected gold colour",
+        brush_ink["painted"] > 40 and brush_ink["gold"] / max(1, brush_ink["painted"]) > 0.9
+        and brush_ink["opaque"] / max(1, brush_ink["painted"]) > 0.75,
+        "focus[writing]: the pen paints the drawn stroke opaque with the selected gold colour",
         brush_ink,
     )
     page.click("#check-btn")
@@ -9644,7 +9659,7 @@ def focus_writing(page, state):
     # 300% is the new maximum zoom; an exact fullscreen size pins the cell to
     # that many pixels and lets the overlay scroll when it is larger than the screen.
     api("/api/settings", "PUT", {
-        "write_zoom": 300, "write_fullscreen_size": 1000, "brush_style": "brush", "brush_color": "#ff7a6b",
+        "write_zoom": 300, "write_fullscreen_size": 1000, "brush_style": "pen", "brush_color": "#ff7a6b",
     })
     focus_start(page)
     focus_open_deck(page, "writing")
@@ -10102,22 +10117,27 @@ def focus_settings(page, state):
         and not page.locator("#set-context-spoiler-pinyin").is_checked(),
         "focus[settings]: defaults reset both spoiler switches and selects",
     )
-    # --- Writing section: zoom (up to 300%), exact fullscreen size, brush
-    # style/colour (4 presets + free colour palette) + preview, auto-pronounce
-    # switch (off by default), auto-save and defaults reset.
+    # --- Writing section: zoom (up to 300%), exact fullscreen size, pen colour
+    # (4 presets + free colour palette) + opaque pen preview, auto-pronounce
+    # switch (off by default), auto-save and defaults reset.  Only the pen
+    # remains: there is no brush style selector.
     writing_controls = page.evaluate(
         """() => {
             const zoom = document.querySelector('#set-write-zoom');
             const fullscreen = document.querySelector('#set-write-fullscreen-size');
-            const style = document.querySelector('#set-brush-style');
             const swatches = Array.from(document.querySelectorAll('#brush-swatches [data-brush-color]'));
             const custom = document.querySelector('#set-brush-color-custom');
             const customLabel = document.querySelector('#brush-custom');
             const colorValue = document.querySelector('#brush-color-value');
             const canvas = document.querySelector('#brush-preview');
             const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
-            let painted = 0;
-            for (let i = 3; i < data.length; i += 4) if (data[i] > 0) painted += 1;
+            let painted = 0, opaque = 0;
+            for (let i = 0; i < data.length; i += 4) {
+                if (data[i + 3] > 0) {
+                    painted += 1;
+                    if (data[i + 3] === 255) opaque += 1;
+                }
+            }
             return {
                 headings: Array.from(document.querySelectorAll('#settings-form .settings-heading')).map(el => el.textContent.trim()),
                 zoomValues: Array.from(zoom.options).map(o => o.value),
@@ -10126,10 +10146,12 @@ def focus_settings(page, state):
                 fullscreenValues: Array.from(fullscreen.options).map(o => o.value),
                 fullscreenLabels: Array.from(fullscreen.options).map(o => o.textContent.trim()),
                 fullscreenValue: fullscreen.value,
-                styleValues: Array.from(style.options).map(o => o.value),
-                styleLabels: Array.from(style.options).map(o => o.textContent.trim()),
-                styleValue: style.value,
-                styleHint: (document.querySelector('label[for="set-brush-style"] .setting-hint') || {}).textContent || '',
+                styleSelects: document.querySelectorAll('#set-brush-style').length,
+                styleLabels: Array.from(document.querySelectorAll('#settings-form .setting-label'))
+                    .filter(el => el.textContent.includes('Стиль кисти')).length,
+                brushStyles: Array.from(window.HD.BRUSH_STYLES || []).map(item => ({key: item.key, label: item.label})),
+                defaultBrushStyle: window.HD.DEFAULT_BRUSH_STYLE,
+                previewLabel: (document.querySelector('.brush-preview-row .setting-label') || {}).textContent || '',
                 swatches: swatches.map(s => s.dataset.brushColor),
                 activeSwatch: swatches.filter(s => s.getAttribute('aria-checked') === 'true').map(s => s.dataset.brushColor),
                 customType: custom ? custom.type : '',
@@ -10138,6 +10160,7 @@ def focus_settings(page, state):
                 customActive: customLabel ? customLabel.classList.contains('is-active') : null,
                 colorValue: colorValue ? colorValue.textContent.trim() : '',
                 previewPainted: painted,
+                previewOpaque: opaque,
                 autoPronounce: document.querySelector('#set-auto-pronounce').checked,
                 inCellZoomControls: document.querySelectorAll('#zoom-out, #zoom-in, #zoom-value').length,
             };
@@ -10153,10 +10176,10 @@ def focus_settings(page, state):
             "По размеру экрана", "800 × 800 px", "1000 × 1000 px", "1200 × 1200 px", "1400 × 1400 px", "1600 × 1600 px",
         ]
         and writing_controls["fullscreenValue"] == "0"
-        and writing_controls["styleValues"] == ["pen", "pencil", "marker", "brush", "calligraphy", "airbrush", "watercolor"]
-        and writing_controls["styleLabels"] == ["Перо", "Карандаш", "Маркер", "Кисть", "Каллиграфия", "Аэрограф", "Акварель"]
-        and writing_controls["styleValue"] == "pen"
-        and "перо, карандаш, маркер, кисть, каллиграфия, аэрограф или акварель" in writing_controls["styleHint"]
+        and writing_controls["styleSelects"] == 0 and writing_controls["styleLabels"] == 0
+        and writing_controls["brushStyles"] == [{"key": "pen", "label": "Перо"}]
+        and writing_controls["defaultBrushStyle"] == "pen"
+        and writing_controls["previewLabel"] == "Предпросмотр пера"
         and writing_controls["swatches"] == ["#ece9f4", "#f2c14e", "#ff7a6b", "#5cc8ff"]
         and writing_controls["activeSwatch"] == ["#ece9f4"]
         and writing_controls["customType"] == "color"
@@ -10165,53 +10188,35 @@ def focus_settings(page, state):
         and not writing_controls["customActive"]
         and writing_controls["colorValue"] == "#ECE9F4"
         and writing_controls["previewPainted"] > 100
+        and writing_controls["previewOpaque"] / max(1, writing_controls["previewPainted"]) > 0.75
         and not writing_controls["autoPronounce"],
-        "focus[settings]: «Письмо» has zoom to 300%, exact fullscreen size, seven brush styles with «Перо» by default, four preset colours, a colour palette, a painted preview and auto-pronounce off",
+        "focus[settings]: «Письмо» has zoom to 300%, exact fullscreen size, one opaque pen without a style selector, «Перо» as the only brush, four preset colours, a colour palette, a painted pen preview and auto-pronounce off",
         writing_controls,
     )
-    # Every brush style renders its own preview (with visible pixels) and
-    # auto-saves; switching back to calligraphy continues the colour checks.
-    preview_checks = {}
-    for style in ("pencil", "marker", "brush", "calligraphy", "airbrush", "watercolor", "pen"):
-        page.select_option("#set-brush-style", style)
-        expected_style = settings_with(brush_style=style)
-        saved_style = wait_settings(expected_style) == expected_style
-        preview_checks[style] = page.evaluate(
-            """() => {
-                const canvas = document.querySelector('#brush-preview');
-                const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
-                let painted = 0;
-                for (let i = 3; i < data.length; i += 4) if (data[i] > 0) painted += 1;
-                return {painted, select: document.querySelector('#set-brush-style').value};
-            }"""
-        )
-        preview_checks[style]["saved"] = saved_style
-    check(
-        all(
-            item["select"] == style and item["saved"] and item["painted"] > 100
-            for style, item in preview_checks.items()
-        ),
-        "focus[settings]: all seven brush styles render a painted preview and auto-save",
-        preview_checks,
-    )
-    page.select_option("#set-brush-style", "calligraphy")
     check(
         page.locator("#set-auto-pronounce").count() == 1
         and norm(text(page, 'label[for="set-auto-pronounce"]')).startswith("Автоматически озвучивать слово после показа ответа"),
         "focus[settings]: auto-pronounce switch is labelled as playing the word after the answer is shown",
     )
+    # Retired styles from 1.4.2 are rejected by the API and never saved.
+    retired_status, retired_body = api_raw("/api/settings", "PUT", {"brush_style": "calligraphy"})
+    check(
+        retired_status == 400 and retired_body == {"error": "Доступен только стиль кисти «Перо»."}
+        and api("/api/settings") == DEFAULT_SETTINGS,
+        "focus[settings]: the API rejects the retired calligraphy style and keeps the pen",
+        (retired_status, retired_body),
+    )
     page.select_option("#set-write-zoom", "300")
     page.select_option("#set-write-fullscreen-size", "1000")
-    page.select_option("#set-brush-style", "calligraphy")
     page.click('#brush-swatches [data-brush-color="#f2c14e"]')
     page.check("#set-auto-pronounce")
     expected = settings_with(
-        write_zoom=300, write_fullscreen_size=1000, brush_style="calligraphy",
+        write_zoom=300, write_fullscreen_size=1000, brush_style="pen",
         brush_color="#f2c14e", auto_pronounce=True,
     )
     check(
         wait_settings(expected) == expected,
-        "focus[settings]: zoom 300%, fullscreen size 1000, brush style, preset colour and auto-pronounce auto-save",
+        "focus[settings]: zoom 300%, fullscreen size 1000, pen colour and auto-pronounce auto-save",
         api("/api/settings"),
     )
     brush_ui = page.evaluate(
@@ -10256,7 +10261,7 @@ def focus_settings(page, state):
         "#12ab34",
     )
     expected_custom = settings_with(
-        write_zoom=300, write_fullscreen_size=1000, brush_style="calligraphy",
+        write_zoom=300, write_fullscreen_size=1000, brush_style="pen",
         brush_color="#12ab34", auto_pronounce=True,
     )
     check(
@@ -10296,7 +10301,7 @@ def focus_settings(page, state):
     )
     page.click('#brush-swatches [data-brush-color="#5cc8ff"]')
     expected_sky = settings_with(
-        write_zoom=300, write_fullscreen_size=1000, brush_style="calligraphy",
+        write_zoom=300, write_fullscreen_size=1000, brush_style="pen",
         brush_color="#5cc8ff", auto_pronounce=True,
     )
     check(
@@ -10330,7 +10335,7 @@ def focus_settings(page, state):
     check(
         page.locator("#set-write-zoom").input_value() == "100"
         and page.locator("#set-write-fullscreen-size").input_value() == "0"
-        and page.locator("#set-brush-style").input_value() == "pen"
+        and page.locator("#set-brush-style").count() == 0
         and page.locator('#brush-swatches [data-brush-color="#ece9f4"]').get_attribute("aria-checked") == "true"
         and page.locator("#set-brush-color-custom").input_value() == "#ece9f4"
         and not page.evaluate("document.querySelector('#brush-custom').classList.contains('is-active')")
@@ -10340,7 +10345,7 @@ def focus_settings(page, state):
         {
             "zoom": page.locator("#set-write-zoom").input_value(),
             "fullscreen": page.locator("#set-write-fullscreen-size").input_value(),
-            "style": page.locator("#set-brush-style").input_value(),
+            "styleSelect": page.locator("#set-brush-style").count(),
             "color": page.locator("#set-brush-color-custom").input_value(),
         },
     )
@@ -10516,7 +10521,8 @@ def focus_help(page, state):
         ("масштаб клеток (от 100% до 300%)", "writing zoom up to 300%"),
         ("размер клеток в полноэкранном режиме (по размеру экрана или 800–1600 px)", "exact fullscreen field size"),
         ("выбираются в «настройках» в разделе «письмо»", "writing controls in Settings"),
-        ("стиль кисти (перо, карандаш, маркер, кисть, каллиграфия, аэрограф, акварель; по умолчанию — перо) и её цвет", "brush styles and colours"),
+        ("там же выбирается цвет кисти", "pen colour in Settings"),
+        ("иероглифы рисуются пером", "the pen is the only brush"),
         ("в версии для windows при запуске и после обновления также удаляются временные копии и недокачанные архивы", "Windows update cleanup of stale copies"),
         ("файлы прошлых версий, которых больше нет в новом релизе, вычищаются по списку файлов релиза", "Windows manifest prune of obsolete files"),
         ("импортированное аудио колод, загруженные данные иероглифов и папка data сохраняются", "user data and runtime cache survive updates"),
@@ -10538,6 +10544,11 @@ def focus_help(page, state):
         ("старые копии .db", "legacy .db backups"),
     ):
         check(phrase in help_text, "focus[help]: help explains " + label)
+    check(
+        "стиль кисти" not in help_text
+        and all(word not in help_text for word in ("карандаш", "маркер", "каллиграф", "аэрограф", "акварел")),
+        "focus[help]: help no longer mentions the removed brush styles",
+    )
     page.keyboard.press("Escape")
     wait_modal_closed(page)
 

@@ -23,7 +23,6 @@
     auto_pronounce: false,
     write_zoom: 100,
     write_fullscreen_size: 0,
-    brush_style: "pen",
     brush_color: "#ece9f4",
     auto_update: false,
     new_limit: 0,
@@ -177,7 +176,6 @@
       auto_pronounce: settings.auto_pronounce === true,
       write_zoom: zoomOption(settings.write_zoom),
       write_fullscreen_size: fullscreenSizeOption(settings.write_fullscreen_size),
-      brush_style: HD.brushStyleByKey(settings.brush_style).key,
       brush_color: HD.brushColorByKey(settings.brush_color).hex,
       auto_update: settings.auto_update === true,
       new_limit: intOption(settings.new_limit, DEFAULTS.new_limit, 0, LIMIT_MAX),
@@ -208,9 +206,6 @@
     ).join("");
     const fullscreenSizeOptions = HD.WRITE_FULLSCREEN_SIZES.map((value) =>
       '<option value="' + value + '"' + (value === pending.write_fullscreen_size ? " selected" : "") + ">" + esc(FULLSCREEN_SIZE_LABELS[value] || value + " px") + "</option>"
-    ).join("");
-    const brushStyleOptions = HD.BRUSH_STYLES.map((item) =>
-      '<option value="' + esc(item.key) + '"' + (item.key === pending.brush_style ? " selected" : "") + ">" + esc(item.label) + "</option>"
     ).join("");
     const customBrush = HD.BRUSH_COLORS.every((item) => item.hex !== pending.brush_color);
     const brushSwatches = HD.BRUSH_COLORS.map((item) =>
@@ -278,15 +273,6 @@
             "</div>" +
           "</div>" +
           '<div class="setting-row">' +
-            '<label class="setting-label" for="set-brush-style">Стиль кисти<span class="setting-hint">Техника рисования в Writing: перо, карандаш, маркер, кисть, каллиграфия, аэрограф или акварель</span></label>' +
-            '<div class="setting-control">' +
-              '<div class="select-wrap">' +
-                '<select id="set-brush-style" class="select-input" aria-label="Стиль кисти">' + brushStyleOptions + "</select>" +
-                '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>' +
-              "</div>" +
-            "</div>" +
-          "</div>" +
-          '<div class="setting-row">' +
             '<div class="setting-label" id="brush-color-label">Цвет кисти<span class="setting-hint">Базовые цвета или любой свой через палитру</span></div>' +
             '<div class="setting-control">' +
               '<div class="brush-color-picker">' +
@@ -300,7 +286,7 @@
             "</div>" +
           "</div>" +
           '<div class="brush-preview-row">' +
-            '<span class="setting-label">Предпросмотр кисти</span>' +
+            '<span class="setting-label">Предпросмотр пера</span>' +
             '<div class="brush-preview-box" aria-hidden="true"><canvas id="brush-preview" width="480" height="144"></canvas></div>' +
           "</div>" +
           '<div class="settings-heading">Тренировка</div>' +
@@ -435,7 +421,6 @@
     const autoPronounceToggle = $("#set-auto-pronounce", view);
     const writeZoomSelect = $("#set-write-zoom", view);
     const writeFullscreenSizeSelect = $("#set-write-fullscreen-size", view);
-    const brushStyleSelect = $("#set-brush-style", view);
     const brushSwatchesEl = $("#brush-swatches", view);
     const brushCustomInput = $("#set-brush-color-custom", view);
     const brushCustomLabel = $("#brush-custom", view);
@@ -657,7 +642,6 @@
     }
 
     function refreshBrushControls(keepColorInput) {
-      if (brushStyleSelect) brushStyleSelect.value = pending.brush_style;
       const isPreset = HD.BRUSH_COLORS.some((item) => item.hex === pending.brush_color);
       if (brushSwatchesEl) {
         $$(".brush-swatch", brushSwatchesEl).forEach((btn) => {
@@ -680,8 +664,8 @@
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.setTransform(canvas.width / 240, 0, 0, canvas.height / 72, 0, 0);
       const pts = HD.brushPreviewPoints();
-      HD.drawBrushStroke(ctx, pts, pending.brush_style, pending.brush_color);
-      HD.drawBrushStroke(ctx, [[222, 55], [228, 49], [231, 42]], pending.brush_style, pending.brush_color);
+      HD.drawBrushStroke(ctx, pts, HD.DEFAULT_BRUSH_STYLE, pending.brush_color);
+      HD.drawBrushStroke(ctx, [[222, 55], [228, 49], [231, 42]], HD.DEFAULT_BRUSH_STYLE, pending.brush_color);
     }
 
     function refreshHotkeys() {
@@ -751,7 +735,6 @@
       if (autoPronounceToggle) autoPronounceToggle.checked = pending.auto_pronounce === true;
       if (writeZoomSelect) writeZoomSelect.value = String(pending.write_zoom);
       if (writeFullscreenSizeSelect) writeFullscreenSizeSelect.value = String(pending.write_fullscreen_size);
-      if (brushStyleSelect) brushStyleSelect.value = pending.brush_style;
       if (autoUpdateToggle) autoUpdateToggle.checked = pending.auto_update === true;
       newLimitInput.value = String(pending.new_limit);
       reviewLimitInput.value = String(pending.review_limit);
@@ -775,7 +758,6 @@
       pending.auto_pronounce = res.auto_pronounce === true;
       pending.write_zoom = zoomOption(res.write_zoom);
       pending.write_fullscreen_size = fullscreenSizeOption(res.write_fullscreen_size);
-      pending.brush_style = HD.brushStyleByKey(res.brush_style).key;
       pending.brush_color = HD.brushColorByKey(res.brush_color).hex;
       pending.auto_update = res.auto_update === true;
       pending.new_limit = intOption(res.new_limit, DEFAULTS.new_limit, 0, LIMIT_MAX);
@@ -797,7 +779,7 @@
         auto_pronounce: pending.auto_pronounce === true,
         write_zoom: pending.write_zoom,
         write_fullscreen_size: pending.write_fullscreen_size,
-        brush_style: pending.brush_style,
+        brush_style: HD.DEFAULT_BRUSH_STYLE,
         brush_color: pending.brush_color,
         auto_update: pending.auto_update === true,
         new_limit: pending.new_limit,
@@ -967,15 +949,6 @@
       });
     }
 
-    if (brushStyleSelect) {
-      brushStyleSelect.addEventListener("change", () => {
-        pending.brush_style = HD.brushStyleByKey(brushStyleSelect.value).key;
-        markEdited();
-        refreshBrushControls();
-        scheduleSave(0);
-      });
-    }
-
     if (brushSwatchesEl) {
       brushSwatchesEl.addEventListener("click", (event) => {
         const target = event.target && event.target.closest ? event.target.closest("[data-brush-color]") : null;
@@ -1084,7 +1057,6 @@
         pending.auto_pronounce = DEFAULTS.auto_pronounce;
         pending.write_zoom = DEFAULTS.write_zoom;
         pending.write_fullscreen_size = DEFAULTS.write_fullscreen_size;
-        pending.brush_style = DEFAULTS.brush_style;
         pending.brush_color = DEFAULTS.brush_color;
         pending.auto_update = DEFAULTS.auto_update;
         pending.new_limit = DEFAULTS.new_limit;
