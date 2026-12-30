@@ -226,9 +226,6 @@
     const brushStyleOptions = HD.BRUSH_STYLES.map((item) =>
       '<option value="' + esc(item.key) + '"' + (item.key === pending.brush_style ? " selected" : "") + ">" + esc(item.label) + "</option>"
     ).join("");
-    const drawSoundOptions = HD.DRAW_SOUNDS.map((item) =>
-      '<option value="' + esc(item.key) + '"' + (item.key === pending.draw_sound ? " selected" : "") + ">" + esc(item.label) + "</option>"
-    ).join("");
     const hotkeysHtml = HD.isAndroid
       ? ""
       : '<div class="settings-heading">Горячие клавиши</div>' +
@@ -329,12 +326,9 @@
             '<div class="brush-preview-box" aria-hidden="true"><canvas id="brush-preview" width="480" height="144"></canvas></div>' +
           "</div>" +
           '<div class="setting-row">' +
-            '<label class="setting-label" for="set-draw-sound">Звук рисования<span class="setting-hint" id="draw-sound-hint">' + esc(HD.drawSoundByKey(pending.draw_sound).hint || "") + "</span></label>" +
+            '<label class="setting-label" for="set-draw-sound">Звук рисования<span class="setting-hint" id="draw-sound-hint">Мягкое деревянное постукивание при рисовании (включено по умолчанию)</span></label>' +
             '<div class="setting-control">' +
-              '<div class="select-wrap">' +
-                '<select id="set-draw-sound" class="select-input" aria-label="Звук рисования">' + drawSoundOptions + "</select>" +
-                '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>' +
-              "</div>" +
+              '<input id="set-draw-sound" class="switch-input" type="checkbox" role="switch" aria-label="Звук рисования"' + (pending.draw_sound ? " checked" : "") + ">" +
             "</div>" +
           "</div>" +
           '<div class="settings-heading">Тренировка</div>' +
@@ -480,8 +474,7 @@
     const brushCustomLabel = $("#brush-custom", view);
     const brushColorValue = $("#brush-color-value", view);
     const brushPreviewCanvas = $("#brush-preview", view);
-    const drawSoundSelect = $("#set-draw-sound", view);
-    const drawSoundHint = $("#draw-sound-hint", view);
+    const drawSoundToggle = $("#set-draw-sound", view);
     const autoUpdateToggle = $("#set-auto-update", view);
     const newLimitInput = $("#set-new-limit", view);
     const reviewLimitInput = $("#set-review-limit", view);
@@ -706,8 +699,7 @@
     }
 
     function refreshDrawSoundControl() {
-      if (drawSoundSelect) drawSoundSelect.value = pending.draw_sound;
-      if (drawSoundHint) drawSoundHint.textContent = HD.drawSoundByKey(pending.draw_sound).hint || "";
+      if (drawSoundToggle) drawSoundToggle.checked = pending.draw_sound === true;
     }
 
     function refreshBrushRanges() {
@@ -895,7 +887,7 @@
         brush_size: pending.brush_size,
         brush_opacity: pending.brush_opacity,
         brush_color: pending.brush_color,
-        draw_sound: pending.draw_sound,
+        draw_sound: pending.draw_sound === true,
         auto_update: pending.auto_update === true,
         new_limit: pending.new_limit,
         review_limit: pending.review_limit,
@@ -1064,13 +1056,10 @@
       });
     }
 
-    if (drawSoundSelect) {
-      drawSoundSelect.addEventListener("change", () => {
-        const next = HD.normalizeDrawSound(drawSoundSelect.value);
-        if (next === pending.draw_sound) return;
-        pending.draw_sound = next;
+    if (drawSoundToggle) {
+      drawSoundToggle.addEventListener("change", () => {
+        pending.draw_sound = !!drawSoundToggle.checked;
         markEdited();
-        refreshDrawSoundControl();
         scheduleSave(0);
       });
     }

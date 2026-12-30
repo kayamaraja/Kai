@@ -53,9 +53,9 @@ BRUSH_OPACITY_MIN = 1
 BRUSH_OPACITY_MAX = 100
 DEFAULT_BRUSH_OPACITY = 100
 DEFAULT_BRUSH_COLOR = "#ece9f4"
-# Drawing sounds are synthesised in static/js/sound.js; "off" is the default.
-ALLOWED_DRAW_SOUNDS = ("off", "chalk", "pencil", "pen", "brush", "marker")
-DEFAULT_DRAW_SOUND = "off"
+# Drawing sound: one soft wood click (static/audio/sounds/soft-wood-tap.wav),
+# controlled by a simple on/off switch that is on by default.
+DEFAULT_DRAW_SOUND = True
 # Fixed palette keys from Kai 1.4.0 are migrated to hex colours on load.
 LEGACY_BRUSH_COLORS = {
     "light": "#ece9f4",
@@ -180,12 +180,21 @@ def normalize_brush_style(value: Any) -> str:
     return DEFAULT_BRUSH_STYLE
 
 
-def normalize_draw_sound(value: Any) -> str:
-    """Return a supported drawing sound; invalid values become off."""
+def normalize_draw_sound(value: Any) -> bool:
+    """Return the drawing-sound switch; legacy pre-release names reset to default.
+
+    Current values are booleans stored as "True"/"False".  Earlier pre-release
+    builds stored a named sound ("off", "chalk", ...) in the same column; those
+    rows all migrate to the current default (on).
+    """
+    if isinstance(value, bool):
+        return value
     if isinstance(value, str):
         raw = value.strip().lower()
-        if raw in ALLOWED_DRAW_SOUNDS:
-            return raw
+        if raw in ("true", "1", "yes", "on"):
+            return True
+        if raw in ("false", "0", "no"):
+            return False
     return DEFAULT_DRAW_SOUND
 
 
