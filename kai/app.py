@@ -70,7 +70,13 @@ from .settings_store import (
     ALLOWED_THEMES,
     ALLOWED_WRITE_FULLSCREEN_SIZES,
     ALLOWED_WRITE_ZOOMS,
+    BRUSH_OPACITY_MAX,
+    BRUSH_OPACITY_MIN,
+    BRUSH_SIZE_MAX,
+    BRUSH_SIZE_MIN,
     DAILY_LIMIT_MAX,
+    DEFAULT_BRUSH_OPACITY,
+    DEFAULT_BRUSH_SIZE,
     DEFAULT_SETTINGS,
     HOTKEY_LABELS,
     LEECH_THRESHOLD_MAX,
@@ -84,6 +90,7 @@ from .settings_store import (
     normalize_brush_style,
     parse_hex_color,
     parse_int_setting,
+    parse_stored_int,
     save_setting,
     validate_hotkey,
 )
@@ -113,7 +120,7 @@ BASE_DIR = (
         else Path(__file__).resolve().parent.parent
     )
 )
-APP_VERSION = (os.environ.get("KAI_VERSION") or "1.4.2").strip()
+APP_VERSION = (os.environ.get("KAI_VERSION") or "1.4.3").strip()
 DATA_DIR = BASE_DIR / "data"
 DEFAULT_DB = DATA_DIR / "app.db"
 VENDOR_DIR = BASE_DIR / "static" / "vendor"
@@ -613,15 +620,42 @@ def init_db(db_path: str | Path) -> None:
                 "UPDATE settings SET value = ? WHERE key = 'brush_color'",
                 (migrated or DEFAULT_BRUSH_COLOR,),
             )
-            # Only the pressure-sensitive "pen" remains.  Retired styles from
-            # earlier versions ("standard" and the extra 1.4.2 styles) and
-            # any invalid value are migrated to it and persisted.
+            # Retired brush styles from earlier versions ("standard" and the
+            # extra 1.4.2 styles) and any invalid value are migrated to a
+            # supported style and persisted; size and opacity are canonical
+            # integers (20..400 % and 1..100 %).
             row = conn.execute("SELECT value FROM settings WHERE key = 'brush_style'").fetchone()
             migrated_style = normalize_brush_style(row["value"]) if row is not None else DEFAULT_BRUSH_STYLE
             conn.execute(
                 "UPDATE settings SET value = ? WHERE key = 'brush_style'",
                 (migrated_style,),
             )
+            for int_key, low, high, fallback in (
+                ("brush_size", BRUSH_SIZE_MIN, BRUSH_SIZE_MAX, DEFAULT_BRUSH_SIZE),
+                ("brush_opacity", BRUSH_OPACITY_MIN, BRUSH_OPACITY_MAX, DEFAULT_BRUSH_OPACITY),
+            ):
+                row = conn.execute("SELECT value FROM settings WHERE key = ?", (int_key,)).fetchone()
+                migrated_int = parse_stored_int(row["value"], low, high, fallback) if row is not None else fallback
+                conn.execute(
+                    "UPDATE settings SET value = ? WHERE key = ?",
+                    (str(migrated_int), int_key),
+                )
+            # Kai 1.4.3 changes the default undo-stroke hotkey from Backspace
+            # to plain Z.  Older databases keep the persisted Backspace row,
+            # so move it to Z unless another action already uses Z.
+            stroke_row = conn.execute("SELECT value FROM settings WHERE key = 'hotkey_undo_stroke'").fetchone()
+            stroke_value = canonical_hotkey(stroke_row["value"]) if stroke_row is not None else None
+            if stroke_value == "backspace":
+                z_taken = False
+                for hkey, _label in HOTKEY_LABELS:
+                    if hkey == "hotkey_undo_stroke":
+                        continue
+                    hrow = conn.execute("SELECT value FROM settings WHERE key = ?", (hkey,)).fetchone()
+                    if hrow is not None and canonical_hotkey(hrow["value"]) == "z":
+                        z_taken = True
+                        break
+                if not z_taken:
+                    conn.execute("UPDATE settings SET value = 'z' WHERE key = 'hotkey_undo_stroke'")
         seeded = conn.execute("SELECT value FROM meta WHERE key = 'seeded_at'").fetchone()
         if seeded is None:
             _seed_database(conn)
@@ -2683,8 +2717,22 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         if "brush_style" in data:
             value = data["brush_style"]
             if not isinstance(value, str) or value.strip().lower() not in ALLOWED_BRUSH_STYLES:
-                return jsonify({"error": "Доступен только стиль кисти «Перо»."}), 400
+                return jsonify({"error": "Стиль кисти: выберите значение из списка."}), 400
             brush_style = value.strip().lower()
+
+        brush_size = current["brush_size"]
+        if "brush_size" in data:
+            value = parse_int_setting(data["brush_size"], BRUSH_SIZE_MIN, BRUSH_SIZE_MAX)
+            if value is None:
+                return jsonify({"error": "Толщина кисти: целое число от 20 до 400%."}), 400
+            brush_size = value
+
+        brush_opacity = current["brush_opacity"]
+        if "brush_opacity" in data:
+            value = parse_int_setting(data["brush_opacity"], BRUSH_OPACITY_MIN, BRUSH_OPACITY_MAX)
+            if value is None:
+                return jsonify({"error": "Непрозрачность кисти: целое число от 1 до 100%."}), 400
+            brush_opacity = value
 
         brush_color = current["brush_color"]
         if "brush_color" in data:
@@ -2734,6 +2782,8 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             save_setting(conn, "write_zoom", write_zoom)
             save_setting(conn, "write_fullscreen_size", write_fullscreen_size)
             save_setting(conn, "brush_style", brush_style)
+            save_setting(conn, "brush_size", brush_size)
+            save_setting(conn, "brush_opacity", brush_opacity)
             save_setting(conn, "brush_color", brush_color)
             save_setting(conn, "auto_update", auto_update)
             save_setting(conn, "new_limit", new_limit)

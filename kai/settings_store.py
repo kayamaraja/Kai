@@ -30,11 +30,28 @@ ALLOWED_EXAMPLE_RATES = (0.5, 0.75, 1.0)
 ALLOWED_CARD_ORDERS = ("random", "forward", "reverse")
 ALLOWED_WRITE_ZOOMS = (100, 125, 150, 175, 200, 225, 250, 275, 300)
 ALLOWED_WRITE_FULLSCREEN_SIZES = (0, 800, 1000, 1200, 1400, 1600)
-# Only the pressure-sensitive "pen" remains.  Brush styles tried in earlier
-# versions ("standard" up to 1.4.1 and six extra styles in 1.4.2) and invalid
-# values are migrated to it on load and persisted by init_db.
-ALLOWED_BRUSH_STYLES = ("pen",)
+# Krita 4 dab brushes ported to the browser engine ("pen" is the original
+# pressure-sensitive ink pen).  Retired styles from earlier versions
+# ("standard", "watercolor", ...) and unknown values become "pen" on load.
+ALLOWED_BRUSH_STYLES = (
+    "pen",
+    "wet_bristles_rough",
+    "wet_bristles",
+    "charcoal_pencil_thin",
+    "chalk_soft",
+    "chalk_grainy",
+    "dry_textured_creases",
+    "dry_brushing",
+    "bristles_5_flat",
+    "bristles_4_glaze",
+)
 DEFAULT_BRUSH_STYLE = "pen"
+BRUSH_SIZE_MIN = 20
+BRUSH_SIZE_MAX = 400
+DEFAULT_BRUSH_SIZE = 100
+BRUSH_OPACITY_MIN = 1
+BRUSH_OPACITY_MAX = 100
+DEFAULT_BRUSH_OPACITY = 100
 DEFAULT_BRUSH_COLOR = "#ece9f4"
 # Fixed palette keys from Kai 1.4.0 are migrated to hex colours on load.
 LEGACY_BRUSH_COLORS = {
@@ -83,7 +100,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "hotkey_sentence": "t",
     "hotkey_undo_rating": "ctrl+z",
     "hotkey_hint": "h",
-    "hotkey_undo_stroke": "backspace",
+    "hotkey_undo_stroke": "z",
     "hotkey_clear_strokes": "delete",
     "hotkey_replay_strokes": "p",
     "card_order": "random",
@@ -94,6 +111,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "write_zoom": 100,
     "write_fullscreen_size": 0,
     "brush_style": DEFAULT_BRUSH_STYLE,
+    "brush_size": DEFAULT_BRUSH_SIZE,
+    "brush_opacity": DEFAULT_BRUSH_OPACITY,
     "brush_color": DEFAULT_BRUSH_COLOR,
     "auto_update": False,
     "new_limit": 0,
@@ -149,12 +168,25 @@ def parse_hex_color(value: Any) -> str | None:
 
 
 def normalize_brush_style(value: Any) -> str:
-    """Return the only supported brush style; retired and invalid values become pen."""
+    """Return a supported brush style; retired and invalid values become pen."""
     if isinstance(value, str):
         raw = value.strip().lower()
         if raw in ALLOWED_BRUSH_STYLES:
             return raw
     return DEFAULT_BRUSH_STYLE
+
+
+def parse_stored_int(value: Any, minimum: int, maximum: int, default: int) -> int:
+    """Parse an integer setting stored as text in SQLite, with a safe fallback."""
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        num = value
+    elif isinstance(value, str) and re.fullmatch(r"\s*-?\d+\s*", value):
+        num = int(value)
+    else:
+        return default
+    return num if minimum <= num <= maximum else default
 
 
 def normalize_brush_color(value: Any) -> str | None:
@@ -221,6 +253,18 @@ def load_settings(conn: sqlite3.Connection) -> dict[str, Any]:
     if write_fullscreen_size not in ALLOWED_WRITE_FULLSCREEN_SIZES:
         write_fullscreen_size = DEFAULT_SETTINGS["write_fullscreen_size"]
     brush_style = normalize_brush_style(raw.get("brush_style", DEFAULT_SETTINGS["brush_style"]))
+    brush_size = parse_stored_int(
+        raw.get("brush_size", DEFAULT_SETTINGS["brush_size"]),
+        BRUSH_SIZE_MIN,
+        BRUSH_SIZE_MAX,
+        DEFAULT_SETTINGS["brush_size"],
+    )
+    brush_opacity = parse_stored_int(
+        raw.get("brush_opacity", DEFAULT_SETTINGS["brush_opacity"]),
+        BRUSH_OPACITY_MIN,
+        BRUSH_OPACITY_MAX,
+        DEFAULT_SETTINGS["brush_opacity"],
+    )
     brush_color = normalize_brush_color(raw.get("brush_color"))
     if brush_color is None:
         brush_color = DEFAULT_SETTINGS["brush_color"]
@@ -282,6 +326,8 @@ def load_settings(conn: sqlite3.Connection) -> dict[str, Any]:
         "write_zoom": write_zoom,
         "write_fullscreen_size": write_fullscreen_size,
         "brush_style": brush_style,
+        "brush_size": brush_size,
+        "brush_opacity": brush_opacity,
         "brush_color": brush_color,
         "auto_update": auto_update,
         "new_limit": new_limit,

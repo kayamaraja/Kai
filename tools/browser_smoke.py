@@ -30,22 +30,24 @@ Drives the real UI in headless Microsoft Edge through Playwright:
     fullscreen drawing field (button toggles, Escape leaves on desktop, word
     prompt shown only in fullscreen; the cells fill the viewport as a grid and
     can be pinned to an exact size in Settings), drawing zoom moved to Settings
-    («Письмо», 100–300%), a single pressure-sensitive pen (vendored
-    perfect-freehand ink, the only brush), four base brush colours plus a free
-    colour palette with a live pen preview,
+    («Письмо», 100–300%), ten brushes (the default pressure-sensitive pen
+    on vendored perfect-freehand plus nine Krita 4 dab brushes with thickness
+    20–400% and opacity 1–100%), four base brush colours plus a free colour
+    palette with a live brush preview,
   * auto-pronounce setting (off by default): revealing the answer plays the
     word once immediately, the next card's front stays silent,
-  * rating undo: Ctrl+Z (and the legacy plain Z while it stays the default and
-    unassigned), the always-visible «Отменить оценку» button with Ctrl+Z in the
-    train bar (disabled while there is nothing to undo), plus the «Отменить
-    последнюю оценку» Ctrl+Z button on the summary screens,
+  * rating undo: Ctrl+Z (plus the legacy plain Z only while rating undo keeps
+    its default and plain Z is unassigned; by default plain Z belongs to
+    Writing stroke undo), the always-visible «Отменить оценку» button with
+    Ctrl+Z in the train bar (disabled while there is nothing to undo), plus the
+    «Отменить последнюю оценку» Ctrl+Z button on the summary screens,
   * icon-only audio buttons (speaker icon + keycap, no text) with configurable
     word / sentence hotkeys (defaults R and T) replayed on the revealed card
     (sentence at the saved example_rate), and an icon-only zhonga.ru button,
-  * Writing hotkeys for hint (H), undo of the last drawn stroke (Backspace,
-    outside the pinyin field or while it is empty; a non-empty field keeps text
-    editing), clear all cells (Delete) and replay stroke order (P), each shown
-    as a keycap on its button,
+  * Writing hotkeys for hint (H), undo of the last drawn stroke (Z, outside
+    the pinyin field; inside the pinyin field Z is a pinyin letter and
+    Backspace edits text), clear all cells (Delete) and replay stroke order
+    (P), each shown as a keycap on its button,
   * context translation spoiler setting: hidden until clicked in Anki and
     Writing, toggles back, auto-saved,
   * plain Writing reveal has no verdict row and no «Ответ показан» label,
@@ -206,7 +208,7 @@ DEFAULT_SETTINGS = {
     "hotkey_sentence": "t",
     "hotkey_undo_rating": "ctrl+z",
     "hotkey_hint": "h",
-    "hotkey_undo_stroke": "backspace",
+    "hotkey_undo_stroke": "z",
     "hotkey_clear_strokes": "delete",
     "hotkey_replay_strokes": "p",
     "card_order": "random",
@@ -217,6 +219,8 @@ DEFAULT_SETTINGS = {
     "write_zoom": 100,
     "write_fullscreen_size": 0,
     "brush_style": "pen",
+    "brush_size": 100,
+    "brush_opacity": 100,
     "brush_color": "#ece9f4",
     "auto_update": False,
     "new_limit": 0,
@@ -278,11 +282,11 @@ ANDROID_BASE_APK = TMP_DIR / "ui_android_base.apk"
 
 
 def prepare_android_fixture() -> dict:
-    """Local Android release feed with a full APK and a delta patch from 1.4.2."""
+    """Local Android release feed with a full APK and a delta patch from 1.4.3."""
     ANDROID_FEED_DIR.mkdir(parents=True, exist_ok=True)
     ANDROID_BASE_APK.write_bytes(b"Kai-Android-installed-APK-fixture\n" * 400)
     apk_name = f"Kai-{UPDATE_FEED_VERSION}-android.apk"
-    patch_name = f"Kai-{UPDATE_FEED_VERSION}-from-1.4.2-android.patch"
+    patch_name = f"Kai-{UPDATE_FEED_VERSION}-from-1.4.3-android.patch"
     payload = update_feed_payload(with_asset=False)
     payload["assets"] = [
         {
@@ -329,10 +333,10 @@ def check_update_panel_states(page, tag: str) -> None:
     check(
         status.get("platform") == "windows"
         and status.get("can_install") is False
-        and status.get("current_version") == "1.4.2"
+        and status.get("current_version") == "1.4.3"
         and status.get("state") == "available"
         and "auto_blocked" in status,
-        f"{tag}: source-mode update status reports Windows, version 1.4.2, no in-app install",
+        f"{tag}: source-mode update status reports Windows, version 1.4.3, no in-app install",
         status,
     )
 
@@ -370,14 +374,14 @@ def check_update_panel_states(page, tag: str) -> None:
     )
 
     # Release equal to the current version -> up-to-date state without action buttons.
-    write_update_feed(payload=update_feed_payload(version="1.4.2", with_asset=False))
+    write_update_feed(payload=update_feed_payload(version="1.4.3", with_asset=False))
     page.click("#update-check-btn")
     page.wait_for_function(
         "() => document.querySelector('#update-status').textContent.includes('У вас последняя версия Kai')",
         timeout=15000,
     )
     check(
-        norm(text(page, "#update-status")) == "У вас последняя версия Kai (1.4.2)."
+        norm(text(page, "#update-status")) == "У вас последняя версия Kai (1.4.3)."
         and page.locator("#update-actions").inner_text().strip() == ""
         and page.locator("#update-message").is_hidden()
         and page.locator("#update-progress").is_hidden(),
@@ -2013,11 +2017,11 @@ def run_flow(page, state):
     check(
         text(page, "#hint-btn .tool-key") == "H"
         and page.locator("#hint-btn").get_attribute("title") == "Показать подсказку по штрихам (H)"
-        and text(page, "#undo-stroke .tool-key") == "Backspace"
-        and page.locator("#undo-stroke").get_attribute("title") == "Отменить последний штрих (Backspace)"
+        and text(page, "#undo-stroke .tool-key") == "Z"
+        and page.locator("#undo-stroke").get_attribute("title") == "Отменить последний штрих (Z)"
         and text(page, "#clear-all .tool-key") == "Delete"
         and page.locator("#clear-all").get_attribute("title") == "Очистить все клетки (Delete)",
-        "Writing tool buttons show their default hotkey keycaps and tooltips H / Backspace / Delete",
+        "Writing tool buttons show their default hotkey keycaps and tooltips H / Z / Delete",
     )
     # The Delete hotkey clears every drawn cell during the answer step.
     draw_char(page, 0, "一")
@@ -2056,10 +2060,20 @@ def run_flow(page, state):
         "after card 1 Good the visible undo button in the Writing train bar is enabled",
     )
 
-    # Z undoes the last rating: card 1 comes back revealed, progress and reviews are restored.
-    # Clicking the prompt moves focus out of the auto-focused pinyin field (Z inside it types text).
+    # Ctrl+Z undoes the last rating: card 1 comes back revealed, progress and
+    # reviews are restored. Clicking the prompt moves focus out of the
+    # auto-focused pinyin field. Plain Z now belongs to Writing stroke undo, so
+    # it must not undo the rating.
     page.locator(".prompt-text").click()
     page.keyboard.press("z")
+    page.wait_for_timeout(150)
+    check(
+        norm(text(page, ".prompt-text")) == c2["ru"]
+        and page.locator("#answer-panel").count() == 0
+        and page.locator("#undo-rating").is_enabled(),
+        "Z outside the pinyin field no longer undoes the Writing rating (Z is the stroke-undo key)",
+    )
+    page.keyboard.press("Control+z")
     wait_exact(page, ".prompt-text", c1["ru"])
     wait_visible(page, "#answer-panel")
     undo_state = page.evaluate(
@@ -2075,7 +2089,7 @@ def run_flow(page, state):
         undo_state["count"] == "Осталось: 300" and undo_state["answer"] == "一"
         and undo_state["disabled"] == [False, False] and undo_state["undoDisabled"]
         and writing_reviews_after_undo == 0,
-        "Z undoes the Writing rating: card 1 is back revealed with 300 left, no Writing review row and the undo button disabled again",
+        "Ctrl+Z undoes the Writing rating: card 1 is back revealed with 300 left, no Writing review row and the undo button disabled again",
         (undo_state, writing_reviews_after_undo),
     )
     c1_after_undo = {c["idx"]: c for c in api("/api/cards?deck_id=1")["cards"]}[1]
@@ -2085,13 +2099,13 @@ def run_flow(page, state):
         "undo restores card 1 Writing progress to new",
         c1_after_undo["modes"]["writing"],
     )
-    # With an empty undo stack Z does nothing and keeps the revealed card.
-    page.keyboard.press("z")
+    # With an empty undo stack Ctrl+Z does nothing and keeps the revealed card.
+    page.keyboard.press("Control+z")
     page.wait_for_timeout(150)
     check(
         norm(text(page, ".prompt-text")) == c1["ru"] and page.locator("#answer-panel").count() == 1
         and norm(text(page, ".train-count")) == "Осталось: 300",
-        "Z with nothing left to undo keeps the current revealed card",
+        "Ctrl+Z with nothing left to undo keeps the current revealed card",
     )
     page.keyboard.press("e")
     wait_exact(page, ".prompt-text", c2["ru"])
@@ -2175,7 +2189,7 @@ def run_flow(page, state):
     )
     check(cell["bg"] == "rgb(36, 36, 36)", "drawing cell is dark", cell)
 
-    # 1.4.2: no inline zoom controls in the Writing field; zoom is chosen in
+    # 1.4.3: no inline zoom controls in the Writing field; zoom is chosen in
     # Settings → «Письмо» and applied to the cells on return; the fullscreen
     # button expands the drawing area and toggles back.
     zoom_ui_js = """() => {
@@ -2409,38 +2423,38 @@ def run_flow(page, state):
 
     check(
         page.locator("#undo-stroke kbd.tool-key").count() == 1
-        and text(page, "#undo-stroke kbd.tool-key") == "Backspace"
-        and page.locator("#undo-stroke").get_attribute("title") == "Отменить последний штрих (Backspace)",
-        "undo-stroke button shows the Backspace hotkey in its label and tooltip",
+        and text(page, "#undo-stroke kbd.tool-key") == "Z"
+        and page.locator("#undo-stroke").get_attribute("title") == "Отменить последний штрих (Z)",
+        "undo-stroke button shows the Z hotkey in its label and tooltip",
     )
     draw_char(page, 0, "一")
     check(page.locator('.cell-box[data-cell="0"].has-strokes').count() == 1, "cell 0 marked as having strokes")
     check(page.locator("#undo-stroke").is_enabled() and page.locator("#clear-all").is_enabled(), "undo and clear enabled after drawing")
     page.click("#undo-stroke")
     check(page.locator('.cell-box[data-cell="0"].has-strokes').count() == 0 and page.locator("#undo-stroke").is_disabled(), "undo removed the stroke")
-    # Backspace hotkey removes the last drawn stroke (focus is outside the pinyin input).
+    # Z hotkey removes the last drawn stroke (focus is outside the pinyin input).
     draw_char(page, 0, "一")
-    check(page.locator("#undo-stroke").is_enabled(), "stroke redrawn before testing the Backspace hotkey")
-    page.keyboard.press("Backspace")
+    check(page.locator("#undo-stroke").is_enabled(), "stroke redrawn before testing the Z hotkey")
+    page.keyboard.press("z")
     check(
         page.locator('.cell-box[data-cell="0"].has-strokes').count() == 0
         and page.locator("#undo-stroke").is_disabled() and page.locator("#clear-all").is_disabled(),
-        "Backspace undoes the last drawn stroke in Writing",
+        "Z undoes the last drawn stroke in Writing",
     )
-    # Backspace also undoes a stroke when the focused pinyin field is empty
-    # (the pointerdown on the canvas keeps focus in the empty field).
+    # Z is a pinyin letter: in the focused empty pinyin field it is typed as
+    # text and does not undo the stroke.
     draw_char(page, 0, "一")
     pin = page.locator("#pinyin-input")
     pin.click()
-    page.keyboard.press("Backspace")
+    page.keyboard.press("z")
     check(
-        page.locator('.cell-box[data-cell="0"].has-strokes').count() == 0
-        and page.locator("#undo-stroke").is_disabled()
-        and pin.input_value() == ""
+        page.locator('.cell-box[data-cell="0"].has-strokes').count() == 1
+        and page.locator("#undo-stroke").is_enabled()
+        and pin.input_value() == "z"
         and page.evaluate("() => document.activeElement.id") == "pinyin-input",
-        "Backspace undoes the stroke while focus stays in the empty pinyin input",
+        "Z typed into the focused empty pinyin input enters the letter and keeps the stroke",
     )
-    draw_char(page, 0, "一")
+    pin.fill("")
     draw_char(page, 1, "半")
     check(page.locator('.cell-box[data-cell="0"].has-strokes').count() == 1 and page.locator('.cell-box[data-cell="1"].has-strokes').count() == 1, "stroke redrawn in cell 0 and cell 1 drawn")
     # A non-empty pinyin field keeps native Backspace text editing; strokes stay.
@@ -2996,8 +3010,8 @@ def run_flow(page, state):
     log("[4] Settings: auto-save on every change, 14 fonts, theme, speed, order, spoiler switch, defaults, limits validation, nine hotkeys (conflicts, special keys, combos) -> blue + Georgia + 0.5x + forward + A/D/G/Y")
     nav(page, "settings")
     wait_visible(page, "#settings-form")
-    check(page.locator('meta[name="kai-version"]').get_attribute("content") == "1.4.2", "page meta carries app version 1.4.2", page.locator('meta[name="kai-version"]').get_attribute("content"))
-    check(text(page, "#settings-version") == "Kai · версия 1.4.2", "settings shows app version", text(page, "#settings-version"))
+    check(page.locator('meta[name="kai-version"]').get_attribute("content") == "1.4.3", "page meta carries app version 1.4.3", page.locator('meta[name="kai-version"]').get_attribute("content"))
+    check(text(page, "#settings-version") == "Kai · версия 1.4.3", "settings shows app version", text(page, "#settings-version"))
     check(
         page.locator("#settings-save").count() == 0
         and page.locator("#settings-defaults").count() == 1
@@ -3073,7 +3087,7 @@ def run_flow(page, state):
     check(
         page.locator("#update-panel").count() == 1
         and page.locator("#update-title").count() == 1
-        and text(page, "#update-current") == "1.4.2"
+        and text(page, "#update-current") == "1.4.3"
         and text(page, "#update-platform") == "Windows"
         and page.locator("#update-check-btn").count() == 1
         and norm(text(page, "#update-status")) == "Нажмите «Проверить обновления», чтобы узнать о новой версии.",
@@ -3128,13 +3142,13 @@ def run_flow(page, state):
         "hotkey_sentence": "T",
         "hotkey_undo_rating": "Ctrl+Z",
         "hotkey_hint": "H",
-        "hotkey_undo_stroke": "Backspace",
+        "hotkey_undo_stroke": "Z",
         "hotkey_clear_strokes": "Delete",
         "hotkey_replay_strokes": "P",
     }
     check(
         all(text(page, f'[data-capture="{key}"]') == label for key, label in hk_defaults.items()),
-        "settings shows all nine default hotkeys: Q / E / R / T / Ctrl+Z / H / Backspace / Delete / P",
+        "settings shows all nine default hotkeys: Q / E / R / T / Ctrl+Z / H / Z / Delete / P",
         {key: text(page, f'[data-capture="{key}"]') for key in hk_defaults},
     )
     hk_fields = page.evaluate(
@@ -3152,7 +3166,7 @@ def run_flow(page, state):
             {"key": "hotkey_sentence", "label": "Прослушать предложение", "aria": "Клавиша «Прослушать предложение»: T. Нажмите, чтобы изменить"},
             {"key": "hotkey_undo_rating", "label": "Отменить оценку", "aria": "Клавиша «Отменить оценку»: Ctrl+Z. Нажмите, чтобы изменить"},
             {"key": "hotkey_hint", "label": "Подсказка Writing", "aria": "Клавиша «Подсказка Writing»: H. Нажмите, чтобы изменить"},
-            {"key": "hotkey_undo_stroke", "label": "Отменить последний штрих Writing", "aria": "Клавиша «Отменить последний штрих Writing»: Backspace. Нажмите, чтобы изменить"},
+            {"key": "hotkey_undo_stroke", "label": "Отменить последний штрих Writing", "aria": "Клавиша «Отменить последний штрих Writing»: Z. Нажмите, чтобы изменить"},
             {"key": "hotkey_clear_strokes", "label": "Очистить все клетки Writing", "aria": "Клавиша «Очистить все клетки Writing»: Delete. Нажмите, чтобы изменить"},
             {"key": "hotkey_replay_strokes", "label": "Повторить порядок черт Writing", "aria": "Клавиша «Повторить порядок черт Writing»: P. Нажмите, чтобы изменить"},
         ]
@@ -3329,7 +3343,7 @@ def run_flow(page, state):
     check(
         all(text(page, f'[data-capture="{key}"]') == label for key, label in hk_defaults.items())
         and page.locator(".hotkey-field.is-conflict").count() == 0,
-        "defaults button resets all nine hotkeys to Q / E / R / T / Ctrl+Z / H / Backspace / Delete / P",
+        "defaults button resets all nine hotkeys to Q / E / R / T / Ctrl+Z / H / Z / Delete / P",
         {key: text(page, f'[data-capture="{key}"]') for key in hk_defaults},
     )
 
@@ -3437,29 +3451,43 @@ def run_flow(page, state):
     wait_exact(page, '[data-capture="hotkey_good"]', "E")
     page.wait_for_function("() => document.querySelector('#settings-error').hidden", timeout=5000)
 
-    # Z is not pinned either: plain Z can be assigned and saved like any other key.
+    # Plain Z now belongs to stroke undo by default, so assigning it to
+    # sentence audio highlights both fields and is rejected.
     page.click('[data-capture="hotkey_sentence"]')
     wait_exact(page, '[data-capture="hotkey_sentence"]', "Нажмите клавишу…")
     page.keyboard.press("z")
     wait_exact(page, '[data-capture="hotkey_sentence"]', "Z")
-    expected_z = settings_with(hotkey_sentence="z")
+    conflict_state = page.evaluate(
+        """() => ({
+            fields: Array.from(document.querySelectorAll('.hotkey-field.is-conflict')).map(f => f.dataset.key),
+            notes: Array.from(document.querySelectorAll('.hotkey-field.is-conflict .conflict-note')).map(n => n.textContent.trim()),
+        })"""
+    )
     check(
-        page.locator(".hotkey-field.is-conflict").count() == 0
-        and wait_settings(expected_z) == expected_z,
-        "Z is not reserved: sentence audio can be assigned to plain Z and saved",
-        api("/api/settings"),
+        conflict_state["fields"] == ["hotkey_sentence", "hotkey_undo_stroke"]
+        and conflict_state["notes"] == ["— клавиши совпадают", "— клавиши совпадают"],
+        "Z on sentence audio highlights sentence audio and Writing stroke undo as a duplicate pair",
+        conflict_state,
+    )
+    wait_visible(page, "#settings-error")
+    check(
+        text(page, "#settings-error") == "Клавиши «Прослушать предложение» и «Отменить последний штрих Writing» не должны совпадать."
+        and api("/api/settings") == DEFAULT_SETTINGS,
+        "Z on sentence audio is rejected automatically and not saved",
+        text(page, "#settings-error"),
     )
     page.click('[data-capture="hotkey_sentence"]')
     wait_exact(page, '[data-capture="hotkey_sentence"]', "Нажмите клавишу…")
     page.keyboard.press("t")
     wait_exact(page, '[data-capture="hotkey_sentence"]', "T")
+    page.wait_for_function("() => document.querySelector('#settings-error').hidden", timeout=5000)
     check(wait_settings(DEFAULT_SETTINGS) == DEFAULT_SETTINGS, "sentence hotkey restored to T", api("/api/settings"))
 
-    # Duplicate validation covers the new Writing/undo actions too: Backspace
-    # (undo stroke), Ctrl+Z (rating undo) and Delete (clear cells) on Good are
+    # Duplicate validation covers the Writing/undo actions too: Z (undo
+    # stroke), Ctrl+Z (rating undo) and Delete (clear cells) on Good are
     # rejected with an error naming the colliding pair.
     for key_name, shown, other_key, other_label, error_text in (
-        ("Backspace", "Backspace", "hotkey_undo_stroke", "Отменить последний штрих Writing",
+        ("z", "Z", "hotkey_undo_stroke", "Отменить последний штрих Writing",
          "Клавиши «Хорошо» и «Отменить последний штрих Writing» не должны совпадать."),
         ("Control+z", "Ctrl+Z", "hotkey_undo_rating", "Отменить оценку",
          "Клавиши «Хорошо» и «Отменить оценку» не должны совпадать."),
@@ -3531,7 +3559,7 @@ def run_flow(page, state):
         wait_settings(DEFAULT_SETTINGS) == DEFAULT_SETTINGS
         and all(text(page, f'[data-capture="{key}"]') == label for key, label in hk_defaults.items())
         and page.locator(".hotkey-field.is-conflict").count() == 0,
-        "defaults resets the named keys and combos back to Q/E/R/T/Ctrl+Z/H/Backspace/Delete/P",
+        "defaults resets the named keys and combos back to Q/E/R/T/Ctrl+Z/H/Z/Delete/P",
         api("/api/settings"),
     )
 
@@ -3841,7 +3869,7 @@ def run_flow(page, state):
     )
 
     # ---------------------------------------------------------- 4b. help
-    log("[4b] Help modal with all reference sections (stats, undo button + legacy Z, icon-only audio/zhonga buttons, spoilers, nine configurable hotkeys, Backspace undo, auto-save)")
+    log("[4b] Help modal with all reference sections (stats, undo button + Ctrl+Z, icon-only audio/zhonga buttons, spoilers, nine configurable hotkeys, Z undo, ten brushes, auto-save)")
     page.click("#help-btn")
     wait_visible(page, ".help-modal")
     check(text(page, ".help-modal .modal-head h2") == "Справка", "help modal title")
@@ -3909,17 +3937,18 @@ def run_flow(page, state):
         "масштаб клеток (от 100% до 300%)" in help_text
         and "размер клеток в полноэкранном режиме (по размеру экрана или 800–1600 px)" in help_text
         and "выбираются в «настройках» в разделе «письмо» и сразу применяются к тренировке" in help_text
-        and "там же выбирается цвет кисти" in help_text
-        and "один из четырёх базовых или любой свой через палитру" in help_text
-        and "иероглифы рисуются пером" in help_text
+        and "там же выбирается кисть — «перо»" in help_text
+        and "одна из девяти кистей, перенесённых из krita 4" in help_text
+        and "её толщина (от 20% до 400% от родного размера) и непрозрачность (от 1% до 100%)" in help_text
+        and "а также цвет кисти — один из четырёх базовых или любой свой через палитру" in help_text
         and "кнопка с иконкой разворачивания открывает поле для письма на весь экран" in help_text
         and "клетки максимально увеличиваются под размер экрана" in help_text,
-        "help documents Writing zoom (to 300%), fullscreen size, pen colour choices and the maximized fullscreen field",
+        "help documents Writing zoom (to 300%), fullscreen size, the pen and nine Krita brushes with size/opacity, pen colour choices and the maximized fullscreen field",
     )
     check(
         "стиль кисти" not in help_text
         and all(word not in help_text for word in ("карандаш", "маркер", "каллиграф", "аэрограф", "акварел")),
-        "help no longer mentions the removed brush styles",
+        "help no longer mentions the removed generic brush styles",
     )
     check(
         "автоматически озвучивать слово после показа ответа" in help_text
@@ -3975,9 +4004,9 @@ def run_flow(page, state):
     )
     check(
         "отменить последнюю нарисованную черту" in help_text
-        and "клавишей backspace" in help_text
-        and "пока в поле есть текст, backspace удаляет символы" in help_text,
-        "help explains Backspace undo for the last drawn Writing stroke",
+        and "клавишей z" in help_text
+        and "пока поле пиньиня в фокусе, z вводится как обычная буква, а backspace удаляет символы" in help_text,
+        "help explains Z undo for the last drawn Writing stroke and that Z stays a pinyin letter in the field",
     )
     check(
         "все изменения сохраняются автоматически сразу после изменения настройки" in help_text
@@ -3989,7 +4018,7 @@ def run_flow(page, state):
         "переназначаются все действия тренировки" in help_text
         and "«отменить оценку» (по умолчанию ctrl+z)" in help_text
         and "«подсказка writing» (h)" in help_text
-        and "«отменить последний штрих writing» (backspace)" in help_text
+        and "«отменить последний штрих writing» (z)" in help_text
         and "«очистить все клетки writing» (delete)" in help_text
         and "«повторить порядок черт writing» (p)" in help_text
         and "сочетание с ctrl, alt, shift" in help_text
@@ -7365,15 +7394,15 @@ def run_flow(page, state):
         revs3,
     )
 
-    # --- Z on the summary brings back the last card with its answer; re-rating hits the limit again.
-    page.keyboard.press("z")
+    # --- Ctrl+Z on the summary brings back the last card with its answer; re-rating hits the limit again.
+    page.keyboard.press("Control+z")
     wait_exact(page, ".prompt-text", deck1[300]["ru"])
     wait_visible(page, "#answer-panel")
     check(
         norm(text(page, ".train-count")) == "Осталось: 2"
         and text(page, ".answer-hanzi") == deck1[300]["hanzi"]
         and text(page, ".answer-pinyin") == deck1[300]["pinyin"],
-        "Z on the limit summary brings card 300 back with its revealed answer (2 left: 300 + learning 301)",
+        "Ctrl+Z on the limit summary brings card 300 back with its revealed answer (2 left: 300 + learning 301)",
         (text(page, ".train-count"), text(page, ".answer-hanzi")),
     )
     undo_limits = w_limits_at(new_done=1, new_remaining=1, new_available=297, queue_new=1, hidden_new=296)
@@ -7400,7 +7429,7 @@ def run_flow(page, state):
         norm(text(page, "#sum-undo")) == "Отменить последнюю оценку Ctrl+Z" and text(page, "#sum-undo kbd") == "Ctrl+Z",
         "the limit summary undo button shows «Отменить последнюю оценку» and Ctrl+Z",
     )
-    # The visible undo button on the summary works like Z: card 300 comes back revealed.
+    # The visible undo button on the summary works like Ctrl+Z: card 300 comes back revealed.
     page.click("#sum-undo")
     wait_exact(page, ".prompt-text", deck1[300]["ru"])
     wait_visible(page, "#answer-panel")
@@ -7805,16 +7834,16 @@ def run_flow(page, state):
     wait_exact(page, ".prompt-text", deck1[299]["ru"])
     check(norm(text(page, ".train-count")) == "Осталось: 296", "returning to the train tab restores the running session on card 299", text(page, ".train-count"))
     # The restored Writing card auto-focuses its pinyin field; move focus out so
-    # plain Z is the rating-undo shortcut instead of typing a letter.
+    # Ctrl+Z is the rating-undo shortcut (plain Z is stroke undo).
     page.locator(".prompt-text").click()
-    page.keyboard.press("z")
+    page.keyboard.press("Control+z")
     wait_exact(page, ".prompt-text", deck1[201]["ru"])
     wait_visible(page, "#answer-panel")
     check(
         norm(text(page, ".train-count")) == "Осталось: 297"
         and text(page, ".answer-hanzi") == deck1[201]["hanzi"]
         and text(page, ".answer-pinyin") == deck1[201]["pinyin"],
-        "Z undoes the auto-suspending rating: card 201 is back with its revealed answer (297 left)",
+        "Ctrl+Z undoes the auto-suspending rating: card 201 is back with its revealed answer (297 left)",
         (text(page, ".prompt-text"), text(page, ".train-count")),
     )
     c201_undone = {c["idx"]: c for c in api("/api/cards?deck_id=1")["cards"]}[201]
@@ -7981,7 +8010,7 @@ def run_flow(page, state):
     check(
         zip_names == ["app.db", "manifest.json"] and zip_test is None
         and b_manifest.get("format") == "kai-backup" and b_manifest.get("version") == 1
-        and b_manifest.get("app_version") == "1.4.2"
+        and b_manifest.get("app_version") == "1.4.3"
         and str(b_manifest.get("created_at", "")).endswith("Z")
         and b_manifest.get("database") == {
             "path": "app.db", "size": len(b_db_bytes),
@@ -8994,9 +9023,10 @@ def focus_android(page, state):
         and "кнопка «назад» возвращает на предыдущий шаг" in help_text
         and "кнопка с иконкой разворачивания открывает поле для письма на весь экран" in help_text
         and "масштаб клеток (от 100% до 300%)" in help_text
-        and "там же выбирается цвет кисти" in help_text
-        and "четырёх базовых или любой свой через палитру" in help_text
-        and "иероглифы рисуются пером" in help_text
+        and "там же выбираются кисть — «перо» или одна из девяти кистей из krita 4" in help_text
+        and "её толщина (от 20% до 400% от родного размера) и непрозрачность (от 1% до 100%)" in help_text
+        and "а также цвет кисти — один из четырёх базовых или любой свой через палитру" in help_text
+        and "предпросмотр кисти" in help_text
         and "стиль кисти" not in help_text
         and "размер клеток в полноэкранном режиме (по размеру экрана или 800–1600 px)" in help_text
         and "загружаются только изменения между установленной и новой версией apk" in help_text
@@ -9068,7 +9098,7 @@ def focus_android(page, state):
         and writing_android["undoTitle"] == "Отменить последний штрих"
         and writing_android["clearTitle"] == "Очистить все клетки"
         and writing_android["hintText"] == "Подсказка"
-        and "Backspace" not in writing_android["undoText"]
+        and "Z" not in writing_android["undoText"]
         and "Delete" not in writing_android["clearText"],
         "focus[android]: Writing tool buttons drop keycaps and keyboard hints on Android",
         writing_android,
@@ -9135,6 +9165,11 @@ def focus_android(page, state):
                 brushStyleSelects: document.querySelectorAll('#set-brush-style').length,
                 brushStyleLabels: Array.from(document.querySelectorAll('#settings-form .setting-label'))
                     .filter(el => el.textContent.includes('Стиль кисти')).length,
+                brushTiles: document.querySelectorAll('#brush-styles .brush-style-tile').length,
+                brushSizeRange: !!document.querySelector('#set-brush-size'),
+                brushSizeNum: !!document.querySelector('#set-brush-size-num'),
+                brushOpacityRange: !!document.querySelector('#set-brush-opacity'),
+                brushOpacityNum: !!document.querySelector('#set-brush-opacity-num'),
                 brushPreview: !!document.querySelector('#brush-preview'),
                 brushSwatches: document.querySelectorAll('#brush-swatches [data-brush-color]').length,
                 brushCustom: !!document.querySelector('#set-brush-color-custom'),
@@ -9146,14 +9181,17 @@ def focus_android(page, state):
         and settings_android["autoPronounce"] and settings_android["writingHeading"]
         and settings_android["writeZoom"] and settings_android["writeFullscreenSize"]
         and settings_android["brushStyleSelects"] == 0 and settings_android["brushStyleLabels"] == 0
+        and settings_android["brushTiles"] == 10
+        and settings_android["brushSizeRange"] and settings_android["brushSizeNum"]
+        and settings_android["brushOpacityRange"] and settings_android["brushOpacityNum"]
         and settings_android["brushPreview"] and settings_android["brushCustom"]
         and settings_android["brushSwatches"] == 4,
-        "focus[android]: Settings has no hotkey section or style selector on Android but keeps Writing, fullscreen size, pen preview, 4 preset colours + palette and auto-pronounce",
+        "focus[android]: Settings has no hotkey section on Android but keeps Writing, fullscreen size, 10 brush tiles with size/opacity, preview, 4 preset colours + palette and auto-pronounce",
         settings_android,
     )
     check(
-        text(page, "#update-platform") == "Android" and text(page, "#update-current") == "1.4.2",
-        "focus[android]: update panel reports Android and version 1.4.2",
+        text(page, "#update-platform") == "Android" and text(page, "#update-current") == "1.4.3",
+        "focus[android]: update panel reports Android and version 1.4.3",
         (text(page, "#update-platform"), text(page, "#update-current")),
     )
     page.click("#update-check-btn")
@@ -9165,7 +9203,7 @@ def focus_android(page, state):
     check(
         update_status["platform"] == "android" and update_status["can_install"] is True
         and update_status["patch_available"] is True
-        and update_status["patch_name"] == f"Kai-{UPDATE_FEED_VERSION}-from-1.4.2-android.patch"
+        and update_status["patch_name"] == f"Kai-{UPDATE_FEED_VERSION}-from-1.4.3-android.patch"
         and update_status["patch_size"] == 1_200_000 and update_status["download_size"] == 1_200_000
         and update_status["asset_size"] == 25_000_000
         and "patch_url" not in update_status and "patch_sha256" not in update_status,
@@ -9470,8 +9508,9 @@ def focus_writing(page, state):
     check(
         page.locator(".type-badge.is-writing").count() == 1
         and page.locator(".cell-canvas").count() >= 1
-        and page.locator("#undo-stroke kbd.tool-key").inner_text().strip() == "Backspace",
-        "focus[writing]: Writing session opens with drawing cells and the Backspace undo keycap",
+        and page.locator(".cell-live").count() == page.locator(".cell-canvas").count()
+        and page.locator("#undo-stroke kbd.tool-key").inner_text().strip() == "Z",
+        "focus[writing]: Writing session opens with drawing cells, live overlays and the Z undo keycap",
     )
     card = api("/api/cards?deck_id=1")["cards"][0]
     check(
@@ -9752,7 +9791,8 @@ def focus_writing(page, state):
         "focus[writing]: clear hand-drawn 午 is recognized first (looseness + shape rerank)",
         wu_ranking,
     )
-    # Draw, undo with Backspace (outside the input), then verify native editing in a non-empty field.
+    # Draw, undo with Z (outside the input), then verify native editing and
+    # that Z stays a pinyin letter inside the field.
     draw_char(page, 0, card["hanzi"][0])
     check(
         page.locator('.cell-box[data-cell="0"].has-strokes').count() == 1
@@ -9760,11 +9800,11 @@ def focus_writing(page, state):
         "focus[writing]: drawing a stroke enables undo",
     )
     page.locator(".prompt-text").click()
-    page.keyboard.press("Backspace")
+    page.keyboard.press("z")
     check(
         page.locator('.cell-box[data-cell="0"].has-strokes').count() == 0
         and page.locator("#undo-stroke").is_disabled(),
-        "focus[writing]: Backspace outside the pinyin field undoes the last stroke",
+        "focus[writing]: Z outside the pinyin field undoes the last stroke",
     )
     draw_char(page, 0, card["hanzi"][0])
     pin = page.locator("#pinyin-input")
@@ -9778,6 +9818,111 @@ def focus_writing(page, state):
         "focus[writing]: Backspace in a non-empty pinyin field edits text and keeps the stroke",
     )
     pin.fill("")
+    page.keyboard.press("z")
+    check(
+        pin.input_value() == "z"
+        and page.locator('.cell-box[data-cell="0"].has-strokes').count() == 1
+        and page.locator("#undo-stroke").is_enabled(),
+        "focus[writing]: Z typed into the focused pinyin field (even when empty) stays text and keeps the stroke",
+    )
+    pin.fill("")
+
+    # --- Krita brush drawing: live overlay opacity, committed layer, Z undo ---
+    api("/api/settings", "PUT", {"brush_style": "chalk_soft", "brush_size": 140, "brush_opacity": 60})
+    focus_start(page)
+    focus_open_deck(page, "writing")
+    wait_visible(page, ".prompt-text")
+    brush_state_js = """() => {
+        const count = (sel) => {
+            const cv = document.querySelector(sel);
+            const d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+            let painted = 0, strong = 0, light = 0;
+            for (let i = 0; i < d.length; i += 4) {
+                if (d[i + 3] > 0) {
+                    painted += 1;
+                    if (d[i + 3] >= 32) {
+                        strong += 1;
+                        if (Math.abs(d[i] - 236) <= 24 && Math.abs(d[i + 1] - 233) <= 24 && Math.abs(d[i + 2] - 244) <= 24) light += 1;
+                    }
+                }
+            }
+            return {painted, strong, light, width: cv.width, height: cv.height};
+        };
+        const live = document.querySelector('.cell-box[data-cell="0"] canvas.cell-live');
+        return {
+            live: count('.cell-box[data-cell="0"] canvas.cell-live'),
+            committed: count('.cell-box[data-cell="0"] canvas.cell-canvas'),
+            liveOpacity: live.style.opacity,
+            strokes: HD.state.session.current.cells[0].length,
+        };
+    }"""
+    check(
+        page.evaluate(
+            """() => {
+                const box = document.querySelector('.cell-box[data-cell="0"]');
+                const live = box.querySelector('canvas.cell-live');
+                return !!live && live.width === 512 && live.height === 512
+                    && HD.state.settings.brush_style === 'chalk_soft'
+                    && HD.state.settings.brush_size === 140 && HD.state.settings.brush_opacity === 60;
+            }"""
+        ),
+        "focus[writing]: Chalk Soft 140% / 60% loads into Writing with a 512px live overlay",
+    )
+    brush_box = page.locator('.cell-box[data-cell="0"] canvas.cell-canvas').bounding_box()
+    brush_pts = [(50, 70), (90, 96), (140, 118), (190, 150), (215, 172)]
+    page.mouse.move(
+        brush_box["x"] + brush_pts[0][0] / 256 * brush_box["width"],
+        brush_box["y"] + brush_pts[0][1] / 256 * brush_box["height"],
+    )
+    page.mouse.down()
+    for px, py in brush_pts[1:]:
+        page.mouse.move(
+            brush_box["x"] + px / 256 * brush_box["width"],
+            brush_box["y"] + py / 256 * brush_box["height"],
+            steps=4,
+        )
+    brush_mid = page.evaluate(brush_state_js)
+    check(
+        brush_mid["live"]["painted"] > 100 and brush_mid["committed"]["painted"] == 0
+        and abs(float(brush_mid["liveOpacity"]) - 0.6) < 1e-6 and brush_mid["strokes"] == 0,
+        "focus[writing]: while drawing with Chalk Soft only the live overlay paints (at 60% opacity), committed stays empty until pointerup",
+        brush_mid,
+    )
+    page.mouse.up()
+    page.wait_for_timeout(80)
+    brush_done = page.evaluate(brush_state_js)
+    check(
+        brush_done["committed"]["painted"] > 100
+        and brush_done["committed"]["strong"] > 100
+        and brush_done["committed"]["light"] / max(1, brush_done["committed"]["strong"]) > 0.9
+        and brush_done["live"]["painted"] == 0 and brush_done["liveOpacity"] == "1"
+        and brush_done["strokes"] == 1,
+        "focus[writing]: pointerup commits the Chalk Soft stroke into the cell canvas, clears the live overlay and resets its opacity",
+        brush_done,
+    )
+    # The exact same brush settings must reproduce the same committed stroke
+    # after undo + redraw (deterministic seed from cell/stroke/first point).
+    page.keyboard.press("z")
+    page.wait_for_timeout(80)
+    check(
+        page.evaluate("() => HD.state.session.current.cells[0].length") == 0
+        and page.evaluate(
+            """() => {
+                const cv = document.querySelector('.cell-box[data-cell="0"] canvas.cell-canvas');
+                const d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+                let n = 0;
+                for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n += 1;
+                return n;
+            }"""
+        ) == 0,
+        "focus[writing]: Z undoes the committed Chalk Soft stroke after pointerup",
+    )
+    # Restore the default pen for the remaining Writing scenarios.
+    api("/api/settings", "PUT", {"brush_style": "pen", "brush_size": 100, "brush_opacity": 100})
+    focus_start(page)
+    focus_open_deck(page, "writing")
+    wait_visible(page, ".prompt-text")
+    draw_char(page, 0, card["hanzi"][0])
     # Hint reveals one pale stroke on demand.
     page.click("#hint-btn")
     page.wait_for_selector("#cells.has-hint", timeout=5000)
@@ -10027,9 +10172,9 @@ def focus_settings(page, state):
     nav(page, "settings")
     wait_visible(page, "#settings-form")
     check(
-        page.locator('meta[name="kai-version"]').get_attribute("content") == "1.4.2"
-        and text(page, "#settings-version") == "Kai · версия 1.4.2",
-        "focus[settings]: app version 1.4.2 is shown",
+        page.locator('meta[name="kai-version"]').get_attribute("content") == "1.4.3"
+        and text(page, "#settings-version") == "Kai · версия 1.4.3",
+        "focus[settings]: app version 1.4.3 is shown",
     )
     check(
         page.locator("#settings-save").count() == 0
@@ -10044,9 +10189,9 @@ def focus_settings(page, state):
         page.locator("#set-auto-update").count() == 1
         and not page.locator("#set-auto-update").is_checked()
         and page.locator("#update-panel").count() == 1
-        and text(page, "#update-current") == "1.4.2"
+        and text(page, "#update-current") == "1.4.3"
         and text(page, "#update-platform") == "Windows",
-        "focus[settings]: update panel, auto-update switch off and version 1.4.2 are shown",
+        "focus[settings]: update panel, auto-update switch off and version 1.4.3 are shown",
     )
     page.click("#update-check-btn")
     page.wait_for_function(
@@ -10117,10 +10262,20 @@ def focus_settings(page, state):
         and not page.locator("#set-context-spoiler-pinyin").is_checked(),
         "focus[settings]: defaults reset both spoiler switches and selects",
     )
-    # --- Writing section: zoom (up to 300%), exact fullscreen size, pen colour
-    # (4 presets + free colour palette) + opaque pen preview, auto-pronounce
-    # switch (off by default), auto-save and defaults reset.  Only the pen
-    # remains: there is no brush style selector.
+
+    # --- Writing section: zoom (up to 300%), exact fullscreen size, ten brushes
+    # (Перо + nine Krita 4 presets), thickness 20..400%, opacity 1..100%,
+    # brush colour (4 presets + free palette), brush preview, auto-pronounce.
+    valid_styles = [
+        "pen", "wet_bristles_rough", "wet_bristles", "charcoal_pencil_thin",
+        "chalk_soft", "chalk_grainy", "dry_textured_creases", "dry_brushing",
+        "bristles_5_flat", "bristles_4_glaze",
+    ]
+    brush_labels = [
+        "Перо", "Wet Bristles Rough", "Wet Bristles", "Charcoal Pencil Thin",
+        "Chalk Soft", "Chalk Grainy", "Dry Textured Creases", "Dry Brushing",
+        "Bristles-5 Flat", "Bristles-4 Glaze",
+    ]
     writing_controls = page.evaluate(
         """() => {
             const zoom = document.querySelector('#set-write-zoom');
@@ -10138,6 +10293,22 @@ def focus_settings(page, state):
                     if (data[i + 3] === 255) opaque += 1;
                 }
             }
+            const attr = (sel) => {
+                const el = document.querySelector(sel);
+                return el ? {
+                    type: el.type, min: el.min, max: el.max, step: el.step, value: el.value,
+                    inputmode: el.getAttribute('inputmode'),
+                } : null;
+            };
+            const tiles = Array.from(document.querySelectorAll('#brush-styles .brush-style-tile')).map(b => ({
+                key: b.dataset.brushStyle,
+                label: b.textContent.trim(),
+                active: b.classList.contains('is-active'),
+                checked: b.getAttribute('aria-checked'),
+                role: b.getAttribute('role'),
+                aria: b.getAttribute('aria-label'),
+            }));
+            const group = document.querySelector('#brush-styles');
             return {
                 headings: Array.from(document.querySelectorAll('#settings-form .settings-heading')).map(el => el.textContent.trim()),
                 zoomValues: Array.from(zoom.options).map(o => o.value),
@@ -10151,6 +10322,19 @@ def focus_settings(page, state):
                     .filter(el => el.textContent.includes('Стиль кисти')).length,
                 brushStyles: Array.from(window.HD.BRUSH_STYLES || []).map(item => ({key: item.key, label: item.label})),
                 defaultBrushStyle: window.HD.DEFAULT_BRUSH_STYLE,
+                sizeMin: window.HD.BRUSH_SIZE_MIN, sizeMax: window.HD.BRUSH_SIZE_MAX, sizeDefault: window.HD.DEFAULT_BRUSH_SIZE,
+                opacityMin: window.HD.BRUSH_OPACITY_MIN, opacityMax: window.HD.BRUSH_OPACITY_MAX,
+                opacityDefault: window.HD.DEFAULT_BRUSH_OPACITY,
+                groupRole: group ? group.getAttribute('role') : null,
+                groupLabelled: group ? group.getAttribute('aria-labelledby') : null,
+                tiles,
+                hint: (document.querySelector('#brush-style-hint') || {}).textContent || '',
+                sizeRange: attr('#set-brush-size'),
+                sizeNum: attr('#set-brush-size-num'),
+                opacityRange: attr('#set-brush-opacity'),
+                opacityNum: attr('#set-brush-opacity-num'),
+                sizeLabel: ((document.querySelector('label[for="set-brush-size"]') || {}).textContent || ''),
+                opacityLabel: ((document.querySelector('label[for="set-brush-opacity"]') || {}).textContent || ''),
                 previewLabel: (document.querySelector('.brush-preview-row .setting-label') || {}).textContent || '',
                 swatches: swatches.map(s => s.dataset.brushColor),
                 activeSwatch: swatches.filter(s => s.getAttribute('aria-checked') === 'true').map(s => s.dataset.brushColor),
@@ -10177,9 +10361,27 @@ def focus_settings(page, state):
         ]
         and writing_controls["fullscreenValue"] == "0"
         and writing_controls["styleSelects"] == 0 and writing_controls["styleLabels"] == 0
-        and writing_controls["brushStyles"] == [{"key": "pen", "label": "Перо"}]
+        and writing_controls["brushStyles"] == [{"key": k, "label": l} for k, l in zip(valid_styles, brush_labels)]
         and writing_controls["defaultBrushStyle"] == "pen"
-        and writing_controls["previewLabel"] == "Предпросмотр пера"
+        and (writing_controls["sizeMin"], writing_controls["sizeMax"], writing_controls["sizeDefault"]) == (20, 400, 100)
+        and (writing_controls["opacityMin"], writing_controls["opacityMax"], writing_controls["opacityDefault"]) == (1, 100, 100)
+        and writing_controls["groupRole"] == "radiogroup" and writing_controls["groupLabelled"] == "brush-style-label"
+        and len(writing_controls["tiles"]) == 10
+        and [t["key"] for t in writing_controls["tiles"]] == valid_styles
+        and [t["label"] for t in writing_controls["tiles"]] == brush_labels
+        and [t["key"] for t in writing_controls["tiles"] if t["active"]] == ["pen"]
+        and [t["key"] for t in writing_controls["tiles"] if t["checked"] == "true"] == ["pen"]
+        and all(t["role"] == "radio" and t["aria"].startswith("Кисть: " + t["label"]) for t in writing_controls["tiles"])
+        and writing_controls["hint"].startswith("Перо — ") and "прежнее перо Kai" in writing_controls["hint"]
+        and writing_controls["sizeRange"] == {"type": "range", "min": "20", "max": "400", "step": "1", "value": "100", "inputmode": None}
+        and writing_controls["sizeNum"] == {"type": "number", "min": "20", "max": "400", "step": "1", "value": "100", "inputmode": "numeric"}
+        and writing_controls["opacityRange"] == {"type": "range", "min": "1", "max": "100", "step": "1", "value": "100", "inputmode": None}
+        and writing_controls["opacityNum"] == {"type": "number", "min": "1", "max": "100", "step": "1", "value": "100", "inputmode": "numeric"}
+        and "Толщина кисти" in norm(writing_controls["sizeLabel"])
+        and "От 20% до 400% от родного размера кисти — как Size в Krita" in norm(writing_controls["sizeLabel"])
+        and "Непрозрачность кисти" in norm(writing_controls["opacityLabel"])
+        and "От 1% до 100% — как Opacity в Krita" in norm(writing_controls["opacityLabel"])
+        and writing_controls["previewLabel"] == "Предпросмотр кисти"
         and writing_controls["swatches"] == ["#ece9f4", "#f2c14e", "#ff7a6b", "#5cc8ff"]
         and writing_controls["activeSwatch"] == ["#ece9f4"]
         and writing_controls["customType"] == "color"
@@ -10190,7 +10392,7 @@ def focus_settings(page, state):
         and writing_controls["previewPainted"] > 100
         and writing_controls["previewOpaque"] / max(1, writing_controls["previewPainted"]) > 0.75
         and not writing_controls["autoPronounce"],
-        "focus[settings]: «Письмо» has zoom to 300%, exact fullscreen size, one opaque pen without a style selector, «Перо» as the only brush, four preset colours, a colour palette, a painted pen preview and auto-pronounce off",
+        "focus[settings]: «Письмо» has zoom to 300%, exact fullscreen size, ten brush tiles (Перо + 9 Krita), thickness/opacity sliders, four preset colours, a colour palette, a painted pen preview and auto-pronounce off",
         writing_controls,
     )
     check(
@@ -10198,27 +10400,90 @@ def focus_settings(page, state):
         and norm(text(page, 'label[for="set-auto-pronounce"]')).startswith("Автоматически озвучивать слово после показа ответа"),
         "focus[settings]: auto-pronounce switch is labelled as playing the word after the answer is shown",
     )
-    # Retired styles from 1.4.2 are rejected by the API and never saved.
-    retired_status, retired_body = api_raw("/api/settings", "PUT", {"brush_style": "calligraphy"})
+    # Retired styles from 1.4.2 and unknown brush values are rejected by the API.
+    for retired_style in ("calligraphy", "fountain", "standard", "watercolor", "ordinary", "ink"):
+        retired_status, retired_body = api_raw("/api/settings", "PUT", {"brush_style": retired_style})
+        check(
+            retired_status == 400 and retired_body == {"error": "Стиль кисти: выберите значение из списка."}
+            and api("/api/settings") == DEFAULT_SETTINGS,
+            "focus[settings]: the API rejects the retired style " + retired_style + " and keeps defaults",
+            (retired_status, retired_body),
+        )
+    for bad_size in (19, 401, 0, "100", 100.5):
+        bad_status, bad_body = api_raw("/api/settings", "PUT", {"brush_size": bad_size})
+        check(
+            bad_status == 400 and bad_body == {"error": "Толщина кисти: целое число от 20 до 400%."}
+            and api("/api/settings") == DEFAULT_SETTINGS,
+            "focus[settings]: the API rejects invalid brush_size " + repr(bad_size),
+            (bad_status, bad_body),
+        )
+    for bad_opacity in (0, 101, -5, "50", 50.5):
+        bad_status, bad_body = api_raw("/api/settings", "PUT", {"brush_opacity": bad_opacity})
+        check(
+            bad_status == 400 and bad_body == {"error": "Непрозрачность кисти: целое число от 1 до 100%."}
+            and api("/api/settings") == DEFAULT_SETTINGS,
+            "focus[settings]: the API rejects invalid brush_opacity " + repr(bad_opacity),
+            (bad_status, bad_body),
+        )
+    for style in valid_styles:
+        saved_style = api("/api/settings", "PUT", {"brush_style": "  " + style.upper() + "  "})
+        check(
+            saved_style.get("brush_style") == style,
+            "focus[settings]: the API accepts brush_style " + style + " case-insensitively",
+            saved_style.get("brush_style"),
+        )
     check(
-        retired_status == 400 and retired_body == {"error": "Доступен только стиль кисти «Перо»."}
-        and api("/api/settings") == DEFAULT_SETTINGS,
-        "focus[settings]: the API rejects the retired calligraphy style and keeps the pen",
-        (retired_status, retired_body),
+        api("/api/settings", "PUT", {"brush_style": "pen", "brush_size": 100, "brush_opacity": 100}) == DEFAULT_SETTINGS,
+        "focus[settings]: brush style, size and opacity boundaries restore to defaults",
     )
     page.select_option("#set-write-zoom", "300")
     page.select_option("#set-write-fullscreen-size", "1000")
     page.click('#brush-swatches [data-brush-color="#f2c14e"]')
     page.check("#set-auto-pronounce")
     expected = settings_with(
-        write_zoom=300, write_fullscreen_size=1000, brush_style="pen",
+        write_zoom=300, write_fullscreen_size=1000, brush_style="pen", brush_size=100, brush_opacity=100,
         brush_color="#f2c14e", auto_pronounce=True,
     )
     check(
         wait_settings(expected) == expected,
-        "focus[settings]: zoom 300%, fullscreen size 1000, pen colour and auto-pronounce auto-save",
+        "focus[settings]: zoom 300%, fullscreen size 1000, pen defaults at 100%/100%, pen colour and auto-pronounce auto-save",
         api("/api/settings"),
     )
+
+    def preview_info():
+        return page.evaluate(
+            """() => {
+                const canvas = document.querySelector('#brush-preview');
+                const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+                let painted = 0, opaque = 0, alphaSum = 0, gold = 0, sky = 0;
+                for (let i = 0; i < data.length; i += 4) {
+                    if (data[i + 3] > 0) {
+                        painted += 1;
+                        alphaSum += data[i + 3];
+                        if (data[i + 3] === 255) opaque += 1;
+                        if (Math.abs(data[i] - 242) <= 24 && Math.abs(data[i + 1] - 193) <= 24 && Math.abs(data[i + 2] - 78) <= 32) gold += 1;
+                        if (Math.abs(data[i] - 92) <= 24 && Math.abs(data[i + 1] - 200) <= 24 && Math.abs(data[i + 2] - 255) <= 32) sky += 1;
+                    }
+                }
+                return {painted, opaque, alphaSum, gold, sky, width: canvas.width, height: canvas.height};
+            }"""
+        )
+
+    def set_range(selector, value):
+        page.evaluate(
+            """([sel, v]) => {
+                const el = document.querySelector(sel);
+                el.value = String(v);
+                el.dispatchEvent(new Event('input', {bubbles: true}));
+                el.dispatchEvent(new Event('change', {bubbles: true}));
+            }""",
+            [selector, value],
+        )
+
+    def set_num(selector, value):
+        page.fill(selector, str(value))
+        page.locator(selector).dispatch_event("change")
+
     brush_ui = page.evaluate(
         """() => {
             const swatches = Array.from(document.querySelectorAll('#brush-swatches [data-brush-color]'));
@@ -10261,7 +10526,7 @@ def focus_settings(page, state):
         "#12ab34",
     )
     expected_custom = settings_with(
-        write_zoom=300, write_fullscreen_size=1000, brush_style="pen",
+        write_zoom=300, write_fullscreen_size=1000, brush_style="pen", brush_size=100, brush_opacity=100,
         brush_color="#12ab34", auto_pronounce=True,
     )
     check(
@@ -10301,7 +10566,7 @@ def focus_settings(page, state):
     )
     page.click('#brush-swatches [data-brush-color="#5cc8ff"]')
     expected_sky = settings_with(
-        write_zoom=300, write_fullscreen_size=1000, brush_style="pen",
+        write_zoom=300, write_fullscreen_size=1000, brush_style="pen", brush_size=100, brush_opacity=100,
         brush_color="#5cc8ff", auto_pronounce=True,
     )
     check(
@@ -10326,28 +10591,170 @@ def focus_settings(page, state):
         "focus[settings]: sky preset is active and the custom palette control follows it",
         sky_ui,
     )
+
+    # --- Brush tiles, thickness and opacity sliders with live preview ---
+    pen_preview = preview_info()
+    # Pick Chalk Soft: active tile, hint, saved brush_style and a repainted preview.
+    page.click('[data-brush-style="chalk_soft"]')
+    expected_chalk = settings_with(
+        write_zoom=300, write_fullscreen_size=1000, brush_style="chalk_soft", brush_size=100, brush_opacity=100,
+        brush_color="#5cc8ff", auto_pronounce=True,
+    )
+    check(
+        wait_settings(expected_chalk) == expected_chalk,
+        "focus[settings]: clicking the Chalk Soft tile auto-saves brush_style",
+        api("/api/settings"),
+    )
+    tile_ui = page.evaluate(
+        """() => ({
+            active: Array.from(document.querySelectorAll('.brush-style-tile.is-active')).map(b => b.dataset.brushStyle),
+            checked: Array.from(document.querySelectorAll('.brush-style-tile[aria-checked="true"]')).map(b => b.dataset.brushStyle),
+            hint: document.querySelector('#brush-style-hint').textContent,
+            activeEl: document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.brushStyle || null : null,
+        })"""
+    )
+    chalk_preview = preview_info()
+    check(
+        tile_ui["active"] == ["chalk_soft"] and tile_ui["checked"] == ["chalk_soft"]
+        and tile_ui["hint"] == "Chalk Soft — Мягкая пастель с зернистым штрихом"
+        and chalk_preview["painted"] > 100 and chalk_preview["alphaSum"] != pen_preview["alphaSum"],
+        "focus[settings]: Chalk Soft becomes the active tile, shows its hint and repaints the preview with the brush",
+        (tile_ui, pen_preview, chalk_preview),
+    )
+    # Thickness slider + number input stay in sync and auto-save (140%).
+    set_range("#set-brush-size", 140)
+    expected_size = settings_with(
+        write_zoom=300, write_fullscreen_size=1000, brush_style="chalk_soft", brush_size=140, brush_opacity=100,
+        brush_color="#5cc8ff", auto_pronounce=True,
+    )
+    check(
+        wait_settings(expected_size) == expected_size,
+        "focus[settings]: thickness slider value 140% auto-saves brush_size",
+        api("/api/settings"),
+    )
+    size_ui = page.evaluate(
+        """() => ({
+            range: document.querySelector('#set-brush-size').value,
+            num: document.querySelector('#set-brush-size-num').value,
+        })"""
+    )
+    size_preview = preview_info()
+    check(
+        size_ui == {"range": "140", "num": "140"}
+        and size_preview["painted"] > 100 and size_preview["alphaSum"] != chalk_preview["alphaSum"],
+        "focus[settings]: changing the thickness slider updates the number field and repaints the preview at the new size",
+        (size_ui, size_preview),
+    )
+    # Opacity number input + slider stay in sync and auto-save (65%).
+    set_num("#set-brush-opacity-num", 65)
+    expected_opacity = settings_with(
+        write_zoom=300, write_fullscreen_size=1000, brush_style="chalk_soft", brush_size=140, brush_opacity=65,
+        brush_color="#5cc8ff", auto_pronounce=True,
+    )
+    check(
+        wait_settings(expected_opacity) == expected_opacity,
+        "focus[settings]: opacity number input 65% auto-saves brush_opacity",
+        api("/api/settings"),
+    )
+    opacity_ui = page.evaluate(
+        """() => ({
+            range: document.querySelector('#set-brush-opacity').value,
+            num: document.querySelector('#set-brush-opacity-num').value,
+        })"""
+    )
+    opacity_preview = preview_info()
+    check(
+        opacity_ui == {"range": "65", "num": "65"}
+        and opacity_preview["painted"] > 100
+        and opacity_preview["alphaSum"] < size_preview["alphaSum"] * 0.9,
+        "focus[settings]: changing opacity updates its slider and makes the preview visibly more transparent",
+        (opacity_ui, size_preview, opacity_preview),
+    )
+    # Invalid thickness: the UI error explains the 20..400% bounds and does not save.
+    set_num("#set-brush-size-num", 500)
+    wait_visible(page, "#settings-error")
+    check(
+        norm(text(page, "#settings-error")) == "Толщина кисти: целое число от 20 до 400%."
+        and api("/api/settings") == expected_opacity,
+        "focus[settings]: thickness 500% is rejected in the UI with the 20..400% error and not saved",
+        norm(text(page, "#settings-error")),
+    )
+    set_num("#set-brush-size-num", 140)
+    page.wait_for_function("() => document.querySelector('#settings-error').hidden", timeout=5000)
+    check(wait_settings(expected_opacity) == expected_opacity, "focus[settings]: valid thickness restores the controls")
+    # Invalid opacity: the UI error explains the 1..100% bounds and does not save.
+    set_num("#set-brush-opacity-num", 0)
+    wait_visible(page, "#settings-error")
+    check(
+        norm(text(page, "#settings-error")) == "Непрозрачность кисти: целое число от 1 до 100%."
+        and api("/api/settings") == expected_opacity,
+        "focus[settings]: opacity 0% is rejected in the UI with the 1..100% error and not saved",
+        norm(text(page, "#settings-error")),
+    )
+    set_num("#set-brush-opacity-num", 65)
+    page.wait_for_function("() => document.querySelector('#settings-error').hidden", timeout=5000)
+    check(wait_settings(expected_opacity) == expected_opacity, "focus[settings]: valid opacity restores the controls")
+    # Every brush tile renders a non-empty preview with the chosen 140% / 65% settings.
+    current_style = "chalk_soft"
+    for style, label in zip(valid_styles, brush_labels):
+        if style != current_style:
+            page.click(f'[data-brush-style="{style}"]')
+            expected_style = settings_with(
+                write_zoom=300, write_fullscreen_size=1000, brush_style=style, brush_size=140, brush_opacity=65,
+                brush_color="#5cc8ff", auto_pronounce=True,
+            )
+            check(
+                wait_settings(expected_style) == expected_style,
+                "focus[settings]: tile " + style + " auto-saves while keeping size/opacity",
+                api("/api/settings"),
+            )
+            current_style = style
+        info = preview_info()
+        hint = text(page, "#brush-style-hint")
+        check(
+            info["painted"] > 100 and info["width"] == 480 and info["height"] == 144
+            and hint.startswith(label + " — "),
+            "focus[settings]: " + label + " tile repaints a non-empty preview and shows its hint",
+            (info, hint),
+        )
+    # Defaults reset every Writing control, including the sampled brush tile and sliders.
     page.click("#settings-defaults")
     check(
         wait_settings(DEFAULT_SETTINGS) == DEFAULT_SETTINGS,
-        "focus[settings]: defaults also reset the «Письмо» settings and auto-pronounce",
+        "focus[settings]: defaults also reset the «Письмо» brush settings and auto-pronounce",
         api("/api/settings"),
+    )
+    reset_preview = preview_info()
+    reset_state = page.evaluate(
+        """() => ({
+            active: Array.from(document.querySelectorAll('.brush-style-tile.is-active')).map(b => b.dataset.brushStyle),
+            checked: Array.from(document.querySelectorAll('.brush-style-tile[aria-checked="true"]')).map(b => b.dataset.brushStyle),
+            hint: document.querySelector('#brush-style-hint').textContent,
+            sizeRange: document.querySelector('#set-brush-size').value,
+            sizeNum: document.querySelector('#set-brush-size-num').value,
+            opacityRange: document.querySelector('#set-brush-opacity').value,
+            opacityNum: document.querySelector('#set-brush-opacity-num').value,
+            activeSwatch: Array.from(document.querySelectorAll('#brush-swatches [data-brush-color][aria-checked="true"]')).map(s => s.dataset.brushColor),
+            customActive: document.querySelector('#brush-custom').classList.contains('is-active'),
+            customValue: document.querySelector('#set-brush-color-custom').value,
+            hex: document.querySelector('#brush-color-value').textContent.trim(),
+        })"""
     )
     check(
         page.locator("#set-write-zoom").input_value() == "100"
         and page.locator("#set-write-fullscreen-size").input_value() == "0"
         and page.locator("#set-brush-style").count() == 0
-        and page.locator('#brush-swatches [data-brush-color="#ece9f4"]').get_attribute("aria-checked") == "true"
-        and page.locator("#set-brush-color-custom").input_value() == "#ece9f4"
-        and not page.evaluate("document.querySelector('#brush-custom').classList.contains('is-active')")
-        and text(page, "#brush-color-value") == "#ECE9F4"
-        and not page.locator("#set-auto-pronounce").is_checked(),
-        "focus[settings]: controls show defaults again after the reset",
-        {
-            "zoom": page.locator("#set-write-zoom").input_value(),
-            "fullscreen": page.locator("#set-write-fullscreen-size").input_value(),
-            "styleSelect": page.locator("#set-brush-style").count(),
-            "color": page.locator("#set-brush-color-custom").input_value(),
-        },
+        and reset_state["active"] == ["pen"] and reset_state["checked"] == ["pen"]
+        and reset_state["hint"].startswith("Перо — ")
+        and reset_state["sizeRange"] == "100" and reset_state["sizeNum"] == "100"
+        and reset_state["opacityRange"] == "100" and reset_state["opacityNum"] == "100"
+        and reset_state["activeSwatch"] == ["#ece9f4"] and not reset_state["customActive"]
+        and reset_state["customValue"] == "#ece9f4" and reset_state["hex"] == "#ECE9F4"
+        and not page.locator("#set-auto-pronounce").is_checked()
+        and reset_preview["painted"] > 100
+        and reset_preview["opaque"] / max(1, reset_preview["painted"]) > 0.75,
+        "focus[settings]: controls show defaults again after the reset (Перо active, thickness/opacity 100%, light colour, painted opaque preview)",
+        {"reset": reset_state, "preview": reset_preview, "zoom": page.locator("#set-write-zoom").input_value()},
     )
     page.fill("#set-new-limit", "-1")
     wait_visible(page, "#settings-error")
@@ -10369,7 +10776,6 @@ def focus_settings(page, state):
         and api("/api/settings") == DEFAULT_SETTINGS,
         "focus[settings]: duplicate hotkey is rejected and not saved",
     )
-
 
 def focus_spoiler(page, state):
     log("  focus[spoiler] -> " + BASE)
@@ -10505,10 +10911,11 @@ def focus_help(page, state):
         ("оба спойлера работают независимо", "independent translation and pinyin spoilers"),
         ("после показа правильного ответа замочек открывается автоматически", "lock auto-unlock after reveal"),
         ("на следующей карточке иероглифы снова заблокированы", "lock resets on the next card"),
-        ("клавишей backspace", "Backspace stroke undo"),
+        ("клавишей z", "Z stroke undo"),
+        ("пока поле пиньиня в фокусе, z вводится как обычная буква, а backspace удаляет символы", "Z stays a pinyin letter in the field"),
         ("переназначаются все действия тренировки", "all training actions are rebindable"),
         ("«подсказка writing» (h)", "Writing hint hotkey"),
-        ("«отменить последний штрих writing» (backspace)", "Writing stroke undo hotkey"),
+        ("«отменить последний штрих writing» (z)", "Writing stroke undo hotkey"),
         ("«очистить все клетки writing» (delete)", "Writing clear hotkey"),
         ("«повторить порядок черт writing» (p)", "Writing replay hotkey"),
         ("«отменить оценку» (по умолчанию ctrl+z)", "rating undo hotkey"),
@@ -10521,8 +10928,10 @@ def focus_help(page, state):
         ("масштаб клеток (от 100% до 300%)", "writing zoom up to 300%"),
         ("размер клеток в полноэкранном режиме (по размеру экрана или 800–1600 px)", "exact fullscreen field size"),
         ("выбираются в «настройках» в разделе «письмо»", "writing controls in Settings"),
-        ("там же выбирается цвет кисти", "pen colour in Settings"),
-        ("иероглифы рисуются пером", "the pen is the only brush"),
+        ("а также цвет кисти", "pen colour in Settings"),
+        ("одна из девяти кистей, перенесённых из krita 4", "nine Krita brushes plus the pen"),
+        ("её толщина (от 20% до 400% от родного размера) и непрозрачность (от 1% до 100%)", "brush size 20-400% and opacity 1-100%"),
+        ("предпросмотр кисти", "brush preview"),
         ("в версии для windows при запуске и после обновления также удаляются временные копии и недокачанные архивы", "Windows update cleanup of stale copies"),
         ("файлы прошлых версий, которых больше нет в новом релизе, вычищаются по списку файлов релиза", "Windows manifest prune of obsolete files"),
         ("импортированное аудио колод, загруженные данные иероглифов и папка data сохраняются", "user data and runtime cache survive updates"),

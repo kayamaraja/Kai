@@ -65,7 +65,7 @@ DEFAULT_SETTINGS = {
     "hotkey_sentence": "t",
     "hotkey_undo_rating": "ctrl+z",
     "hotkey_hint": "h",
-    "hotkey_undo_stroke": "backspace",
+    "hotkey_undo_stroke": "z",
     "hotkey_clear_strokes": "delete",
     "hotkey_replay_strokes": "p",
     "card_order": "random",
@@ -76,6 +76,8 @@ DEFAULT_SETTINGS = {
     "write_zoom": 100,
     "write_fullscreen_size": 0,
     "brush_style": "pen",
+    "brush_size": 100,
+    "brush_opacity": 100,
     "brush_color": "#ece9f4",
     "auto_update": False,
     "new_limit": 0,
@@ -2129,7 +2131,7 @@ class ApiTests(unittest.TestCase):
                 "hotkey_sentence": "t",
                 "hotkey_undo_rating": "ctrl+z",
                 "hotkey_hint": "h",
-                "hotkey_undo_stroke": "backspace",
+                "hotkey_undo_stroke": "z",
                 "hotkey_clear_strokes": "delete",
                 "hotkey_replay_strokes": "p",
             },
@@ -2142,7 +2144,7 @@ class ApiTests(unittest.TestCase):
                 "Клавиши «Хорошо» и «Подсказка Writing» не должны совпадать.",
             ),
             (
-                {"hotkey_sentence": "Backspace"},
+                {"hotkey_sentence": "Z"},
                 "Клавиши «Прослушать предложение» и «Отменить последний штрих Writing» не должны совпадать.",
             ),
             (
@@ -2171,10 +2173,14 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(
             res.get_json(), {"error": "Клавиши «Снова» и «Прослушать слово» не должны совпадать."}
         )
-        # Plain Z is free now that rating undo defaults to Ctrl+Z.
+        # Plain Z now belongs to stroke undo by default, so assigning it to
+        # another action is an ordinary duplicate-key error.
         ok = self.client.put("/api/settings", json={"hotkey_word": "z"})
-        self.assertEqual(ok.status_code, 200)
-        self.assertEqual(ok.get_json()["hotkey_word"], "z")
+        self.assertEqual(ok.status_code, 400)
+        self.assertEqual(
+            ok.get_json(),
+            {"error": "Клавиши «Прослушать слово» и «Отменить последний штрих Writing» не должны совпадать."},
+        )
         ok = self.client.put(
             "/api/settings",
             json={
@@ -2230,6 +2236,10 @@ class ApiTests(unittest.TestCase):
                 "hotkey_replay_strokes": "alt+shift+p",
             },
         )
+        # Once stroke undo moves off Z, plain Z is free for another action.
+        ok = self.client.put("/api/settings", json={"hotkey_word": "z"})
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(ok.get_json()["hotkey_word"], "z")
         # Canonical duplicates are rejected even when written differently.
         dup = self.client.put("/api/settings", json={"hotkey_hint": "ALT+DELETE"})
         self.assertEqual(dup.status_code, 400)
@@ -2982,7 +2992,7 @@ class ApiTests(unittest.TestCase):
             "hotkey_sentence": "t",
             "hotkey_undo_rating": "ctrl+z",
             "hotkey_hint": "h",
-            "hotkey_undo_stroke": "backspace",
+            "hotkey_undo_stroke": "z",
             "hotkey_clear_strokes": "delete",
             "hotkey_replay_strokes": "p",
             "card_order": "reverse",
@@ -2993,6 +3003,8 @@ class ApiTests(unittest.TestCase):
             "write_zoom": 100,
             "write_fullscreen_size": 0,
             "brush_style": "pen",
+            "brush_size": 100,
+            "brush_opacity": 100,
             "brush_color": "#ece9f4",
             "auto_update": False,
             "new_limit": 0,
@@ -3109,6 +3121,25 @@ class ApiTests(unittest.TestCase):
             {"brush_style": None},
             {"brush_style": 5},
             {"brush_style": ["pen"]},
+            {"brush_style": "pero"},
+            {"brush_style": "krita"},
+            {"brush_size": 19},
+            {"brush_size": 401},
+            {"brush_size": 0},
+            {"brush_size": -100},
+            {"brush_size": 100.5},
+            {"brush_size": "100"},
+            {"brush_size": None},
+            {"brush_size": True},
+            {"brush_size": [100]},
+            {"brush_opacity": 0},
+            {"brush_opacity": 101},
+            {"brush_opacity": -1},
+            {"brush_opacity": 50.5},
+            {"brush_opacity": "50"},
+            {"brush_opacity": None},
+            {"brush_opacity": True},
+            {"brush_opacity": [50]},
             {"brush_color": "black"},
             {"brush_color": "light"},
             {"brush_color": "gold"},
@@ -3162,7 +3193,7 @@ class ApiTests(unittest.TestCase):
                 "Клавиши «Прослушать слово» и «Подсказка Writing» не должны совпадать.",
             ),
             (
-                {"hotkey_sentence": "Backspace"},
+                {"hotkey_sentence": "Z"},
                 "Клавиши «Прослушать предложение» и «Отменить последний штрих Writing» не должны совпадать.",
             ),
             (
@@ -3194,11 +3225,17 @@ class ApiTests(unittest.TestCase):
                 {"write_fullscreen_size": 900},
                 "Размер поля на весь экран: выберите значение из списка.",
             ),
-            ({"brush_style": "fountain"}, "Доступен только стиль кисти «Перо»."),
-            ({"brush_style": "standard"}, "Доступен только стиль кисти «Перо»."),
-            ({"brush_style": "calligraphy"}, "Доступен только стиль кисти «Перо»."),
-            ({"brush_style": "watercolor"}, "Доступен только стиль кисти «Перо»."),
-            ({"brush_style": "airbrush"}, "Доступен только стиль кисти «Перо»."),
+            ({"brush_style": "fountain"}, "Стиль кисти: выберите значение из списка."),
+            ({"brush_style": "standard"}, "Стиль кисти: выберите значение из списка."),
+            ({"brush_style": "calligraphy"}, "Стиль кисти: выберите значение из списка."),
+            ({"brush_style": "watercolor"}, "Стиль кисти: выберите значение из списка."),
+            ({"brush_style": "airbrush"}, "Стиль кисти: выберите значение из списка."),
+            ({"brush_size": 19}, "Толщина кисти: целое число от 20 до 400%."),
+            ({"brush_size": 401}, "Толщина кисти: целое число от 20 до 400%."),
+            ({"brush_size": "100"}, "Толщина кисти: целое число от 20 до 400%."),
+            ({"brush_opacity": 0}, "Непрозрачность кисти: целое число от 1 до 100%."),
+            ({"brush_opacity": 101}, "Непрозрачность кисти: целое число от 1 до 100%."),
+            ({"brush_opacity": "50"}, "Непрозрачность кисти: целое число от 1 до 100%."),
             ({"brush_color": "black"}, "Цвет кисти: укажите цвет в формате #RRGGBB."),
             ({"brush_color": "gold"}, "Цвет кисти: укажите цвет в формате #RRGGBB."),
             ({"new_limit": -1}, "Лимит новых карточек: целое число от 0 до 9999 (0 — без ограничения)."),
@@ -3252,19 +3289,24 @@ class ApiTests(unittest.TestCase):
                 res.get_json()["write_zoom"],
                 res.get_json()["write_fullscreen_size"],
                 res.get_json()["brush_style"],
+                res.get_json()["brush_size"],
+                res.get_json()["brush_opacity"],
                 res.get_json()["brush_color"],
             ),
-            (False, 100, 0, "pen", "#ece9f4"),
+            (False, 100, 0, "pen", 100, 100, "#ece9f4"),
         )
 
-        # Writing zoom, fullscreen size, brush colour and auto-pronounce are validated and persist.
+        # Writing zoom, fullscreen size, brush style/size/opacity/colour and
+        # auto-pronounce are validated and persist.
         res = self.client.put(
             "/api/settings",
             json={
                 "auto_pronounce": True,
                 "write_zoom": 175,
                 "write_fullscreen_size": 1000,
-                "brush_style": " Pen ",
+                "brush_style": " Chalk_Soft ",
+                "brush_size": 140,
+                "brush_opacity": 70,
                 "brush_color": "#F2C14E",
             },
         )
@@ -3275,16 +3317,20 @@ class ApiTests(unittest.TestCase):
                 res.get_json()["write_zoom"],
                 res.get_json()["write_fullscreen_size"],
                 res.get_json()["brush_style"],
+                res.get_json()["brush_size"],
+                res.get_json()["brush_opacity"],
                 res.get_json()["brush_color"],
             ),
-            (True, 175, 1000, "pen", "#f2c14e"),
+            (True, 175, 1000, "chalk_soft", 140, 70, "#f2c14e"),
         )
         res = self.client.put("/api/settings", json={"write_zoom": 125})
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.get_json()["write_zoom"], 125)
         self.assertTrue(res.get_json()["auto_pronounce"])
         self.assertEqual(res.get_json()["write_fullscreen_size"], 1000)
-        self.assertEqual(res.get_json()["brush_style"], "pen")
+        self.assertEqual(res.get_json()["brush_style"], "chalk_soft")
+        self.assertEqual(res.get_json()["brush_size"], 140)
+        self.assertEqual(res.get_json()["brush_opacity"], 70)
         self.assertEqual(res.get_json()["brush_color"], "#f2c14e")
         for zoom in (100, 125, 150, 175, 200, 225, 250, 275, 300):
             res = self.client.put("/api/settings", json={"write_zoom": zoom})
@@ -3294,22 +3340,40 @@ class ApiTests(unittest.TestCase):
             res = self.client.put("/api/settings", json={"write_fullscreen_size": size})
             self.assertEqual(res.status_code, 200)
             self.assertEqual(res.get_json()["write_fullscreen_size"], size)
-        for style in ("pen", "PEN", " Pen ", "  pen  "):
-            res = self.client.put("/api/settings", json={"brush_style": style})
-            self.assertEqual(res.status_code, 200)
-            self.assertEqual(res.get_json()["brush_style"], "pen")
-        # Only the pen remains: every retired or unknown style is rejected by
-        # the API and leaves the saved settings untouched.
+        # All ten brush styles are accepted case-insensitively with surrounding spaces.
+        for style in (
+            "pen", "wet_bristles_rough", "wet_bristles", "charcoal_pencil_thin",
+            "chalk_soft", "chalk_grainy", "dry_textured_creases", "dry_brushing",
+            "bristles_5_flat", "bristles_4_glaze",
+        ):
+            with self.subTest(style=style):
+                res = self.client.put("/api/settings", json={"brush_style": f"  {style.upper()}  "})
+                self.assertEqual(res.status_code, 200)
+                self.assertEqual(res.get_json()["brush_style"], style)
+        res = self.client.put("/api/settings", json={"brush_style": "pen"})
+        self.assertEqual(res.status_code, 200)
+        # Retired styles from Kai <= 1.4.2 and unknown names are rejected by
+        # the API and leave the saved settings untouched.
         for style in (
             "standard", "ordinary", "ink", "fountain", "pencil", "marker",
             "brush", "calligraphy", "airbrush", "watercolor", "Calligraphy",
-            "Watercolor", "", "   ",
+            "Watercolor", "pero", "", "   ",
         ):
             with self.subTest(retired_style=style):
                 res = self.client.put("/api/settings", json={"brush_style": style})
                 self.assertEqual(res.status_code, 400)
-                self.assertEqual(res.get_json(), {"error": "Доступен только стиль кисти «Перо»."})
+                self.assertEqual(res.get_json(), {"error": "Стиль кисти: выберите значение из списка."})
                 self.assertEqual(self.client.get("/api/settings").get_json()["brush_style"], "pen")
+        for size, stored in ((20, 20), (100, 100), (140, 140), (400, 400)):
+            res = self.client.put("/api/settings", json={"brush_size": size})
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.get_json()["brush_size"], stored)
+            self.assertEqual(res.get_json()["brush_opacity"], 70)
+        for opacity, stored in ((1, 1), (50, 50), (70, 70), (100, 100)):
+            res = self.client.put("/api/settings", json={"brush_opacity": opacity})
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.get_json()["brush_opacity"], stored)
+            self.assertEqual(res.get_json()["brush_size"], 400)
         for color, stored in (
             ("#ece9f4", "#ece9f4"),
             ("#FFFFFF", "#ffffff"),
@@ -3327,6 +3391,8 @@ class ApiTests(unittest.TestCase):
                 "write_zoom": 100,
                 "write_fullscreen_size": 0,
                 "brush_style": "pen",
+                "brush_size": 100,
+                "brush_opacity": 100,
                 "brush_color": "#ece9f4",
             },
         )
@@ -3335,6 +3401,8 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(res.get_json()["write_zoom"], 100)
         self.assertEqual(res.get_json()["write_fullscreen_size"], 0)
         self.assertEqual(res.get_json()["brush_style"], "pen")
+        self.assertEqual(res.get_json()["brush_size"], 100)
+        self.assertEqual(res.get_json()["brush_opacity"], 100)
         self.assertEqual(res.get_json()["brush_color"], "#ece9f4")
 
         # Daily limits and the difficult-card threshold are validated and persist.
@@ -3436,7 +3504,10 @@ class ApiTests(unittest.TestCase):
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('write_zoom', '999')")
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('write_fullscreen_size', '999')")
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('brush_style', 'ink')")
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('brush_size', '999')")
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('brush_opacity', 'abc')")
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('brush_color', 'rainbow')")
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('hotkey_undo_stroke', 'backspace')")
         conn.close()
         app2 = create_app(db_path=self.db_path)
         client2 = app2.test_client()
@@ -3451,7 +3522,7 @@ class ApiTests(unittest.TestCase):
                 "hotkey_sentence": "t",
                 "hotkey_undo_rating": "ctrl+z",
                 "hotkey_hint": "h",
-                "hotkey_undo_stroke": "backspace",
+                "hotkey_undo_stroke": "z",
                 "hotkey_clear_strokes": "delete",
                 "hotkey_replay_strokes": "p",
                 "card_order": "random",
@@ -3462,6 +3533,8 @@ class ApiTests(unittest.TestCase):
                 "write_zoom": 100,
                 "write_fullscreen_size": 0,
                 "brush_style": "pen",
+                "brush_size": 100,
+                "brush_opacity": 100,
                 "brush_color": "#ece9f4",
                 "auto_update": False,
                 "new_limit": 0,
@@ -3472,19 +3545,22 @@ class ApiTests(unittest.TestCase):
         conn = sqlite3.connect(self.db_path)
         try:
             keys = {row[0] for row in conn.execute("SELECT key FROM settings")}
-            raw_color = conn.execute("SELECT value FROM settings WHERE key = 'brush_color'").fetchone()[0]
-            raw_style = conn.execute("SELECT value FROM settings WHERE key = 'brush_style'").fetchone()[0]
+            raw = {row[0]: row[1] for row in conn.execute("SELECT key, value FROM settings")}
         finally:
             conn.close()
-        self.assertEqual(raw_color, "#ece9f4")
-        self.assertEqual(raw_style, "pen")
+        self.assertEqual(raw["brush_color"], "#ece9f4")
+        self.assertEqual(raw["brush_style"], "pen")
+        self.assertEqual(raw["brush_size"], "100")
+        self.assertEqual(raw["brush_opacity"], "100")
+        self.assertEqual(raw["hotkey_undo_stroke"], "z")
         self.assertEqual(
             keys,
             {"theme", "font", "hotkey_again", "hotkey_good", "hotkey_word", "hotkey_sentence",
              "hotkey_undo_rating", "hotkey_hint", "hotkey_undo_stroke",
              "hotkey_clear_strokes", "hotkey_replay_strokes",
              "card_order", "example_rate", "context_spoiler", "context_spoiler_pinyin",
-             "auto_pronounce", "write_zoom", "write_fullscreen_size", "brush_style", "brush_color",
+             "auto_pronounce", "write_zoom", "write_fullscreen_size", "brush_style",
+             "brush_size", "brush_opacity", "brush_color",
              "auto_update", "new_limit", "review_limit", "leech_threshold"},
         )
         # Legacy/garbled raw values for the spoilers fall back to "off".
@@ -3580,6 +3656,102 @@ class ApiTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_krita_brush_styles_and_size_opacity_load_and_persist(self):
+        # Every ported Krita 4 brush is accepted as-is (case-insensitive with
+        # surrounding whitespace) and stays in the database across restarts.
+        for style in (
+            "pen", "wet_bristles_rough", "wet_bristles", "charcoal_pencil_thin",
+            "chalk_soft", "chalk_grainy", "dry_textured_creases", "dry_brushing",
+            "bristles_5_flat", "bristles_4_glaze",
+        ):
+            with self.subTest(style=style):
+                conn = sqlite3.connect(self.db_path)
+                with conn:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO settings (key, value) VALUES ('brush_style', ?)",
+                        (f"  {style.upper()}  ",),
+                    )
+                conn.close()
+                app2 = create_app(db_path=self.db_path)
+                client2 = app2.test_client()
+                self.assertEqual(client2.get("/api/settings").get_json()["brush_style"], style)
+                conn = sqlite3.connect(self.db_path)
+                try:
+                    raw = conn.execute("SELECT value FROM settings WHERE key = 'brush_style'").fetchone()[0]
+                finally:
+                    conn.close()
+                self.assertEqual(raw, style)
+        # Size (20..400 %) and opacity (1..100 %) are loaded as integers; a
+        # missing, garbled or out-of-range stored value falls back to 100.
+        for raw_size, raw_opacity, expected_size, expected_opacity in (
+            ("140", "70", 140, 70),
+            ("20", "1", 20, 1),
+            ("400", "100", 400, 100),
+            ("19", "0", 100, 100),
+            ("401", "101", 100, 100),
+            ("abc", "", 100, 100),
+            ("100.5", "70.5", 100, 100),
+        ):
+            with self.subTest(size=raw_size, opacity=raw_opacity):
+                conn = sqlite3.connect(self.db_path)
+                with conn:
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('brush_size', ?)", (raw_size,))
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('brush_opacity', ?)", (raw_opacity,))
+                conn.close()
+                app3 = create_app(db_path=self.db_path)
+                client3 = app3.test_client()
+                loaded = client3.get("/api/settings").get_json()
+                self.assertEqual((loaded["brush_size"], loaded["brush_opacity"]), (expected_size, expected_opacity))
+                conn = sqlite3.connect(self.db_path)
+                try:
+                    raw = {row[0]: row[1] for row in conn.execute(
+                        "SELECT key, value FROM settings WHERE key IN ('brush_size', 'brush_opacity')"
+                    )}
+                finally:
+                    conn.close()
+                self.assertEqual(raw, {"brush_size": str(expected_size), "brush_opacity": str(expected_opacity)})
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        try:
+            with conn:
+                conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('brush_style', ' Chalk_Grainy ')")
+                conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('brush_size', ' 85 ')")
+                conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('brush_opacity', '25')")
+            loaded = load_settings(conn)
+            self.assertEqual((loaded["brush_style"], loaded["brush_size"], loaded["brush_opacity"]), ("chalk_grainy", 85, 25))
+        finally:
+            conn.close()
+
+    def test_legacy_backspace_stroke_undo_migrates_to_z(self):
+        # Kai <= 1.4.2 stored Backspace as the default undo-stroke hotkey.
+        # Upgrading moves it to the new default Z and persists the change.
+        conn = sqlite3.connect(self.db_path)
+        with conn:
+            conn.execute("UPDATE settings SET value = 'backspace' WHERE key = 'hotkey_undo_stroke'")
+        conn.close()
+        app2 = create_app(db_path=self.db_path)
+        client2 = app2.test_client()
+        self.assertEqual(client2.get("/api/settings").get_json()["hotkey_undo_stroke"], "z")
+        conn = sqlite3.connect(self.db_path)
+        try:
+            raw = conn.execute("SELECT value FROM settings WHERE key = 'hotkey_undo_stroke'").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(raw, "z")
+        # If another action already uses Z, Backspace stays so no duplicate
+        # binding is created.
+        conn = sqlite3.connect(self.db_path)
+        with conn:
+            conn.execute("UPDATE settings SET value = 'backspace' WHERE key = 'hotkey_undo_stroke'")
+            conn.execute("UPDATE settings SET value = 'z' WHERE key = 'hotkey_sentence'")
+        conn.close()
+        app3 = create_app(db_path=self.db_path)
+        settings = app3.test_client().get("/api/settings").get_json()
+        self.assertEqual(settings["hotkey_undo_stroke"], "backspace")
+        self.assertEqual(settings["hotkey_sentence"], "z")
+        values = [settings[key] for key, _label in app_module.HOTKEY_LABELS]
+        self.assertEqual(len(values), len(set(values)))
+
     def test_legacy_audio_hotkeys_pick_free_keys_around_saved_ones(self):
         # Older databases had no word/sentence audio keys, and a rating key
         # could legitimately be T (or S) before those keys existed.
@@ -3652,7 +3824,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(settings["hotkey_sentence"], "t")
         self.assertEqual(settings["hotkey_undo_rating"], "ctrl+z")
         self.assertEqual(settings["hotkey_hint"], "s")
-        self.assertEqual(settings["hotkey_undo_stroke"], "backspace")
+        self.assertEqual(settings["hotkey_undo_stroke"], "z")
         self.assertEqual(settings["hotkey_clear_strokes"], "delete")
         self.assertEqual(settings["hotkey_replay_strokes"], "g")
         values = [settings[key] for key, _label in app_module.HOTKEY_LABELS]
@@ -3666,7 +3838,7 @@ class ApiTests(unittest.TestCase):
         app3 = create_app(db_path=self.db_path)
         settings3 = app3.test_client().get("/api/settings").get_json()
         self.assertEqual(settings3["hotkey_undo_rating"], "ctrl+z")
-        self.assertEqual(settings3["hotkey_undo_stroke"], "backspace")
+        self.assertEqual(settings3["hotkey_undo_stroke"], "z")
         saved = app3.test_client().put("/api/settings", json={"theme": "teal"}).get_json()
         self.assertEqual(saved["hotkey_hint"], "s")
         self.assertEqual(saved["hotkey_replay_strokes"], "g")
@@ -4934,25 +5106,79 @@ class ApiTests(unittest.TestCase):
         self.assertNotIn("new_per_day", html)
         self.assertNotIn("plan-list", html)
 
-    def test_brush_engine_and_settings_offer_only_pen(self):
+    def test_brush_engine_offers_pen_and_krita_brushes(self):
+        import struct
+
         brush_js = (ROOT / "static" / "js" / "brush.js").read_text(encoding="utf-8")
-        # One brush only: the pen.  No procedural styles, textures or random
-        # sources remain in the engine.
-        for retired in ("pencil", "marker", "calligraphy", "airbrush", "watercolor", "Math.random"):
-            self.assertNotIn(retired, brush_js, retired)
-        self.assertIn('{ key: "pen", label: "Перо"', brush_js)
+        # The default pen stays (perfect-freehand); nine brushes ported from
+        # the Krita 4 presets use real tip and pattern PNGs.  Rendering stays
+        # deterministic: no Math.random anywhere in the engine.
+        self.assertNotIn("Math.random", brush_js)
+        self.assertIn('key: "pen",', brush_js)
+        self.assertIn('label: "Перо",', brush_js)
         self.assertIn('const DEFAULT_BRUSH_STYLE = "pen";', brush_js)
         self.assertIn("PerfectFreehand", brush_js)
-        # Settings has no style selector; the colour picker and pen preview stay.
+        for key, label in (
+            ("wet_bristles_rough", "Wet Bristles Rough"),
+            ("wet_bristles", "Wet Bristles"),
+            ("charcoal_pencil_thin", "Charcoal Pencil Thin"),
+            ("chalk_soft", "Chalk Soft"),
+            ("chalk_grainy", "Chalk Grainy"),
+            ("dry_textured_creases", "Dry Textured Creases"),
+            ("dry_brushing", "Dry Brushing"),
+            ("bristles_5_flat", "Bristles-5 Flat"),
+            ("bristles_4_glaze", "Bristles-4 Glaze"),
+        ):
+            self.assertIn(f'key: "{key}"', brush_js)
+            self.assertIn(f'label: "{label}"', brush_js)
+        self.assertIn('label: "Перо"', brush_js)
+        # Size (20..400 %) and opacity (1..100 %) mirror Krita's controls.
+        self.assertIn("const BRUSH_SIZE_MIN = 20;", brush_js)
+        self.assertIn("const BRUSH_SIZE_MAX = 400;", brush_js)
+        self.assertIn("const BRUSH_OPACITY_MIN = 1;", brush_js)
+        self.assertIn("const BRUSH_OPACITY_MAX = 100;", brush_js)
+        self.assertIn("normalizeBrushSize", brush_js)
+        self.assertIn("normalizeBrushOpacity", brush_js)
+        self.assertIn("createStrokeRenderer", brush_js)
+        # Every Krita tip and pattern is bundled as an 8-bit greyscale PNG
+        # (bit depth 8, colour type 0) and served by the app.
+        assets = (
+            "tips/chalk_round_hard.png", "tips/chisel_knife.png", "tips/oil_bristle.png",
+            "tips/abominable_snowman.png", "tips/random_particles.png", "tips/rake_flat.png",
+            "tips/rock_pitted.png", "patterns/dotted.png", "patterns/tex9.png", "patterns/paper.png",
+        )
+        for rel in assets:
+            with self.subTest(asset=rel):
+                path = ROOT / "static" / "brushes" / rel
+                self.assertTrue(path.is_file(), rel)
+                data = path.read_bytes()
+                self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+                width, height, depth, color_type = struct.unpack(">IIBB", data[16:26])
+                self.assertGreater(width, 0)
+                self.assertGreater(height, 0)
+                self.assertEqual((depth, color_type), (8, 0), rel)
+                served = self.client.get("/static/brushes/" + rel)
+                self.assertEqual(served.status_code, 200, rel)
+                served.close()
+        # Settings exposes the ten brushes, thickness and opacity sliders plus
+        # the preview; there is no legacy <select> for brush styles.
         settings_js = (ROOT / "static" / "js" / "settings.js").read_text(encoding="utf-8")
-        self.assertNotIn("set-brush-style", settings_js)
-        self.assertNotIn("Стиль кисти", settings_js)
+        self.assertIn('id="brush-styles"', settings_js)
+        self.assertIn("data-brush-style", settings_js)
+        self.assertIn('id="set-brush-size"', settings_js)
+        self.assertIn('id="set-brush-opacity"', settings_js)
         self.assertIn('id="brush-preview"', settings_js)
-        self.assertIn('brush_style: HD.DEFAULT_BRUSH_STYLE', settings_js)
-        # Training always asks the engine for the pen and only picks a colour.
+        self.assertIn("Предпросмотр кисти", settings_js)
+        self.assertNotIn("set-brush-style", settings_js)
+        self.assertIn('brush_style: pending.brush_style', settings_js)
+        self.assertIn("brush_size: pending.brush_size", settings_js)
+        self.assertIn("brush_opacity: pending.brush_opacity", settings_js)
+        # Training picks the saved brush, its thickness and opacity.
         train_js = (ROOT / "static" / "js" / "train.js").read_text(encoding="utf-8")
-        self.assertIn("style: HD.DEFAULT_BRUSH_STYLE", train_js)
-        self.assertNotIn("settings.brush_style", train_js)
+        self.assertIn("HD.brushStyleByKey(settings.brush_style).key", train_js)
+        self.assertIn("HD.normalizeBrushSize(settings.brush_size)", train_js)
+        self.assertIn("HD.normalizeBrushOpacity(settings.brush_opacity)", train_js)
+        self.assertIn("hotkeyFor(\"hotkey_undo_stroke\", \"z\")", train_js)
 
     def test_android_bottom_navigation_styles(self):
         css = (ROOT / "static" / "css" / "style.css").read_text(encoding="utf-8")
@@ -5205,6 +5431,9 @@ class ApiTests(unittest.TestCase):
                 "hotkey_sentence": "y",
                 "card_order": "reverse",
                 "example_rate": 0.5,
+                "brush_style": "chalk_grainy",
+                "brush_size": 165,
+                "brush_opacity": 80,
             },
         )
         self.assertEqual(res.status_code, 200)
@@ -5233,7 +5462,7 @@ class ApiTests(unittest.TestCase):
                 "hotkey_sentence": "y",
                 "hotkey_undo_rating": "ctrl+z",
                 "hotkey_hint": "h",
-                "hotkey_undo_stroke": "backspace",
+                "hotkey_undo_stroke": "z",
                 "hotkey_clear_strokes": "delete",
                 "hotkey_replay_strokes": "p",
                 "card_order": "reverse",
@@ -5243,7 +5472,9 @@ class ApiTests(unittest.TestCase):
                 "auto_pronounce": False,
                 "write_zoom": 100,
                 "write_fullscreen_size": 0,
-                "brush_style": "pen",
+                "brush_style": "chalk_grainy",
+                "brush_size": 165,
+                "brush_opacity": 80,
                 "brush_color": "#ece9f4",
                 "auto_update": False,
                 "new_limit": 0,
@@ -5337,7 +5568,7 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(settings["hotkey_sentence"], "t")
             self.assertEqual(settings["hotkey_undo_rating"], "ctrl+z")
             self.assertEqual(settings["hotkey_hint"], "h")
-            self.assertEqual(settings["hotkey_undo_stroke"], "backspace")
+            self.assertEqual(settings["hotkey_undo_stroke"], "z")
             self.assertEqual(settings["hotkey_clear_strokes"], "delete")
             self.assertEqual(settings["hotkey_replay_strokes"], "p")
             self.assertEqual(settings["new_limit"], "5")
@@ -5563,9 +5794,11 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(settings["hotkey_sentence"], "t")
         self.assertEqual(settings["hotkey_undo_rating"], "ctrl+z")
         self.assertEqual(settings["hotkey_hint"], "h")
-        self.assertEqual(settings["hotkey_undo_stroke"], "backspace")
+        self.assertEqual(settings["hotkey_undo_stroke"], "z")
         self.assertEqual(settings["hotkey_clear_strokes"], "delete")
         self.assertEqual(settings["hotkey_replay_strokes"], "p")
+        self.assertEqual(settings["brush_size"], 100)
+        self.assertEqual(settings["brush_opacity"], 100)
         self.assertEqual(settings["new_limit"], 0)
         self.assertEqual(settings["review_limit"], 0)
         self.assertEqual(settings["leech_threshold"], 8)

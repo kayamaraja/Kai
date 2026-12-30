@@ -1281,6 +1281,16 @@ body.write-fullscreen-open { overflow: hidden; }
 .cells.is-locked .cell-canvas,
 .cells.is-locked .cell canvas { cursor: default; }
 
+/* Committed ink stays on .cell-canvas; the current in-progress stroke is
+   drawn only on the transparent .cell-live overlay above it, so a pointermove
+   never repaints earlier strokes. The clear button stays above both. */
+.cell-canvas { z-index: 0; }
+.cell-live {
+  z-index: 1;
+  pointer-events: none;
+  cursor: default;
+}
+
 .cell-clear {
   position: absolute;
   top: 6px;
@@ -2319,6 +2329,64 @@ table.cards-table {
   width: 100%;
   height: auto;
   aspect-ratio: 480 / 144;
+}
+
+.setting-block {
+  padding: 12px 0;
+  border-bottom: 1px solid #2b2b2b;
+}
+.brush-styles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 6px;
+  margin-top: 10px;
+}
+.brush-style-tile {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--surface-3, #242424);
+  color: var(--muted, #9a9a9a);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.12s ease, color 0.12s ease, box-shadow 0.12s ease, background 0.12s ease;
+}
+.brush-style-tile:hover { border-color: #6a6a6a; color: var(--text); }
+.brush-style-tile.is-active {
+  border-color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.14);
+  color: var(--text);
+  box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.28);
+}
+.brush-style-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.brush-style-hint {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #7c7c7c;
+}
+.brush-range-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.brush-range {
+  width: 150px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.brush-num-input { width: 68px; }
+.brush-range-unit {
+  font-size: 12.5px;
+  color: var(--muted);
 }
 
 .select-wrap { position: relative; }
@@ -3757,6 +3825,8 @@ html[data-platform="android"] .toast-stack { bottom: calc(78px + env(safe-area-i
   .brush-color-picker { justify-content: flex-start; max-width: none; }
   .brush-swatches { justify-content: flex-start; max-width: none; }
   .brush-color-value { text-align: left; }
+  .brush-range { width: 116px; }
+  .brush-styles { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); }
   .cell-clear { top: 4px; right: 4px; width: 22px; height: 22px; }
   .form-grid { grid-template-columns: 1fr; }
   .form-grid .form-field { margin-bottom: 12px; }

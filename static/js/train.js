@@ -629,6 +629,7 @@
         '<div class="cell">' +
           '<div class="cell-hint" lang="zh" aria-hidden="true"></div>' +
           '<canvas class="cell-canvas" width="512" height="512" aria-label="Клетка ' + (i + 1) + '"></canvas>' +
+          '<canvas class="cell-live" width="512" height="512" aria-hidden="true"></canvas>' +
           '<button type="button" class="cell-clear" data-clear-cell="' + i + '" title="Очистить клетку" aria-label="Очистить клетку ' + (i + 1) + '">×</button>' +
         "</div>" +
         '<div class="cell-badge" data-badge="' + i + '"></div>' +
@@ -636,7 +637,7 @@
     ).join("");
     const zoom = writeZoom();
     const hintTitle = hotkeyTitle("Показать подсказку по штрихам", "hotkey_hint", "h");
-    const undoTitle = hotkeyTitle("Отменить последний штрих", "hotkey_undo_stroke", "backspace");
+    const undoTitle = hotkeyTitle("Отменить последний штрих", "hotkey_undo_stroke", "z");
     const clearTitle = hotkeyTitle("Очистить все клетки", "hotkey_clear_strokes", "delete");
     return (
       '<div class="train">' +
@@ -647,7 +648,7 @@
           '<div class="cells" id="cells" style="--write-zoom:' + (zoom / 100) + '">' + cellsHtml + "</div>" +
           '<div class="draw-tools">' +
             '<button type="button" class="tool-btn" id="hint-btn" title="' + esc(hintTitle) + '">Подсказка' + toolKeyHtml("hotkey_hint", "h") + "</button>" +
-            '<button type="button" class="tool-btn" id="undo-stroke" disabled title="' + esc(undoTitle) + '">↶ Отменить' + toolKeyHtml("hotkey_undo_stroke", "backspace") + "</button>" +
+            '<button type="button" class="tool-btn" id="undo-stroke" disabled title="' + esc(undoTitle) + '">↶ Отменить' + toolKeyHtml("hotkey_undo_stroke", "z") + "</button>" +
             '<button type="button" class="tool-btn" id="clear-all" disabled title="' + esc(clearTitle) + '">Очистить' + toolKeyHtml("hotkey_clear_strokes", "delete") + "</button>" +
             '<button type="button" class="tool-btn tool-icon-btn" id="write-fullscreen" title="Открыть на весь экран" aria-label="Открыть поле для письма на весь экран" aria-pressed="false">' + FULLSCREEN_EXPAND_ICON + "</button>" +
           "</div>" +
@@ -738,11 +739,23 @@
       const px = Math.max(1, Number(cellSize) || 0) * dpr;
       target = Math.max(FS_MIN_BACKING, Math.min(FS_MAX_BACKING, Math.ceil(px / 1024) * 1024));
     }
+    const styleIsPen = brushSettings().style === "pen";
     if (area && typeof area.querySelectorAll === "function") {
       $$(".cell-canvas", area).forEach((canvas, idx) => {
         if (canvas.width !== target || canvas.height !== target) {
           canvas.width = target;
           canvas.height = target;
+        }
+        // The live overlay is drawn by the dab engine directly into its
+        // 512x512 reference buffer; the vector pen overlay follows the
+        // committed backing so the ink does not change on pointerup.
+        const live = canvas.parentElement ? canvas.parentElement.querySelector(".cell-live") : null;
+        if (live) {
+          const want = styleIsPen ? target : 512;
+          if (live.width !== want || live.height !== want) {
+            live.width = want;
+            live.height = want;
+          }
         }
         const painter = cur && cur.painters && cur.painters[idx];
         if (typeof painter === "function") painter();
@@ -834,7 +847,10 @@
   function bindTrainEvents(s, cur) {
     const view = HD.els.view;
     cur.painters = [];
-    $$(".cell-canvas", view).forEach((canvas, idx) => bindCellCanvas(canvas, idx, cur));
+    $$(".cell-canvas", view).forEach((canvas, idx) => {
+      const live = canvas.parentElement ? canvas.parentElement.querySelector(".cell-live") : null;
+      bindCellCanvas(canvas, live, idx, cur);
+    });
 
     const exit = $("#exit-session", view);
     if (exit) exit.addEventListener("click", exitSession);
@@ -1037,23 +1053,119 @@
   function brushSettings() {
     const settings = HD.state.settings || {};
     return {
-      style: HD.DEFAULT_BRUSH_STYLE,
+      style: HD.brushStyleByKey(settings.brush_style).key,
       color: HD.brushColorByKey(settings.brush_color).hex,
+      size: HD.normalizeBrushSize(settings.brush_size),
+      opacity: HD.normalizeBrushOpacity(settings.brush_opacity),
     };
   }
 
-  function bindCellCanvas(canvas, idx, cur) {
+  function bindCellCanvas(canvas, liveCanvas, idx, cur) {
     const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const liveCtx = liveCanvas ? liveCanvas.getContext("2d") : null;
     let active = null;
+    let dabRenderer = null;
+    let dabLayer = null;
+    let dabLayerCtx = null;
 
-    function paint(livePoints) {
-      const scale = canvas.width / 256;
-      ctx.setTransform(scale, 0, 0, scale, 0, 0);
-      ctx.clearRect(0, 0, 256, 256);
+    function dabLayerContext() {
+      if (!dabLayer) {
+        dabLayer = document.createElement("canvas");
+        dabLayer.width = 256;
+        dabLayer.height = 256;
+        dabLayerCtx = dabLayer.getContext("2d");
+      }
+      return dabLayerCtx;
+    }
+
+    function syncLiveSize(brush) {
+      if (!liveCanvas) return;
+      const want = brush.style === "pen" ? canvas.width : 512;
+      if (liveCanvas.width !== want || liveCanvas.height !== want) {
+        liveCanvas.width = want;
+        liveCanvas.height = want;
+      }
+    }
+
+    function clearLive() {
+      if (!liveCanvas || !liveCtx) return;
+      liveCtx.setTransform(1, 0, 0, 1, 0, 0);
+      liveCtx.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
+      liveCanvas.style.opacity = "1";
+    }
+
+    // Replays every committed stroke of the cell from cur.cells[idx].
+    // Pen strokes go straight to the backing-resolution canvas (crisp at
+    // 2048), dab brushes are rendered at their native 512x512 reference
+    // buffer through a 256x256 layer and scaled up as one picture per stroke.
+    function paintCommitted() {
       const brush = brushSettings();
       const strokes = cur.cells[idx] || [];
-      for (const stroke of strokes) HD.drawBrushStroke(ctx, stroke, brush.style, brush.color);
-      if (livePoints && livePoints.length) HD.drawBrushStroke(ctx, livePoints, brush.style, brush.color);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (brush.style === "pen") {
+        const scale = canvas.width / 256;
+        ctx.setTransform(scale, 0, 0, scale, 0, 0);
+        for (let si = 0; si < strokes.length; si += 1) {
+          HD.drawBrushStroke(ctx, strokes[si], "pen", brush.color, {
+            size: brush.size,
+            opacity: brush.opacity,
+          });
+        }
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        return;
+      }
+      const layerCtx = dabLayerContext();
+      for (let si = 0; si < strokes.length; si += 1) {
+        const stroke = strokes[si];
+        layerCtx.setTransform(1, 0, 0, 1, 0, 0);
+        layerCtx.clearRect(0, 0, 256, 256);
+        HD.drawBrushStroke(layerCtx, stroke, brush.style, brush.color, {
+          size: brush.size,
+          opacity: brush.opacity,
+          seed: HD.seedForStroke(idx, si, stroke),
+          cellIndex: idx,
+          strokeIndex: si,
+        });
+        ctx.drawImage(dabLayer, 0, 0, canvas.width, canvas.height);
+      }
+    }
+
+    function paintPenLive(points, brush) {
+      if (!liveCanvas || !liveCtx) return;
+      syncLiveSize(brush);
+      const scale = liveCanvas.width / 256;
+      liveCtx.setTransform(1, 0, 0, 1, 0, 0);
+      liveCtx.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
+      liveCtx.setTransform(scale, 0, 0, scale, 0, 0);
+      liveCanvas.style.opacity = "1";
+      HD.drawBrushStroke(liveCtx, points, "pen", brush.color, {
+        size: brush.size,
+        opacity: brush.opacity,
+      });
+      liveCtx.setTransform(1, 0, 0, 1, 0, 0);
+    }
+
+    // Starts an incremental live dab stroke: every pointermove only adds
+    // new dabs and flushes the changed rectangle to the overlay canvas.
+    function startDabLive(points, brush) {
+      if (!liveCanvas || !liveCtx) return null;
+      syncLiveSize(brush);
+      liveCtx.setTransform(1, 0, 0, 1, 0, 0);
+      liveCtx.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
+      liveCanvas.style.opacity = String(brush.opacity / 100);
+      if (!dabRenderer) dabRenderer = HD.createStrokeRenderer();
+      const seed = HD.seedForStroke(idx, cur.cells[idx].length, points);
+      if (!dabRenderer.begin(brush.style, {
+        color: brush.color,
+        size: brush.size,
+        opacity: brush.opacity,
+        seed,
+      })) return null;
+      dabRenderer.addPoint(points[0][0], points[0][1], points[0][2]);
+      if (dabRenderer.hasDirty()) dabRenderer.flushTo(liveCtx);
+      return dabRenderer;
     }
 
     function toPoint(event, rect) {
@@ -1093,6 +1205,7 @@
       if (last && Math.hypot(sample.x - last[0], sample.y - last[1]) < 0.75) return false;
       active.points.push([sample.x, sample.y, sample.pressure]);
       active.lastTime = sample.time;
+      if (active.renderer) active.renderer.addPoint(sample.x, sample.y, sample.pressure);
       return true;
     }
 
@@ -1110,13 +1223,20 @@
       const rect = canvas.getBoundingClientRect();
       const sample = samplePoint(event, rect);
       if (!(event.pointerType === "pen" && Number(event.pressure) > 0)) sample.pressure = 0.66;
+      const brush = brushSettings();
       active = {
         pointerId: event.pointerId,
         points: [[sample.x, sample.y, sample.pressure]],
         lastTime: sample.time,
+        brush,
+        renderer: null,
       };
       try { canvas.setPointerCapture(event.pointerId); } catch (_err) { /* ignore */ }
-      paint(active.points);
+      if (brush.style === "pen") {
+        paintPenLive(active.points, brush);
+      } else {
+        active.renderer = startDabLive(active.points, brush);
+      }
     });
 
     canvas.addEventListener("pointermove", (event) => {
@@ -1138,7 +1258,12 @@
       } else {
         moved = addSample(samplePoint(event, rect));
       }
-      if (moved) paint(active.points);
+      if (!moved) return;
+      if (active.renderer) {
+        if (active.renderer.hasDirty()) active.renderer.flushTo(liveCtx);
+      } else if (active.brush.style === "pen") {
+        paintPenLive(active.points, active.brush);
+      }
     });
 
     function finishStroke(event) {
@@ -1146,8 +1271,9 @@
       const points = active.points;
       active = null;
       try { canvas.releasePointerCapture(event.pointerId); } catch (_err) { /* ignore */ }
+      clearLive();
       if (cur.phase !== "answer") {
-        paint(null);
+        paintCommitted();
         return;
       }
       if (points.length === 1) {
@@ -1156,7 +1282,7 @@
       }
       cur.cells[idx].push(points);
       cur.strokeOrder.push(idx);
-      paint(null);
+      paintCommitted();
       syncTrainControls(cur);
     }
 
@@ -1167,8 +1293,14 @@
     });
     canvas.addEventListener("contextmenu", (event) => event.preventDefault());
 
-    paint(null);
-    cur.painters[idx] = () => paint(null);
+    function resetCell() {
+      syncLiveSize(brushSettings());
+      clearLive();
+      paintCommitted();
+    }
+
+    resetCell();
+    cur.painters[idx] = resetCell;
   }
 
   function repaintCell(cur, idx) {
@@ -1792,19 +1924,7 @@
     }
     if (!cur) return;
 
-    const undoStrokeKey = HD.hotkeyFor("hotkey_undo_stroke", "backspace");
-    // Default Backspace still undoes the last drawn stroke while the pinyin
-    // field is empty; otherwise the field keeps its normal text editing.
-    if (
-      editable && s.type === "writing" && cur.phase === "answer" && combo === "backspace" &&
-      undoStrokeKey === "backspace" && target && target.id === "pinyin-input" &&
-      String(target.value || "").length === 0
-    ) {
-      event.preventDefault();
-      if (cur.strokeOrder && cur.strokeOrder.length) undoStroke(cur);
-      return;
-    }
-
+    const undoStrokeKey = HD.hotkeyFor("hotkey_undo_stroke", "z");
     if (!editable && combo) {
       // Writing actions on the answer step: hint, undo last stroke, clear all.
       if (s.type === "writing" && cur.phase === "answer") {

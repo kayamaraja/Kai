@@ -13,7 +13,7 @@
     hotkey_sentence: "t",
     hotkey_undo_rating: "ctrl+z",
     hotkey_hint: "h",
-    hotkey_undo_stroke: "backspace",
+    hotkey_undo_stroke: "z",
     hotkey_clear_strokes: "delete",
     hotkey_replay_strokes: "p",
     card_order: "random",
@@ -23,6 +23,9 @@
     auto_pronounce: false,
     write_zoom: 100,
     write_fullscreen_size: 0,
+    brush_style: HD.DEFAULT_BRUSH_STYLE,
+    brush_size: HD.DEFAULT_BRUSH_SIZE,
+    brush_opacity: HD.DEFAULT_BRUSH_OPACITY,
     brush_color: "#ece9f4",
     auto_update: false,
     new_limit: 0,
@@ -176,6 +179,9 @@
       auto_pronounce: settings.auto_pronounce === true,
       write_zoom: zoomOption(settings.write_zoom),
       write_fullscreen_size: fullscreenSizeOption(settings.write_fullscreen_size),
+      brush_style: HD.brushStyleByKey(settings.brush_style).key,
+      brush_size: HD.normalizeBrushSize(settings.brush_size),
+      brush_opacity: HD.normalizeBrushOpacity(settings.brush_opacity),
       brush_color: HD.brushColorByKey(settings.brush_color).hex,
       auto_update: settings.auto_update === true,
       new_limit: intOption(settings.new_limit, DEFAULTS.new_limit, 0, LIMIT_MAX),
@@ -215,6 +221,17 @@
         '<span class="brush-swatch-dot" aria-hidden="true"></span>' +
       "</button>"
     ).join("");
+    const brushStyleTiles = HD.BRUSH_STYLES.map((item) => {
+      const active = item.key === pending.brush_style;
+      return (
+        '<button type="button" class="brush-style-tile' + (active ? " is-active" : "") + '" data-brush-style="' + esc(item.key) + '"' +
+          ' role="radio" aria-checked="' + (active ? "true" : "false") + '"' +
+          ' aria-label="Кисть: ' + esc(item.label) + (item.hint ? " — " + esc(item.hint) : "") + '"' +
+          ' title="' + esc(item.label + (item.hint ? " — " + item.hint : "")) + '">' +
+          esc(item.label) +
+        "</button>"
+      );
+    }).join("");
     const hotkeysHtml = HD.isAndroid
       ? ""
       : '<div class="settings-heading">Горячие клавиши</div>' +
@@ -272,6 +289,27 @@
               "</div>" +
             "</div>" +
           "</div>" +
+          '<div class="setting-block">' +
+            '<div class="setting-label" id="brush-style-label">Кисть<span class="setting-hint">«Перо» — прежняя линия с нажимом; девять остальных кистей перенесены из Krita 4 (наконечники, текстуры и кривые нажима). Нажим стилуса, мыши и пальца учитывается</span></div>' +
+            '<div class="brush-styles" id="brush-styles" role="radiogroup" aria-labelledby="brush-style-label">' + brushStyleTiles + "</div>" +
+            '<div class="brush-style-hint" id="brush-style-hint">' + esc(HD.brushStyleByKey(pending.brush_style).hint || "") + "</div>" +
+          "</div>" +
+          '<div class="setting-row">' +
+            '<label class="setting-label" for="set-brush-size">Толщина кисти<span class="setting-hint">От 20% до 400% от родного размера кисти — как Size в Krita</span></label>' +
+            '<div class="setting-control brush-range-control">' +
+              '<input id="set-brush-size" class="brush-range" type="range" min="' + HD.BRUSH_SIZE_MIN + '" max="' + HD.BRUSH_SIZE_MAX + '" step="1" value="' + pending.brush_size + '" aria-label="Толщина кисти, проценты">' +
+              '<input id="set-brush-size-num" class="num-input brush-num-input" type="number" inputmode="numeric" min="' + HD.BRUSH_SIZE_MIN + '" max="' + HD.BRUSH_SIZE_MAX + '" step="1" autocomplete="off" aria-label="Толщина кисти, проценты" value="' + pending.brush_size + '">' +
+              '<span class="brush-range-unit">%</span>' +
+            "</div>" +
+          "</div>" +
+          '<div class="setting-row">' +
+            '<label class="setting-label" for="set-brush-opacity">Непрозрачность кисти<span class="setting-hint">От 1% до 100% — как Opacity в Krita</span></label>' +
+            '<div class="setting-control brush-range-control">' +
+              '<input id="set-brush-opacity" class="brush-range" type="range" min="' + HD.BRUSH_OPACITY_MIN + '" max="' + HD.BRUSH_OPACITY_MAX + '" step="1" value="' + pending.brush_opacity + '" aria-label="Непрозрачность кисти, проценты">' +
+              '<input id="set-brush-opacity-num" class="num-input brush-num-input" type="number" inputmode="numeric" min="' + HD.BRUSH_OPACITY_MIN + '" max="' + HD.BRUSH_OPACITY_MAX + '" step="1" autocomplete="off" aria-label="Непрозрачность кисти, проценты" value="' + pending.brush_opacity + '">' +
+              '<span class="brush-range-unit">%</span>' +
+            "</div>" +
+          "</div>" +
           '<div class="setting-row">' +
             '<div class="setting-label" id="brush-color-label">Цвет кисти<span class="setting-hint">Базовые цвета или любой свой через палитру</span></div>' +
             '<div class="setting-control">' +
@@ -286,7 +324,7 @@
             "</div>" +
           "</div>" +
           '<div class="brush-preview-row">' +
-            '<span class="setting-label">Предпросмотр пера</span>' +
+            '<span class="setting-label">Предпросмотр кисти</span>' +
             '<div class="brush-preview-box" aria-hidden="true"><canvas id="brush-preview" width="480" height="144"></canvas></div>' +
           "</div>" +
           '<div class="settings-heading">Тренировка</div>' +
@@ -421,6 +459,12 @@
     const autoPronounceToggle = $("#set-auto-pronounce", view);
     const writeZoomSelect = $("#set-write-zoom", view);
     const writeFullscreenSizeSelect = $("#set-write-fullscreen-size", view);
+    const brushStylesEl = $("#brush-styles", view);
+    const brushStyleHint = $("#brush-style-hint", view);
+    const brushSizeRange = $("#set-brush-size", view);
+    const brushSizeNum = $("#set-brush-size-num", view);
+    const brushOpacityRange = $("#set-brush-opacity", view);
+    const brushOpacityNum = $("#set-brush-opacity-num", view);
     const brushSwatchesEl = $("#brush-swatches", view);
     const brushCustomInput = $("#set-brush-color-custom", view);
     const brushCustomLabel = $("#brush-custom", view);
@@ -641,6 +685,27 @@
       if (themeDot) themeDot.style.background = HD.themeByKey(pending.theme).color;
     }
 
+    function refreshBrushStyleTiles() {
+      if (brushStylesEl) {
+        $$(".brush-style-tile", brushStylesEl).forEach((btn) => {
+          const active = btn.dataset.brushStyle === pending.brush_style;
+          btn.classList.toggle("is-active", active);
+          btn.setAttribute("aria-checked", active ? "true" : "false");
+        });
+      }
+      if (brushStyleHint) {
+        const style = HD.brushStyleByKey(pending.brush_style);
+        brushStyleHint.textContent = style.label + (style.hint ? " — " + style.hint : "");
+      }
+    }
+
+    function refreshBrushRanges() {
+      if (brushSizeRange) brushSizeRange.value = String(pending.brush_size);
+      if (brushSizeNum) brushSizeNum.value = String(pending.brush_size);
+      if (brushOpacityRange) brushOpacityRange.value = String(pending.brush_opacity);
+      if (brushOpacityNum) brushOpacityNum.value = String(pending.brush_opacity);
+    }
+
     function refreshBrushControls(keepColorInput) {
       const isPreset = HD.BRUSH_COLORS.some((item) => item.hex === pending.brush_color);
       if (brushSwatchesEl) {
@@ -653,6 +718,8 @@
       if (brushCustomLabel) brushCustomLabel.classList.toggle("is-active", !isPreset);
       if (brushCustomInput && !keepColorInput) brushCustomInput.value = pending.brush_color;
       if (brushColorValue) brushColorValue.textContent = pending.brush_color.toUpperCase();
+      refreshBrushStyleTiles();
+      refreshBrushRanges();
       drawBrushPreview();
     }
 
@@ -662,10 +729,30 @@
       const ctx = canvas.getContext("2d");
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.setTransform(canvas.width / 240, 0, 0, canvas.height / 72, 0, 0);
-      const pts = HD.brushPreviewPoints();
-      HD.drawBrushStroke(ctx, pts, HD.DEFAULT_BRUSH_STYLE, pending.brush_color);
-      HD.drawBrushStroke(ctx, [[222, 55], [228, 49], [231, 42]], HD.DEFAULT_BRUSH_STYLE, pending.brush_color);
+      const style = pending.brush_style;
+      const layout = HD.brushPreviewLayout(style, pending.brush_size, canvas.width, canvas.height);
+      const opts = { size: pending.brush_size, opacity: pending.brush_opacity };
+      ctx.setTransform(layout.a, 0, 0, layout.d, layout.tx, layout.ty);
+      if (layout.mode === "pen") {
+        HD.drawBrushStroke(ctx, layout.points, style, pending.brush_color, opts);
+        HD.drawBrushStroke(ctx, [[222, 55], [228, 49], [231, 42]], style, pending.brush_color, opts);
+      } else {
+        HD.drawBrushStroke(
+          ctx,
+          layout.points,
+          style,
+          pending.brush_color,
+          Object.assign({ seed: 20260401, cellIndex: 0, strokeIndex: 0 }, opts)
+        );
+      }
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+    }
+
+    // Redraw the preview once the real Krita tip/texture PNGs have loaded.
+    if (HD.brushReady && typeof HD.brushReady.then === "function") {
+      HD.brushReady.then(() => {
+        if (brushPreviewCanvas && brushPreviewCanvas.isConnected) drawBrushPreview();
+      });
     }
 
     function refreshHotkeys() {
@@ -719,9 +806,19 @@
       if (leechThreshold === null || leechThreshold < LEECH_MIN || leechThreshold > LEECH_MAX) {
         return { message: "Порог трудных карточек: целое число от 1 до 99.", field: leechInput };
       }
+      const brushSize = parseCountInput(brushSizeNum);
+      if (brushSize === null || brushSize < HD.BRUSH_SIZE_MIN || brushSize > HD.BRUSH_SIZE_MAX) {
+        return { message: "Толщина кисти: целое число от 20 до 400%.", field: brushSizeNum };
+      }
+      const brushOpacity = parseCountInput(brushOpacityNum);
+      if (brushOpacity === null || brushOpacity < HD.BRUSH_OPACITY_MIN || brushOpacity > HD.BRUSH_OPACITY_MAX) {
+        return { message: "Непрозрачность кисти: целое число от 1 до 100%.", field: brushOpacityNum };
+      }
       pending.new_limit = newLimit;
       pending.review_limit = reviewLimit;
       pending.leech_threshold = leechThreshold;
+      pending.brush_size = brushSize;
+      pending.brush_opacity = brushOpacity;
       return null;
     }
 
@@ -758,6 +855,9 @@
       pending.auto_pronounce = res.auto_pronounce === true;
       pending.write_zoom = zoomOption(res.write_zoom);
       pending.write_fullscreen_size = fullscreenSizeOption(res.write_fullscreen_size);
+      pending.brush_style = HD.brushStyleByKey(res.brush_style).key;
+      pending.brush_size = HD.normalizeBrushSize(res.brush_size);
+      pending.brush_opacity = HD.normalizeBrushOpacity(res.brush_opacity);
       pending.brush_color = HD.brushColorByKey(res.brush_color).hex;
       pending.auto_update = res.auto_update === true;
       pending.new_limit = intOption(res.new_limit, DEFAULTS.new_limit, 0, LIMIT_MAX);
@@ -779,7 +879,9 @@
         auto_pronounce: pending.auto_pronounce === true,
         write_zoom: pending.write_zoom,
         write_fullscreen_size: pending.write_fullscreen_size,
-        brush_style: HD.DEFAULT_BRUSH_STYLE,
+        brush_style: pending.brush_style,
+        brush_size: pending.brush_size,
+        brush_opacity: pending.brush_opacity,
         brush_color: pending.brush_color,
         auto_update: pending.auto_update === true,
         new_limit: pending.new_limit,
@@ -949,6 +1051,67 @@
       });
     }
 
+    if (brushStylesEl) {
+      brushStylesEl.addEventListener("click", (event) => {
+        const target = event.target && event.target.closest ? event.target.closest("[data-brush-style]") : null;
+        if (!target) return;
+        const next = HD.brushStyleByKey(target.dataset.brushStyle).key;
+        if (next === pending.brush_style) return;
+        pending.brush_style = next;
+        markEdited();
+        refreshBrushStyleTiles();
+        drawBrushPreview();
+        scheduleSave(0);
+      });
+    }
+
+    function bindBrushRange(rangeInput, numInput, key, min, max) {
+      function applyRange(value, immediate) {
+        pending[key] = value;
+        if (numInput) numInput.value = String(value);
+        markEdited();
+        drawBrushPreview();
+        scheduleSave(immediate ? 0 : 200);
+      }
+      if (rangeInput) {
+        rangeInput.addEventListener("input", () => {
+          applyRange(intOption(rangeInput.value, pending[key], min, max), false);
+        });
+        rangeInput.addEventListener("change", () => {
+          applyRange(intOption(rangeInput.value, pending[key], min, max), true);
+        });
+      }
+      if (numInput) {
+        numInput.addEventListener("input", () => {
+          // Valid values update the preview while typing; an out-of-range
+          // value is reported by validatePending when the save fires.
+          const raw = String(numInput.value || "").trim();
+          if (/^\d+$/.test(raw)) {
+            const value = Number(raw);
+            if (value >= min && value <= max) {
+              pending[key] = value;
+              if (rangeInput) rangeInput.value = String(value);
+              markEdited();
+              drawBrushPreview();
+            }
+          }
+          scheduleSave(450);
+        });
+        numInput.addEventListener("change", () => {
+          const value = parseCountInput(numInput);
+          if (value !== null && value >= min && value <= max) {
+            pending[key] = value;
+            if (rangeInput) rangeInput.value = String(value);
+            drawBrushPreview();
+          }
+          markEdited();
+          scheduleSave(0);
+        });
+      }
+    }
+    bindBrushRange(brushSizeRange, brushSizeNum, "brush_size", HD.BRUSH_SIZE_MIN, HD.BRUSH_SIZE_MAX);
+    bindBrushRange(brushOpacityRange, brushOpacityNum, "brush_opacity", HD.BRUSH_OPACITY_MIN, HD.BRUSH_OPACITY_MAX);
+
     if (brushSwatchesEl) {
       brushSwatchesEl.addEventListener("click", (event) => {
         const target = event.target && event.target.closest ? event.target.closest("[data-brush-color]") : null;
@@ -1057,6 +1220,9 @@
         pending.auto_pronounce = DEFAULTS.auto_pronounce;
         pending.write_zoom = DEFAULTS.write_zoom;
         pending.write_fullscreen_size = DEFAULTS.write_fullscreen_size;
+        pending.brush_style = DEFAULTS.brush_style;
+        pending.brush_size = DEFAULTS.brush_size;
+        pending.brush_opacity = DEFAULTS.brush_opacity;
         pending.brush_color = DEFAULTS.brush_color;
         pending.auto_update = DEFAULTS.auto_update;
         pending.new_limit = DEFAULTS.new_limit;
