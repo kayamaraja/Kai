@@ -6,10 +6,10 @@
 | Anki/Quizlet | Writing |
 | --- | --- |
 | ![Anki/Quizlet](docs/screenshots/anki.png) | ![Writing](docs/screenshots/writing.png) |
-| **Спойлеры в контексте** | **Настройки** |
-| ![Спойлеры](docs/screenshots/spoilers.png) | ![Настройки](docs/screenshots/settings.png) |
-| **Главная** | **Выбор колоды** |
-| ![Главная](docs/screenshots/home.png) | ![Колоды](docs/screenshots/decks.png) |
+| **Статистика** | **Настройки** |
+| ![Статистика](docs/screenshots/spoilers.png) | ![Настройки](docs/screenshots/settings.png) |
+| **Выбор колоды** | **Карточки** |
+| ![Выбор колоды](docs/screenshots/home.png) | ![Карточки](docs/screenshots/decks.png) |
 
 ## Что умеет
 
