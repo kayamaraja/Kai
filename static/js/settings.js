@@ -221,17 +221,9 @@
         '<span class="brush-swatch-dot" aria-hidden="true"></span>' +
       "</button>"
     ).join("");
-    const brushStyleTiles = HD.BRUSH_STYLES.map((item) => {
-      const active = item.key === pending.brush_style;
-      return (
-        '<button type="button" class="brush-style-tile' + (active ? " is-active" : "") + '" data-brush-style="' + esc(item.key) + '"' +
-          ' role="radio" aria-checked="' + (active ? "true" : "false") + '"' +
-          ' aria-label="Кисть: ' + esc(item.label) + (item.hint ? " — " + esc(item.hint) : "") + '"' +
-          ' title="' + esc(item.label + (item.hint ? " — " + item.hint : "")) + '">' +
-          esc(item.label) +
-        "</button>"
-      );
-    }).join("");
+    const brushStyleOptions = HD.BRUSH_STYLES.map((item) =>
+      '<option value="' + esc(item.key) + '"' + (item.key === pending.brush_style ? " selected" : "") + ">" + esc(item.label) + "</option>"
+    ).join("");
     const hotkeysHtml = HD.isAndroid
       ? ""
       : '<div class="settings-heading">Горячие клавиши</div>' +
@@ -289,13 +281,17 @@
               "</div>" +
             "</div>" +
           "</div>" +
-          '<div class="setting-block">' +
-            '<div class="setting-label" id="brush-style-label">Кисть<span class="setting-hint">«Перо» — прежняя линия с нажимом; девять остальных кистей перенесены из Krita 4 (наконечники, текстуры и кривые нажима). Нажим стилуса, мыши и пальца учитывается</span></div>' +
-            '<div class="brush-styles" id="brush-styles" role="radiogroup" aria-labelledby="brush-style-label">' + brushStyleTiles + "</div>" +
-            '<div class="brush-style-hint" id="brush-style-hint">' + esc(HD.brushStyleByKey(pending.brush_style).hint || "") + "</div>" +
+          '<div class="setting-row">' +
+            '<label class="setting-label" for="set-brush-style">Кисть<span class="setting-hint" id="brush-style-hint">' + esc(HD.brushStyleByKey(pending.brush_style).hint || "") + "</span></label>" +
+            '<div class="setting-control">' +
+              '<div class="select-wrap">' +
+                '<select id="set-brush-style" class="select-input" aria-label="Кисть">' + brushStyleOptions + "</select>" +
+                '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>' +
+              "</div>" +
+            "</div>" +
           "</div>" +
           '<div class="setting-row">' +
-            '<label class="setting-label" for="set-brush-size">Толщина кисти<span class="setting-hint">От 20% до 400% от родного размера кисти — как Size в Krita</span></label>' +
+            '<label class="setting-label" for="set-brush-size">Толщина кисти<span class="setting-hint">От 20% до 400%; 100% — стандартный размер выбранной кисти</span></label>' +
             '<div class="setting-control brush-range-control">' +
               '<input id="set-brush-size" class="brush-range" type="range" min="' + HD.BRUSH_SIZE_MIN + '" max="' + HD.BRUSH_SIZE_MAX + '" step="1" value="' + pending.brush_size + '" aria-label="Толщина кисти, проценты">' +
               '<input id="set-brush-size-num" class="num-input brush-num-input" type="number" inputmode="numeric" min="' + HD.BRUSH_SIZE_MIN + '" max="' + HD.BRUSH_SIZE_MAX + '" step="1" autocomplete="off" aria-label="Толщина кисти, проценты" value="' + pending.brush_size + '">' +
@@ -303,7 +299,7 @@
             "</div>" +
           "</div>" +
           '<div class="setting-row">' +
-            '<label class="setting-label" for="set-brush-opacity">Непрозрачность кисти<span class="setting-hint">От 1% до 100% — как Opacity в Krita</span></label>' +
+            '<label class="setting-label" for="set-brush-opacity">Непрозрачность кисти<span class="setting-hint">От 1% до 100%</span></label>' +
             '<div class="setting-control brush-range-control">' +
               '<input id="set-brush-opacity" class="brush-range" type="range" min="' + HD.BRUSH_OPACITY_MIN + '" max="' + HD.BRUSH_OPACITY_MAX + '" step="1" value="' + pending.brush_opacity + '" aria-label="Непрозрачность кисти, проценты">' +
               '<input id="set-brush-opacity-num" class="num-input brush-num-input" type="number" inputmode="numeric" min="' + HD.BRUSH_OPACITY_MIN + '" max="' + HD.BRUSH_OPACITY_MAX + '" step="1" autocomplete="off" aria-label="Непрозрачность кисти, проценты" value="' + pending.brush_opacity + '">' +
@@ -459,7 +455,7 @@
     const autoPronounceToggle = $("#set-auto-pronounce", view);
     const writeZoomSelect = $("#set-write-zoom", view);
     const writeFullscreenSizeSelect = $("#set-write-fullscreen-size", view);
-    const brushStylesEl = $("#brush-styles", view);
+    const brushStyleSelect = $("#set-brush-style", view);
     const brushStyleHint = $("#brush-style-hint", view);
     const brushSizeRange = $("#set-brush-size", view);
     const brushSizeNum = $("#set-brush-size-num", view);
@@ -685,17 +681,11 @@
       if (themeDot) themeDot.style.background = HD.themeByKey(pending.theme).color;
     }
 
-    function refreshBrushStyleTiles() {
-      if (brushStylesEl) {
-        $$(".brush-style-tile", brushStylesEl).forEach((btn) => {
-          const active = btn.dataset.brushStyle === pending.brush_style;
-          btn.classList.toggle("is-active", active);
-          btn.setAttribute("aria-checked", active ? "true" : "false");
-        });
-      }
+    function refreshBrushStyleControl() {
+      if (brushStyleSelect) brushStyleSelect.value = pending.brush_style;
       if (brushStyleHint) {
         const style = HD.brushStyleByKey(pending.brush_style);
-        brushStyleHint.textContent = style.label + (style.hint ? " — " + style.hint : "");
+        brushStyleHint.textContent = style.hint || "";
       }
     }
 
@@ -718,7 +708,7 @@
       if (brushCustomLabel) brushCustomLabel.classList.toggle("is-active", !isPreset);
       if (brushCustomInput && !keepColorInput) brushCustomInput.value = pending.brush_color;
       if (brushColorValue) brushColorValue.textContent = pending.brush_color.toUpperCase();
-      refreshBrushStyleTiles();
+      refreshBrushStyleControl();
       refreshBrushRanges();
       drawBrushPreview();
     }
@@ -1051,15 +1041,13 @@
       });
     }
 
-    if (brushStylesEl) {
-      brushStylesEl.addEventListener("click", (event) => {
-        const target = event.target && event.target.closest ? event.target.closest("[data-brush-style]") : null;
-        if (!target) return;
-        const next = HD.brushStyleByKey(target.dataset.brushStyle).key;
+    if (brushStyleSelect) {
+      brushStyleSelect.addEventListener("change", () => {
+        const next = HD.brushStyleByKey(brushStyleSelect.value).key;
         if (next === pending.brush_style) return;
         pending.brush_style = next;
         markEdited();
-        refreshBrushStyleTiles();
+        refreshBrushStyleControl();
         drawBrushPreview();
         scheduleSave(0);
       });

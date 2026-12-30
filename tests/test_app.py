@@ -5118,19 +5118,24 @@ class ApiTests(unittest.TestCase):
         self.assertIn('label: "Перо",', brush_js)
         self.assertIn('const DEFAULT_BRUSH_STYLE = "pen";', brush_js)
         self.assertIn("PerfectFreehand", brush_js)
-        for key, label in (
-            ("wet_bristles_rough", "Wet Bristles Rough"),
-            ("wet_bristles", "Wet Bristles"),
-            ("charcoal_pencil_thin", "Charcoal Pencil Thin"),
-            ("chalk_soft", "Chalk Soft"),
-            ("chalk_grainy", "Chalk Grainy"),
-            ("dry_textured_creases", "Dry Textured Creases"),
-            ("dry_brushing", "Dry Brushing"),
-            ("bristles_5_flat", "Bristles-5 Flat"),
-            ("bristles_4_glaze", "Bristles-4 Glaze"),
+        # Every brush has its own base scale: 100 % on the shared slider means
+        # the tuned standard size of that brush (20..400 % multiplies it).
+        for key, label, base_size in (
+            ("pen", "Перо", 125),
+            ("wet_bristles_rough", "Wet Bristles Rough", 20),
+            ("wet_bristles", "Wet Bristles", 20),
+            ("charcoal_pencil_thin", "Charcoal Pencil Thin", 450),
+            ("chalk_soft", "Chalk Soft", 15),
+            ("chalk_grainy", "Chalk Grainy", 15),
+            ("dry_textured_creases", "Dry Textured Creases", 15),
+            ("dry_brushing", "Dry Brushing", 40),
+            ("bristles_5_flat", "Bristles-5 Flat", 30),
+            ("bristles_4_glaze", "Bristles-4 Glaze", 30),
         ):
             self.assertIn(f'key: "{key}"', brush_js)
             self.assertIn(f'label: "{label}"', brush_js)
+            self.assertIn(f"baseSize: {base_size},", brush_js)
+        self.assertIn("effectiveBrushSize", brush_js)
         self.assertIn('label: "Перо"', brush_js)
         # Size (20..400 %) and opacity (1..100 %) mirror Krita's controls.
         self.assertIn("const BRUSH_SIZE_MIN = 20;", brush_js)
@@ -5160,16 +5165,24 @@ class ApiTests(unittest.TestCase):
                 served = self.client.get("/static/brushes/" + rel)
                 self.assertEqual(served.status_code, 200, rel)
                 served.close()
-        # Settings exposes the ten brushes, thickness and opacity sliders plus
-        # the preview; there is no legacy <select> for brush styles.
+        # Settings picks a brush from a minimal <select> styled like the font
+        # chooser (not a grid of ten buttons), with thickness/opacity sliders
+        # and a preview; the old Krita wording is gone.
         settings_js = (ROOT / "static" / "js" / "settings.js").read_text(encoding="utf-8")
-        self.assertIn('id="brush-styles"', settings_js)
-        self.assertIn("data-brush-style", settings_js)
+        self.assertIn('id="set-brush-style"', settings_js)
+        self.assertIn('class="select-input" aria-label="Кисть"', settings_js)
+        self.assertNotIn('id="brush-styles"', settings_js)
+        self.assertNotIn("data-brush-style", settings_js)
+        self.assertNotIn("brush-style-tile", settings_js)
+        self.assertNotIn("как Size в Krita", settings_js)
+        self.assertNotIn("как Opacity в Krita", settings_js)
+        css = (ROOT / "static" / "css" / "style.css").read_text(encoding="utf-8")
+        self.assertNotIn(".brush-style-tile", css)
+        self.assertIn(".select-input", css)
         self.assertIn('id="set-brush-size"', settings_js)
         self.assertIn('id="set-brush-opacity"', settings_js)
         self.assertIn('id="brush-preview"', settings_js)
         self.assertIn("Предпросмотр кисти", settings_js)
-        self.assertNotIn("set-brush-style", settings_js)
         self.assertIn('brush_style: pending.brush_style', settings_js)
         self.assertIn("brush_size: pending.brush_size", settings_js)
         self.assertIn("brush_opacity: pending.brush_opacity", settings_js)

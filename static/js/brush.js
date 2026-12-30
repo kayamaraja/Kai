@@ -33,56 +33,69 @@
   const BRUSH_OPACITY_MAX = 100;
   const DEFAULT_BRUSH_OPACITY = 100;
 
+  // baseSize is the effective engine scale at 100 % on the brush size slider.
+  // Every brush has its own scale, so the default 100 % gives a comfortable
+  // writing size for each brush; 20..400 % multiplies that base.
   const BRUSH_STYLES = [
     {
       key: "pen",
       label: "Перо",
       hint: "Лёгкая линия с нажимом — прежнее перо Kai",
+      baseSize: 125,
     },
     {
       key: "wet_bristles_rough",
       label: "Wet Bristles Rough",
       hint: "Жёсткая щетина: зернистый след и размытые края",
+      baseSize: 20,
     },
     {
       key: "wet_bristles",
       label: "Wet Bristles",
       hint: "Мокрая плоская кисть с гладким размывом",
+      baseSize: 20,
     },
     {
       key: "charcoal_pencil_thin",
       label: "Charcoal Pencil Thin",
       hint: "Тонкий угольный карандаш с зернистой текстурой",
+      baseSize: 450,
     },
     {
       key: "chalk_soft",
       label: "Chalk Soft",
       hint: "Мягкая пастель с зернистым штрихом",
+      baseSize: 15,
     },
     {
       key: "chalk_grainy",
       label: "Chalk Grainy",
       hint: "Зернистый мелок: фактура камня и неровный край",
+      baseSize: 15,
     },
     {
       key: "dry_textured_creases",
       label: "Dry Textured Creases",
       hint: "Сухая кисть с выраженными складками и потёртостями",
+      baseSize: 15,
     },
     {
       key: "dry_brushing",
       label: "Dry Brushing",
       hint: "Сухой мазок с бумажной фактурой",
+      baseSize: 40,
     },
     {
       key: "bristles_5_flat",
       label: "Bristles-5 Flat",
       hint: "Широкая плоская кисть с ровным плотным мазком",
+      baseSize: 30,
     },
     {
       key: "bristles_4_glaze",
       label: "Bristles-4 Glaze",
       hint: "Мягкая кисть для полупрозрачной лессировки",
+      baseSize: 30,
     },
   ];
   const DEFAULT_BRUSH_STYLE = "pen";
@@ -140,6 +153,20 @@
     const num = Number(value);
     if (!Number.isInteger(num) || num < BRUSH_SIZE_MIN || num > BRUSH_SIZE_MAX) return DEFAULT_BRUSH_SIZE;
     return num;
+  }
+
+  // Converts the shared 20..400 % slider value into the engine percentage
+  // using the brush's own base scale (100 % = baseSize).
+  function effectiveBrushSize(styleKey, size) {
+    const style = brushStyleByKey(styleKey);
+    return (normalizeBrushSize(size) / 100) * style.baseSize;
+  }
+
+  // Engine percentages may exceed 400 % (Charcoal Pencil Thin starts at 450 %).
+  function normalizeEngineSize(value) {
+    const num = Number(value);
+    if (!Number.isFinite(num) || num <= 0) return 100;
+    return clampNumber(num, 0.5, 5000);
   }
 
   function normalizeBrushOpacity(value) {
@@ -900,7 +927,7 @@
     this.tip = assets.tips[this.spec.tip.asset] || makeGaussTip(6, 0.8);
     this.tex = this.spec.texture ? assets.textures[style.key] || null : null;
     this.color = parseRgb(opts.color);
-    this.sizePct = normalizeBrushSize(opts.size);
+    this.sizePct = normalizeEngineSize(effectiveBrushSize(style.key, opts.size));
     this.opacityPct = normalizeBrushOpacity(opts.opacity);
     this.seed = (opts.seed === undefined || opts.seed === null ? 1 : Number(opts.seed)) >>> 0;
     this.bufMain.fill(0);
@@ -1518,7 +1545,7 @@
     if (style.key === "pen") {
       ctx.save();
       ctx.globalCompositeOperation = "source-over";
-      drawPenStroke(ctx, pts, color, sizePct, opacityPct);
+      drawPenStroke(ctx, pts, color, effectiveBrushSize(style.key, sizePct), opacityPct);
       ctx.restore();
       return;
     }
@@ -1582,7 +1609,7 @@
     const tip = assets.tips[spec.tip.asset];
     let nativeLogical = spec.tip.type === "gauss" ? spec.tip.native / 2 : 35;
     if (tip) nativeLogical = Math.max(tip.baseW, tip.baseH) / 2;
-    const sizePct = normalizeBrushSize(size);
+    const sizePct = effectiveBrushSize(style.key, size);
     const maxLogical = Math.max(8, nativeLogical * (sizePct / 100) * 1.12);
     const zoom = Math.min(1, 50 / maxLogical);
     const pxPerLogical = (width / 256) * zoom;
@@ -1613,6 +1640,7 @@
     normalizeBrushColor,
     normalizeBrushSize,
     normalizeBrushOpacity,
+    effectiveBrushSize,
     brushStyleByKey,
     brushColorByKey,
     ready,

@@ -30,10 +30,11 @@ Drives the real UI in headless Microsoft Edge through Playwright:
     fullscreen drawing field (button toggles, Escape leaves on desktop, word
     prompt shown only in fullscreen; the cells fill the viewport as a grid and
     can be pinned to an exact size in Settings), drawing zoom moved to Settings
-    («Письмо», 100–300%), ten brushes (the default pressure-sensitive pen
-    on vendored perfect-freehand plus nine Krita 4 dab brushes with thickness
-    20–400% and opacity 1–100%), four base brush colours plus a free colour
-    palette with a live brush preview,
+    («Письмо», 100–300%), ten brushes picked from a font-style <select>
+    (the default pressure-sensitive pen on vendored perfect-freehand plus nine
+    Krita 4 dab brushes), a per-brush thickness scale 20–400% where 100 % is
+    each brush's tuned standard size, opacity 1–100%, four base brush colours
+    plus a free colour palette with a live brush preview,
   * auto-pronounce setting (off by default): revealing the answer plays the
     word once immediately, the next card's front stays silent,
   * rating undo: Ctrl+Z (plus the legacy plain Z only while rating undo keeps
@@ -3939,7 +3940,7 @@ def run_flow(page, state):
         and "выбираются в «настройках» в разделе «письмо» и сразу применяются к тренировке" in help_text
         and "там же выбирается кисть — «перо»" in help_text
         and "одна из девяти кистей, перенесённых из krita 4" in help_text
-        and "её толщина (от 20% до 400% от родного размера) и непрозрачность (от 1% до 100%)" in help_text
+        and "её толщина (от 20% до 400%; 100% — стандартный размер выбранной кисти, у каждой кисти своя шкала) и непрозрачность (от 1% до 100%)" in help_text
         and "а также цвет кисти — один из четырёх базовых или любой свой через палитру" in help_text
         and "кнопка с иконкой разворачивания открывает поле для письма на весь экран" in help_text
         and "клетки максимально увеличиваются под размер экрана" in help_text,
@@ -9024,7 +9025,7 @@ def focus_android(page, state):
         and "кнопка с иконкой разворачивания открывает поле для письма на весь экран" in help_text
         and "масштаб клеток (от 100% до 300%)" in help_text
         and "там же выбираются кисть — «перо» или одна из девяти кистей из krita 4" in help_text
-        and "её толщина (от 20% до 400% от родного размера) и непрозрачность (от 1% до 100%)" in help_text
+        and "её толщина (от 20% до 400%; 100% — стандартный размер выбранной кисти, у каждой кисти своя шкала) и непрозрачность (от 1% до 100%)" in help_text
         and "а также цвет кисти — один из четырёх базовых или любой свой через палитру" in help_text
         and "предпросмотр кисти" in help_text
         and "стиль кисти" not in help_text
@@ -9162,10 +9163,12 @@ def focus_android(page, state):
                 writingHeading: headings.includes('Письмо'),
                 writeZoom: !!document.querySelector('#set-write-zoom'),
                 writeFullscreenSize: !!document.querySelector('#set-write-fullscreen-size'),
-                brushStyleSelects: document.querySelectorAll('#set-brush-style').length,
-                brushStyleLabels: Array.from(document.querySelectorAll('#settings-form .setting-label'))
-                    .filter(el => el.textContent.includes('Стиль кисти')).length,
-                brushTiles: document.querySelectorAll('#brush-styles .brush-style-tile').length,
+                brushStyleSelect: !!document.querySelector('#set-brush-style'),
+                brushStyleOptions: Array.from(document.querySelectorAll('#set-brush-style option')).map(o => o.value),
+                brushStyleValue: (document.querySelector('#set-brush-style') || {}).value || '',
+                brushStyleSelectClass: (document.querySelector('#set-brush-style') || {}).className || '',
+                brushStyleWrap: !!(document.querySelector('#set-brush-style') && document.querySelector('#set-brush-style').parentElement.classList.contains('select-wrap')),
+                brushTiles: document.querySelectorAll('#brush-styles .brush-style-tile, .brush-style-tile, [data-brush-style]').length,
                 brushSizeRange: !!document.querySelector('#set-brush-size'),
                 brushSizeNum: !!document.querySelector('#set-brush-size-num'),
                 brushOpacityRange: !!document.querySelector('#set-brush-opacity'),
@@ -9180,13 +9183,20 @@ def focus_android(page, state):
         settings_android["hotkeyFields"] == 0 and not settings_android["hotkeyText"]
         and settings_android["autoPronounce"] and settings_android["writingHeading"]
         and settings_android["writeZoom"] and settings_android["writeFullscreenSize"]
-        and settings_android["brushStyleSelects"] == 0 and settings_android["brushStyleLabels"] == 0
-        and settings_android["brushTiles"] == 10
+        and settings_android["brushStyleSelect"] and settings_android["brushStyleWrap"]
+        and settings_android["brushStyleSelectClass"] == "select-input"
+        and settings_android["brushStyleValue"] == "pen"
+        and settings_android["brushStyleOptions"] == [
+            "pen", "wet_bristles_rough", "wet_bristles", "charcoal_pencil_thin",
+            "chalk_soft", "chalk_grainy", "dry_textured_creases", "dry_brushing",
+            "bristles_5_flat", "bristles_4_glaze",
+        ]
+        and settings_android["brushTiles"] == 0
         and settings_android["brushSizeRange"] and settings_android["brushSizeNum"]
         and settings_android["brushOpacityRange"] and settings_android["brushOpacityNum"]
         and settings_android["brushPreview"] and settings_android["brushCustom"]
         and settings_android["brushSwatches"] == 4,
-        "focus[android]: Settings has no hotkey section on Android but keeps Writing, fullscreen size, 10 brush tiles with size/opacity, preview, 4 preset colours + palette and auto-pronounce",
+        "focus[android]: Settings has no hotkey section on Android but keeps Writing, fullscreen size, a font-style brush select with 10 brushes, size/opacity, preview, 4 preset colours + palette and auto-pronounce",
         settings_android,
     )
     check(
@@ -9888,6 +9898,14 @@ def focus_writing(page, state):
         "focus[writing]: while drawing with Chalk Soft only the live overlay paints (at 60% opacity), committed stays empty until pointerup",
         brush_mid,
     )
+    # Remember the live 512x512 pixels so pointerup can be checked not to
+    # blur or downscale the stroke (the committed layer must stay 512x512).
+    page.evaluate(
+        """() => {
+            const live = document.querySelector('.cell-box[data-cell="0"] canvas.cell-live');
+            window.__kaiLiveSnapshot = new Uint8ClampedArray(live.getContext('2d').getImageData(0, 0, 512, 512).data);
+        }"""
+    )
     page.mouse.up()
     page.wait_for_timeout(80)
     brush_done = page.evaluate(brush_state_js)
@@ -9899,6 +9917,35 @@ def focus_writing(page, state):
         and brush_done["strokes"] == 1,
         "focus[writing]: pointerup commits the Chalk Soft stroke into the cell canvas, clears the live overlay and resets its opacity",
         brush_done,
+    )
+    brush_quality = page.evaluate(
+        """() => {
+            const live = window.__kaiLiveSnapshot;
+            const cv = document.querySelector('.cell-box[data-cell="0"] canvas.cell-canvas');
+            const d = cv.getContext('2d').getImageData(0, 0, 512, 512).data;
+            let strongLive = 0, strongCommitted = 0, maxDiff = 0, diffSum = 0, big = 0, n = 0;
+            for (let i = 3; i < live.length; i += 4) {
+                const la = live[i], ca = d[i];
+                if (la >= 16) {
+                    strongLive += 1;
+                    n += 1;
+                    const diff = Math.abs(ca - Math.round(la * 0.6));
+                    diffSum += diff;
+                    if (diff > maxDiff) maxDiff = diff;
+                    if (diff > 6) big += 1;
+                }
+                if (ca >= 10) strongCommitted += 1;
+            }
+            delete window.__kaiLiveSnapshot;
+            return {strongLive, strongCommitted, n, maxDiff, meanDiff: diffSum / Math.max(1, n), big};
+        }"""
+    )
+    check(
+        brush_quality["n"] > 100
+        and abs(brush_quality["strongCommitted"] - brush_quality["strongLive"]) <= max(2, round(brush_quality["strongLive"] * 0.01))
+        and brush_quality["big"] == 0 and brush_quality["meanDiff"] < 1.5,
+        "focus[writing]: pointerup keeps the live 512px stroke resolution and detail (no 256px blur step in the committed layer)",
+        brush_quality,
     )
     # The exact same brush settings must reproduce the same committed stroke
     # after undo + redraw (deterministic seed from cell/stroke/first point).
@@ -10263,8 +10310,9 @@ def focus_settings(page, state):
         "focus[settings]: defaults reset both spoiler switches and selects",
     )
 
-    # --- Writing section: zoom (up to 300%), exact fullscreen size, ten brushes
-    # (Перо + nine Krita 4 presets), thickness 20..400%, opacity 1..100%,
+    # --- Writing section: zoom (up to 300%), exact fullscreen size, a
+    # font-style brush <select> with ten brushes (Перо + nine Krita 4 presets)
+    # and a per-brush 100% scale, thickness 20..400%, opacity 1..100%,
     # brush colour (4 presets + free palette), brush preview, auto-pronounce.
     valid_styles = [
         "pen", "wet_bristles_rough", "wet_bristles", "charcoal_pencil_thin",
@@ -10300,15 +10348,9 @@ def focus_settings(page, state):
                     inputmode: el.getAttribute('inputmode'),
                 } : null;
             };
-            const tiles = Array.from(document.querySelectorAll('#brush-styles .brush-style-tile')).map(b => ({
-                key: b.dataset.brushStyle,
-                label: b.textContent.trim(),
-                active: b.classList.contains('is-active'),
-                checked: b.getAttribute('aria-checked'),
-                role: b.getAttribute('role'),
-                aria: b.getAttribute('aria-label'),
-            }));
-            const group = document.querySelector('#brush-styles');
+            const styleSelect = document.querySelector('#set-brush-style');
+            const brushRow = styleSelect ? styleSelect.closest('.setting-row') : null;
+            const brushLabel = brushRow ? brushRow.querySelector('.setting-label') : null;
             return {
                 headings: Array.from(document.querySelectorAll('#settings-form .settings-heading')).map(el => el.textContent.trim()),
                 zoomValues: Array.from(zoom.options).map(o => o.value),
@@ -10318,16 +10360,25 @@ def focus_settings(page, state):
                 fullscreenLabels: Array.from(fullscreen.options).map(o => o.textContent.trim()),
                 fullscreenValue: fullscreen.value,
                 styleSelects: document.querySelectorAll('#set-brush-style').length,
-                styleLabels: Array.from(document.querySelectorAll('#settings-form .setting-label'))
-                    .filter(el => el.textContent.includes('Стиль кисти')).length,
-                brushStyles: Array.from(window.HD.BRUSH_STYLES || []).map(item => ({key: item.key, label: item.label})),
+                styleTag: styleSelect ? styleSelect.tagName.toLowerCase() : '',
+                styleClass: styleSelect ? styleSelect.className : '',
+                styleInWrap: !!(styleSelect && styleSelect.parentElement
+                    && styleSelect.parentElement.classList.contains('select-wrap')
+                    && styleSelect.parentElement.querySelector('svg')),
+                styleValue: styleSelect ? styleSelect.value : '',
+                styleOptions: styleSelect ? Array.from(styleSelect.options).map(o => o.value) : [],
+                styleLabels: styleSelect ? Array.from(styleSelect.options).map(o => o.textContent.trim()) : [],
+                styleRowLabel: brushLabel ? brushLabel.childNodes[0].textContent.trim() : '',
+                styleHintClass: brushLabel && brushLabel.querySelector('#brush-style-hint')
+                    ? brushLabel.querySelector('#brush-style-hint').className : '',
+                brushTiles: document.querySelectorAll('#brush-styles .brush-style-tile, .brush-style-tile, [data-brush-style]').length,
+                brushStyles: Array.from(window.HD.BRUSH_STYLES || []).map(item => ({key: item.key, label: item.label, baseSize: item.baseSize})),
                 defaultBrushStyle: window.HD.DEFAULT_BRUSH_STYLE,
+                effectiveSizes: (window.HD.BRUSH_STYLES || []).map(item => window.HD.effectiveBrushSize(item.key, 100)),
+                effectiveSizes400: (window.HD.BRUSH_STYLES || []).map(item => window.HD.effectiveBrushSize(item.key, 400)),
                 sizeMin: window.HD.BRUSH_SIZE_MIN, sizeMax: window.HD.BRUSH_SIZE_MAX, sizeDefault: window.HD.DEFAULT_BRUSH_SIZE,
                 opacityMin: window.HD.BRUSH_OPACITY_MIN, opacityMax: window.HD.BRUSH_OPACITY_MAX,
                 opacityDefault: window.HD.DEFAULT_BRUSH_OPACITY,
-                groupRole: group ? group.getAttribute('role') : null,
-                groupLabelled: group ? group.getAttribute('aria-labelledby') : null,
-                tiles,
                 hint: (document.querySelector('#brush-style-hint') || {}).textContent || '',
                 sizeRange: attr('#set-brush-size'),
                 sizeNum: attr('#set-brush-size-num'),
@@ -10350,6 +10401,7 @@ def focus_settings(page, state):
             };
         }"""
     )
+    base_sizes = [125, 20, 20, 450, 15, 15, 15, 40, 30, 30]
     check(
         "Письмо" in writing_controls["headings"]
         and writing_controls["zoomValues"] == ["100", "125", "150", "175", "200", "225", "250", "275", "300"]
@@ -10360,27 +10412,38 @@ def focus_settings(page, state):
             "По размеру экрана", "800 × 800 px", "1000 × 1000 px", "1200 × 1200 px", "1400 × 1400 px", "1600 × 1600 px",
         ]
         and writing_controls["fullscreenValue"] == "0"
-        and writing_controls["styleSelects"] == 0 and writing_controls["styleLabels"] == 0
-        and writing_controls["brushStyles"] == [{"key": k, "label": l} for k, l in zip(valid_styles, brush_labels)]
+        and writing_controls["styleSelects"] == 1
+        and writing_controls["styleTag"] == "select" and writing_controls["styleClass"] == "select-input"
+        and writing_controls["styleInWrap"]
+        and writing_controls["styleValue"] == "pen"
+        and writing_controls["styleOptions"] == valid_styles
+        and writing_controls["styleLabels"] == brush_labels
+        and writing_controls["styleRowLabel"] == "Кисть"
+        and writing_controls["styleHintClass"] == "setting-hint"
+        and writing_controls["brushTiles"] == 0
+        and writing_controls["brushStyles"] == [
+            {"key": k, "label": l, "baseSize": b}
+            for k, l, b in zip(valid_styles, brush_labels, base_sizes)
+        ]
         and writing_controls["defaultBrushStyle"] == "pen"
+        and all(abs(a - b) < 1e-9 for a, b in zip(writing_controls["effectiveSizes"], base_sizes))
+        and all(abs(a - b * 4) < 1e-9 for a, b in zip(writing_controls["effectiveSizes400"], base_sizes))
         and (writing_controls["sizeMin"], writing_controls["sizeMax"], writing_controls["sizeDefault"]) == (20, 400, 100)
         and (writing_controls["opacityMin"], writing_controls["opacityMax"], writing_controls["opacityDefault"]) == (1, 100, 100)
-        and writing_controls["groupRole"] == "radiogroup" and writing_controls["groupLabelled"] == "brush-style-label"
-        and len(writing_controls["tiles"]) == 10
-        and [t["key"] for t in writing_controls["tiles"]] == valid_styles
-        and [t["label"] for t in writing_controls["tiles"]] == brush_labels
-        and [t["key"] for t in writing_controls["tiles"] if t["active"]] == ["pen"]
-        and [t["key"] for t in writing_controls["tiles"] if t["checked"] == "true"] == ["pen"]
-        and all(t["role"] == "radio" and t["aria"].startswith("Кисть: " + t["label"]) for t in writing_controls["tiles"])
-        and writing_controls["hint"].startswith("Перо — ") and "прежнее перо Kai" in writing_controls["hint"]
+        and writing_controls["hint"] == "Лёгкая линия с нажимом — прежнее перо Kai"
         and writing_controls["sizeRange"] == {"type": "range", "min": "20", "max": "400", "step": "1", "value": "100", "inputmode": None}
         and writing_controls["sizeNum"] == {"type": "number", "min": "20", "max": "400", "step": "1", "value": "100", "inputmode": "numeric"}
         and writing_controls["opacityRange"] == {"type": "range", "min": "1", "max": "100", "step": "1", "value": "100", "inputmode": None}
         and writing_controls["opacityNum"] == {"type": "number", "min": "1", "max": "100", "step": "1", "value": "100", "inputmode": "numeric"}
         and "Толщина кисти" in norm(writing_controls["sizeLabel"])
-        and "От 20% до 400% от родного размера кисти — как Size в Krita" in norm(writing_controls["sizeLabel"])
+        and "От 20% до 400%" in norm(writing_controls["sizeLabel"])
+        and "100% — стандартный размер выбранной кисти" in norm(writing_controls["sizeLabel"])
+        and "krita" not in norm(writing_controls["sizeLabel"]).casefold()
+        and "opacity" not in norm(writing_controls["sizeLabel"]).casefold()
         and "Непрозрачность кисти" in norm(writing_controls["opacityLabel"])
-        and "От 1% до 100% — как Opacity в Krita" in norm(writing_controls["opacityLabel"])
+        and "От 1% до 100%" in norm(writing_controls["opacityLabel"])
+        and "krita" not in norm(writing_controls["opacityLabel"]).casefold()
+        and "opacity" not in norm(writing_controls["opacityLabel"]).casefold()
         and writing_controls["previewLabel"] == "Предпросмотр кисти"
         and writing_controls["swatches"] == ["#ece9f4", "#f2c14e", "#ff7a6b", "#5cc8ff"]
         and writing_controls["activeSwatch"] == ["#ece9f4"]
@@ -10392,7 +10455,7 @@ def focus_settings(page, state):
         and writing_controls["previewPainted"] > 100
         and writing_controls["previewOpaque"] / max(1, writing_controls["previewPainted"]) > 0.75
         and not writing_controls["autoPronounce"],
-        "focus[settings]: «Письмо» has zoom to 300%, exact fullscreen size, ten brush tiles (Перо + 9 Krita), thickness/opacity sliders, four preset colours, a colour palette, a painted pen preview and auto-pronounce off",
+        "focus[settings]: «Письмо» has zoom to 300%, exact fullscreen size, a font-style brush select (Перо + 9 Krita) with per-brush 100% scales, thickness/opacity sliders without Krita wording, four preset colours, a colour palette, a painted pen preview and auto-pronounce off",
         writing_controls,
     )
     check(
@@ -10592,34 +10655,44 @@ def focus_settings(page, state):
         sky_ui,
     )
 
-    # --- Brush tiles, thickness and opacity sliders with live preview ---
+    # --- Brush select, thickness and opacity sliders with live preview ---
+    brush_hints = [
+        "Лёгкая линия с нажимом — прежнее перо Kai",
+        "Жёсткая щетина: зернистый след и размытые края",
+        "Мокрая плоская кисть с гладким размывом",
+        "Тонкий угольный карандаш с зернистой текстурой",
+        "Мягкая пастель с зернистым штрихом",
+        "Зернистый мелок: фактура камня и неровный край",
+        "Сухая кисть с выраженными складками и потёртостями",
+        "Сухой мазок с бумажной фактурой",
+        "Широкая плоская кисть с ровным плотным мазком",
+        "Мягкая кисть для полупрозрачной лессировки",
+    ]
     pen_preview = preview_info()
-    # Pick Chalk Soft: active tile, hint, saved brush_style and a repainted preview.
-    page.click('[data-brush-style="chalk_soft"]')
+    # Pick Chalk Soft: select value, hint, saved brush_style and a repainted preview.
+    page.select_option("#set-brush-style", "chalk_soft")
     expected_chalk = settings_with(
         write_zoom=300, write_fullscreen_size=1000, brush_style="chalk_soft", brush_size=100, brush_opacity=100,
         brush_color="#5cc8ff", auto_pronounce=True,
     )
     check(
         wait_settings(expected_chalk) == expected_chalk,
-        "focus[settings]: clicking the Chalk Soft tile auto-saves brush_style",
+        "focus[settings]: choosing Chalk Soft in the brush select auto-saves brush_style",
         api("/api/settings"),
     )
-    tile_ui = page.evaluate(
+    select_ui = page.evaluate(
         """() => ({
-            active: Array.from(document.querySelectorAll('.brush-style-tile.is-active')).map(b => b.dataset.brushStyle),
-            checked: Array.from(document.querySelectorAll('.brush-style-tile[aria-checked="true"]')).map(b => b.dataset.brushStyle),
+            value: document.querySelector('#set-brush-style').value,
             hint: document.querySelector('#brush-style-hint').textContent,
-            activeEl: document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.brushStyle || null : null,
+            tiles: document.querySelectorAll('.brush-style-tile, [data-brush-style]').length,
         })"""
     )
     chalk_preview = preview_info()
     check(
-        tile_ui["active"] == ["chalk_soft"] and tile_ui["checked"] == ["chalk_soft"]
-        and tile_ui["hint"] == "Chalk Soft — Мягкая пастель с зернистым штрихом"
+        select_ui == {"value": "chalk_soft", "hint": "Мягкая пастель с зернистым штрихом", "tiles": 0}
         and chalk_preview["painted"] > 100 and chalk_preview["alphaSum"] != pen_preview["alphaSum"],
-        "focus[settings]: Chalk Soft becomes the active tile, shows its hint and repaints the preview with the brush",
-        (tile_ui, pen_preview, chalk_preview),
+        "focus[settings]: Chalk Soft becomes the selected option, shows its hint and repaints the preview with the brush",
+        (select_ui, pen_preview, chalk_preview),
     )
     # Thickness slider + number input stay in sync and auto-save (140%).
     set_range("#set-brush-size", 140)
@@ -10694,18 +10767,18 @@ def focus_settings(page, state):
     set_num("#set-brush-opacity-num", 65)
     page.wait_for_function("() => document.querySelector('#settings-error').hidden", timeout=5000)
     check(wait_settings(expected_opacity) == expected_opacity, "focus[settings]: valid opacity restores the controls")
-    # Every brush tile renders a non-empty preview with the chosen 140% / 65% settings.
+    # Every brush option renders a non-empty preview with the chosen 140% / 65% settings.
     current_style = "chalk_soft"
-    for style, label in zip(valid_styles, brush_labels):
+    for style, label, expected_hint in zip(valid_styles, brush_labels, brush_hints):
         if style != current_style:
-            page.click(f'[data-brush-style="{style}"]')
+            page.select_option("#set-brush-style", style)
             expected_style = settings_with(
                 write_zoom=300, write_fullscreen_size=1000, brush_style=style, brush_size=140, brush_opacity=65,
                 brush_color="#5cc8ff", auto_pronounce=True,
             )
             check(
                 wait_settings(expected_style) == expected_style,
-                "focus[settings]: tile " + style + " auto-saves while keeping size/opacity",
+                "focus[settings]: brush select option " + style + " auto-saves while keeping size/opacity",
                 api("/api/settings"),
             )
             current_style = style
@@ -10713,11 +10786,11 @@ def focus_settings(page, state):
         hint = text(page, "#brush-style-hint")
         check(
             info["painted"] > 100 and info["width"] == 480 and info["height"] == 144
-            and hint.startswith(label + " — "),
-            "focus[settings]: " + label + " tile repaints a non-empty preview and shows its hint",
+            and hint == expected_hint,
+            "focus[settings]: " + label + " repaints a non-empty preview and shows its hint",
             (info, hint),
         )
-    # Defaults reset every Writing control, including the sampled brush tile and sliders.
+    # Defaults reset every Writing control, including the sampled brush option and sliders.
     page.click("#settings-defaults")
     check(
         wait_settings(DEFAULT_SETTINGS) == DEFAULT_SETTINGS,
@@ -10727,9 +10800,9 @@ def focus_settings(page, state):
     reset_preview = preview_info()
     reset_state = page.evaluate(
         """() => ({
-            active: Array.from(document.querySelectorAll('.brush-style-tile.is-active')).map(b => b.dataset.brushStyle),
-            checked: Array.from(document.querySelectorAll('.brush-style-tile[aria-checked="true"]')).map(b => b.dataset.brushStyle),
+            styleValue: document.querySelector('#set-brush-style').value,
             hint: document.querySelector('#brush-style-hint').textContent,
+            tiles: document.querySelectorAll('.brush-style-tile, [data-brush-style]').length,
             sizeRange: document.querySelector('#set-brush-size').value,
             sizeNum: document.querySelector('#set-brush-size-num').value,
             opacityRange: document.querySelector('#set-brush-opacity').value,
@@ -10743,9 +10816,9 @@ def focus_settings(page, state):
     check(
         page.locator("#set-write-zoom").input_value() == "100"
         and page.locator("#set-write-fullscreen-size").input_value() == "0"
-        and page.locator("#set-brush-style").count() == 0
-        and reset_state["active"] == ["pen"] and reset_state["checked"] == ["pen"]
-        and reset_state["hint"].startswith("Перо — ")
+        and page.locator("#set-brush-style").count() == 1
+        and reset_state["styleValue"] == "pen" and reset_state["tiles"] == 0
+        and reset_state["hint"] == "Лёгкая линия с нажимом — прежнее перо Kai"
         and reset_state["sizeRange"] == "100" and reset_state["sizeNum"] == "100"
         and reset_state["opacityRange"] == "100" and reset_state["opacityNum"] == "100"
         and reset_state["activeSwatch"] == ["#ece9f4"] and not reset_state["customActive"]
@@ -10753,7 +10826,7 @@ def focus_settings(page, state):
         and not page.locator("#set-auto-pronounce").is_checked()
         and reset_preview["painted"] > 100
         and reset_preview["opaque"] / max(1, reset_preview["painted"]) > 0.75,
-        "focus[settings]: controls show defaults again after the reset (Перо active, thickness/opacity 100%, light colour, painted opaque preview)",
+        "focus[settings]: controls show defaults again after the reset (select back to Перо, thickness/opacity 100%, light colour, painted opaque preview)",
         {"reset": reset_state, "preview": reset_preview, "zoom": page.locator("#set-write-zoom").input_value()},
     )
     page.fill("#set-new-limit", "-1")
@@ -10930,7 +11003,7 @@ def focus_help(page, state):
         ("выбираются в «настройках» в разделе «письмо»", "writing controls in Settings"),
         ("а также цвет кисти", "pen colour in Settings"),
         ("одна из девяти кистей, перенесённых из krita 4", "nine Krita brushes plus the pen"),
-        ("её толщина (от 20% до 400% от родного размера) и непрозрачность (от 1% до 100%)", "brush size 20-400% and opacity 1-100%"),
+        ("её толщина (от 20% до 400%; 100% — стандартный размер выбранной кисти, у каждой кисти своя шкала) и непрозрачность (от 1% до 100%)", "brush size 20-400% and opacity 1-100%"),
         ("предпросмотр кисти", "brush preview"),
         ("в версии для windows при запуске и после обновления также удаляются временные копии и недокачанные архивы", "Windows update cleanup of stale copies"),
         ("файлы прошлых версий, которых больше нет в новом релизе, вычищаются по списку файлов релиза", "Windows manifest prune of obsolete files"),

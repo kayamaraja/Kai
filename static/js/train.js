@@ -1072,8 +1072,8 @@
     function dabLayerContext() {
       if (!dabLayer) {
         dabLayer = document.createElement("canvas");
-        dabLayer.width = 256;
-        dabLayer.height = 256;
+        dabLayer.width = 512;
+        dabLayer.height = 512;
         dabLayerCtx = dabLayer.getContext("2d");
       }
       return dabLayerCtx;
@@ -1097,8 +1097,10 @@
 
     // Replays every committed stroke of the cell from cur.cells[idx].
     // Pen strokes go straight to the backing-resolution canvas (crisp at
-    // 2048), dab brushes are rendered at their native 512x512 reference
-    // buffer through a 256x256 layer and scaled up as one picture per stroke.
+    // 2048).  Dab brushes are rendered in their native 512x512 reference
+    // buffer through a 512x512 layer (the same resolution as the live
+    // overlay), so the stroke does not get blurrier when the pointer is
+    // released; only the final layer is scaled to the backing canvas.
     function paintCommitted() {
       const brush = brushSettings();
       const strokes = cur.cells[idx] || [];
@@ -1120,7 +1122,10 @@
       for (let si = 0; si < strokes.length; si += 1) {
         const stroke = strokes[si];
         layerCtx.setTransform(1, 0, 0, 1, 0, 0);
-        layerCtx.clearRect(0, 0, 256, 256);
+        layerCtx.clearRect(0, 0, 512, 512);
+        // The logical cell is 256x256 while the reference buffer is 512,
+        // so paint the stroke at 1:1 reference pixels into the layer.
+        layerCtx.setTransform(2, 0, 0, 2, 0, 0);
         HD.drawBrushStroke(layerCtx, stroke, brush.style, brush.color, {
           size: brush.size,
           opacity: brush.opacity,
@@ -1128,7 +1133,8 @@
           cellIndex: idx,
           strokeIndex: si,
         });
-        ctx.drawImage(dabLayer, 0, 0, canvas.width, canvas.height);
+        layerCtx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.drawImage(dabLayer, 0, 0, 512, 512, 0, 0, canvas.width, canvas.height);
       }
     }
 
