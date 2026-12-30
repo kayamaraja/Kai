@@ -30,7 +30,13 @@ ALLOWED_EXAMPLE_RATES = (0.5, 0.75, 1.0)
 ALLOWED_CARD_ORDERS = ("random", "forward", "reverse")
 ALLOWED_WRITE_ZOOMS = (100, 125, 150, 175, 200, 225, 250, 275, 300)
 ALLOWED_WRITE_FULLSCREEN_SIZES = (0, 800, 1000, 1200, 1400, 1600)
-ALLOWED_BRUSH_STYLES = ("standard", "calligraphy", "brush", "pen", "marker")
+# Kai 1.4.2 replaced the old "standard" style with "pen" (now the default)
+# and reworked the rest into distinct drawing mechanisms; the order here is
+# the order shown in Settings.
+ALLOWED_BRUSH_STYLES = ("pen", "pencil", "marker", "brush", "calligraphy", "airbrush", "watercolor")
+DEFAULT_BRUSH_STYLE = "pen"
+# Retired keys from older versions are migrated to the new default.
+LEGACY_BRUSH_STYLES = {"standard": "pen"}
 DEFAULT_BRUSH_COLOR = "#ece9f4"
 # Fixed palette keys from Kai 1.4.0 are migrated to hex colours on load.
 LEGACY_BRUSH_COLORS = {
@@ -89,7 +95,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "auto_pronounce": False,
     "write_zoom": 100,
     "write_fullscreen_size": 0,
-    "brush_style": "standard",
+    "brush_style": DEFAULT_BRUSH_STYLE,
     "brush_color": DEFAULT_BRUSH_COLOR,
     "auto_update": False,
     "new_limit": 0,
@@ -142,6 +148,16 @@ def parse_hex_color(value: Any) -> str | None:
         return None
     raw = value.strip().lower()
     return raw if re.fullmatch(r"#[0-9a-f]{6}", raw) else None
+
+
+def normalize_brush_style(value: Any) -> str:
+    """Return a supported brush style, migrating retired keys to the default."""
+    if isinstance(value, str):
+        raw = value.strip().lower()
+        raw = LEGACY_BRUSH_STYLES.get(raw, raw)
+        if raw in ALLOWED_BRUSH_STYLES:
+            return raw
+    return DEFAULT_BRUSH_STYLE
 
 
 def normalize_brush_color(value: Any) -> str | None:
@@ -207,9 +223,7 @@ def load_settings(conn: sqlite3.Connection) -> dict[str, Any]:
         write_fullscreen_size = DEFAULT_SETTINGS["write_fullscreen_size"]
     if write_fullscreen_size not in ALLOWED_WRITE_FULLSCREEN_SIZES:
         write_fullscreen_size = DEFAULT_SETTINGS["write_fullscreen_size"]
-    brush_style = str(raw.get("brush_style", DEFAULT_SETTINGS["brush_style"])).strip().lower()
-    if brush_style not in ALLOWED_BRUSH_STYLES:
-        brush_style = DEFAULT_SETTINGS["brush_style"]
+    brush_style = normalize_brush_style(raw.get("brush_style", DEFAULT_SETTINGS["brush_style"]))
     brush_color = normalize_brush_color(raw.get("brush_color"))
     if brush_color is None:
         brush_color = DEFAULT_SETTINGS["brush_color"]

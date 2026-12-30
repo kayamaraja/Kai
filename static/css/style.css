@@ -3457,6 +3457,135 @@ table.cards-table {
   .facts { grid-template-columns: 1fr 1fr; }
 }
 
+/* Phone / Android navigation: the top panel is gone.  A fixed bottom bar
+   holds six icon-only tabs — house (home), sword (train), card (cards), deck
+   (decks), chart (stats) and gear (settings) — plus a compact help icon,
+   sized for thumbs and safe-area insets.  Android always uses this bar (also
+   on tablets); narrow desktop windows switch to it below 760px. */
+html[data-platform="android"] body { overflow: auto; }
+
+html[data-platform="android"] .app-shell {
+  flex-direction: column;
+  height: auto;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+html[data-platform="android"] .sidebar {
+  position: fixed;
+  top: auto;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 80;
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr)) 46px;
+  align-items: center;
+  gap: 0;
+  width: 100%;
+  height: auto;
+  padding: 5px max(6px, env(safe-area-inset-right)) calc(5px + env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
+  background: rgba(24, 24, 24, 0.96);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  border-top: 1px solid #2a2a2a;
+  border-right: 0;
+  box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.38);
+}
+
+html[data-platform="android"] .brand,
+html[data-platform="android"] .sidebar-status { display: none; }
+
+html[data-platform="android"] .nav,
+html[data-platform="android"] .sidebar-foot { display: contents; }
+
+html[data-platform="android"] .nav-item {
+  position: relative;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  width: auto;
+  height: 48px;
+  padding: 0;
+  border-radius: 14px;
+  color: #8f8f8f;
+  font-size: 0;
+  line-height: 1;
+  text-align: center;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+html[data-platform="android"] .nav-item svg {
+  display: block;
+  width: 23px;
+  height: 23px;
+  opacity: 0.88;
+}
+html[data-platform="android"] .nav-item .nav-label { display: none; }
+html[data-platform="android"] .nav-item:hover { background: transparent; color: var(--text); }
+html[data-platform="android"] .nav-item:active { background: rgba(255, 255, 255, 0.06); }
+html[data-platform="android"] .nav-item.is-active {
+  background: rgba(var(--accent-rgb), 0.15);
+  color: var(--accent-bright);
+}
+html[data-platform="android"] .nav-item.is-active::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 5px;
+  width: 4px;
+  height: 4px;
+  margin-left: -2px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+html[data-platform="android"] .sidebar-link {
+  position: relative;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  width: auto;
+  height: 44px;
+  margin-left: 6px;
+  padding: 0;
+  border-radius: 12px;
+  color: #8c8c8c;
+  font-size: 0;
+  text-align: center;
+}
+html[data-platform="android"] .sidebar-link::before {
+  content: "";
+  position: absolute;
+  top: 11px;
+  bottom: 11px;
+  left: -4px;
+  width: 1px;
+  background: #303030;
+}
+html[data-platform="android"] .sidebar-link svg { width: 21px; height: 21px; }
+html[data-platform="android"] .sidebar-link .nav-label { display: none; }
+html[data-platform="android"] .sidebar-link:hover { background: rgba(255, 255, 255, 0.06); color: var(--text); }
+
+html[data-platform="android"] .view {
+  flex: 1 1 auto;
+  width: 100%;
+  height: auto;
+  min-height: 100vh;
+  min-height: 100dvh;
+  overflow: visible;
+  padding: 22px clamp(14px, 4vw, 40px) calc(86px + env(safe-area-inset-bottom));
+}
+html[data-platform="android"] .view.is-home {
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: 24px clamp(14px, 4vw, 40px) calc(86px + env(safe-area-inset-bottom));
+}
+html[data-platform="android"] .toast-stack { bottom: calc(78px + env(safe-area-inset-bottom)); }
+
+/* Same bottom bar for narrow windows on any platform (keep in sync with the
+   Android block above). */
 @media (max-width: 760px) {
   body { overflow: auto; }
 
@@ -3464,72 +3593,121 @@ table.cards-table {
     flex-direction: column;
     height: auto;
     min-height: 100vh;
+    min-height: 100dvh;
   }
 
   .sidebar {
+    position: fixed;
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 80;
     flex: 0 0 auto;
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr)) 46px;
+    align-items: center;
+    gap: 0;
     width: 100%;
     height: auto;
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px 8px;
-    padding: 8px 12px 6px;
+    padding: 5px max(6px, env(safe-area-inset-right)) calc(5px + env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
+    background: rgba(24, 24, 24, 0.96);
+    -webkit-backdrop-filter: blur(14px);
+    backdrop-filter: blur(14px);
+    border-top: 1px solid #2a2a2a;
     border-right: 0;
-    border-bottom: 1px solid #282828;
+    box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.38);
   }
 
-  .brand {
-    margin: 0 auto 0 0;
-    padding: 4px 6px 4px 2px;
-    margin-bottom: 0;
-  }
-  .brand-name { font-size: 16px; }
+  .brand,
+  .sidebar-status { display: none; }
 
-  .nav {
-    order: 3;
-    flex: 1 1 100%;
-    flex-direction: row;
-    gap: 2px;
-    margin: 2px -4px 0;
-    padding: 0 4px 2px;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  .nav::-webkit-scrollbar { display: none; }
+  .nav,
+  .sidebar-foot { display: contents; }
+
   .nav-item {
-    flex: 0 0 auto;
-    width: auto;
-    padding: 6px 8px;
-    font-size: 13px;
-    white-space: nowrap;
-  }
-  .nav-item svg { display: none; }
-
-  .sidebar-foot {
-    margin-top: 0;
-    padding-top: 0;
-    border-top: 0;
-    flex-direction: row;
+    position: relative;
+    flex-direction: column;
     align-items: center;
-    gap: 4px;
+    justify-content: center;
+    gap: 0;
+    width: auto;
+    height: 48px;
+    padding: 0;
+    border-radius: 14px;
+    color: #8f8f8f;
+    font-size: 0;
+    line-height: 1;
+    text-align: center;
+    transition: background 0.14s ease, color 0.14s ease;
   }
-  .sidebar-link { padding: 6px; }
-  .sidebar-link span { display: none; }
-  .sidebar-status { height: 20px; padding: 0 4px; }
+  .nav-item svg {
+    display: block;
+    width: 23px;
+    height: 23px;
+    opacity: 0.88;
+  }
+  .nav-item .nav-label { display: none; }
+  .nav-item:hover { background: transparent; color: var(--text); }
+  .nav-item:active { background: rgba(255, 255, 255, 0.06); }
+  .nav-item.is-active {
+    background: rgba(var(--accent-rgb), 0.15);
+    color: var(--accent-bright);
+  }
+  .nav-item.is-active::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    bottom: 5px;
+    width: 4px;
+    height: 4px;
+    margin-left: -2px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+
+  .sidebar-link {
+    position: relative;
+    align-items: center;
+    justify-content: center;
+    gap: 0;
+    width: auto;
+    height: 44px;
+    margin-left: 6px;
+    padding: 0;
+    border-radius: 12px;
+    color: #8c8c8c;
+    font-size: 0;
+    text-align: center;
+  }
+  .sidebar-link::before {
+    content: "";
+    position: absolute;
+    top: 11px;
+    bottom: 11px;
+    left: -4px;
+    width: 1px;
+    background: #303030;
+  }
+  .sidebar-link svg { width: 21px; height: 21px; }
+  .sidebar-link .nav-label { display: none; }
+  .sidebar-link:hover { background: rgba(255, 255, 255, 0.06); color: var(--text); }
 
   .view {
     flex: 1 1 auto;
     width: 100%;
     height: auto;
-    min-height: 60vh;
+    min-height: 100vh;
+    min-height: 100dvh;
     overflow: visible;
-    padding: 22px 16px 56px;
+    padding: 22px clamp(14px, 4vw, 24px) calc(86px + env(safe-area-inset-bottom));
   }
   .view.is-home {
-    min-height: calc(100vh - 110px);
-    padding: 24px 16px;
+    min-height: 100vh;
+    min-height: 100dvh;
+    padding: 24px clamp(14px, 4vw, 24px) calc(86px + env(safe-area-inset-bottom));
   }
+  .toast-stack { bottom: calc(78px + env(safe-area-inset-bottom)); }
 
   .page-head h1 { font-size: 23px; }
   .prompt { padding-top: 2px; }
@@ -3547,7 +3725,7 @@ table.cards-table {
   .select-input { min-width: 200px; }
   .facts { grid-template-columns: 1fr 1fr; }
   .modal-backdrop { padding: 5vh 12px 24px; }
-  .toast-stack { left: 14px; right: 14px; bottom: 14px; align-items: center; }
+  .toast-stack { left: 14px; right: 14px; bottom: calc(78px + env(safe-area-inset-bottom)); align-items: center; }
   .toast { max-width: none; }
   .home-flow { margin-top: 22px; }
   .home-question { text-align: left; }

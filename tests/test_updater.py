@@ -453,17 +453,6 @@ class UpdaterLogicTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             updates = Path(tmp) / "updates"
             updates.mkdir()
-            keep_zip = updates / "Kai-9.9.9-win64.zip"
-            keep_zip.write_bytes(b"new")
-            (updates / "old.apk").write_bytes(b"old")
-            (updates / "apply_update.ps1").write_text("old", encoding="utf-8")
-            (updates / "staging-old").mkdir()
-            (updates / "rollback-old").mkdir()
-            keep_dir = updates / "rollback-20260101-000000-123"
-            keep_dir.mkdir()
-            (keep_dir / "keep-backup.txt").write_text("keep", encoding="utf-8")
-            for name in ("update.log", "last_update.txt", "attempt.json"):
-                (updates / name).write_text("{}", encoding="utf-8")
             service = updater.UpdateService(
                 "1.3.1",
                 platform="windows",
@@ -471,10 +460,239 @@ class UpdaterLogicTests(unittest.TestCase):
                 updates_dir=updates,
                 app_dir=Path(tmp),
             )
+            # Files that appear after the service has started (a download is
+            # about to begin): _cleanup_old_files must protect keep_zip.
+            keep_zip = updates / "Kai-9.9.9-win64.zip"
+            keep_zip.write_bytes(b"new")
+            (updates / "old.apk").write_bytes(b"old")
+            (updates / "old.zip").write_bytes(b"old")
+            (updates / "apply_update.ps1").write_text("old", encoding="utf-8")
+            (updates / "staging-old").mkdir()
+            (updates / "rollback-old").mkdir()
+            keep_dir = updates / "rollback-20260101-000000-123"
+            keep_dir.mkdir()
+            (keep_dir / "keep-backup.txt").write_text("keep", encoding="utf-8")
+            for name in ("update.log", "last_update.txt", "attempt.json", "installed-manifest.txt"):
+                (updates / name).write_text("{}", encoding="utf-8")
             service._cleanup_old_files(keep_zip.name)
             self.assertEqual(
                 sorted(p.name for p in updates.iterdir()),
-                sorted([keep_zip.name, "update.log", "last_update.txt", "attempt.json", keep_dir.name]),
+                sorted([
+                    keep_zip.name,
+                    "update.log",
+                    "last_update.txt",
+                    "attempt.json",
+                    "installed-manifest.txt",
+                    keep_dir.name,
+                ]),
+            )
+
+    def test_startup_cleanup_removes_orphaned_update_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            updates = root / "app" / "data" / "updates"
+            updates.mkdir(parents=True)
+            # Leftovers of an update that was interrupted (Kai was closed or
+            # the script died before cleaning up).
+            staging = updates / "staging-1.3.0"
+            (staging / "Kai-1.3.0-win64" / "static").mkdir(parents=True)
+            (staging / "Kai-1.3.0-win64" / "Kai.exe").write_bytes(b"copy")
+            (updates / "rollback-20260101-010101-42").mkdir()
+            (updates / "apply_update.ps1").write_text("script", encoding="utf-8")
+            for name in (
+                "Kai-1.3.0-win64.zip",
+                "Kai-1.3.0-android.apk",
+                "Kai-1.3.0-from-1.2.3-android.patch",
+                "Kai-1.3.0-win64.zip.part",
+                "installed-manifest.txt.tmp",
+            ):
+                (updates / name).write_bytes(b"junk")
+            # Kept: failed-rollback backup, logs, attempt guard and manifest.
+            keep_backup = updates / "rollback-20260101-020202-43"
+            keep_backup.mkdir()
+            (keep_backup / "keep-backup.txt").write_text("keep", encoding="utf-8")
+            for name in ("update.log", "last_update.txt", "attempt.json", "installed-manifest.txt"):
+                (updates / name).write_text("keep", encoding="utf-8")
+
+            # Android keeps its own cleanup logic (MainActivity): untouched.
+            updater.UpdateService(
+                "1.2.3", platform="android", can_install=True, updates_dir=updates, app_dir=root / "app"
+            )
+            self.assertTrue(staging.exists())
+            self.assertTrue((updates / "Kai-1.3.0-win64.zip").exists())
+
+            # A fresh Windows service (app start) sweeps the orphans.
+            updater.UpdateService(
+                "1.2.3", platform="windows", can_install=True, updates_dir=updates, app_dir=root / "app"
+            )
+            self.assertEqual(
+                sorted(p.name for p in updates.iterdir()),
+                sorted([
+                    "update.log",
+                    "last_update.txt",
+                    "attempt.json",
+                    "installed-manifest.txt",
+                    keep_backup.name,
+                ]),
+            )
+            self.assertFalse(staging.exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell is required")
+    def test_windows_update_script_prunes_obsolete_files_by_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Kai prune"
+            app_dir = root
+            updates = app_dir / "data" / "updates"
+            version = "9.9.2"
+            # Existing installation of the previous release.
+            (app_dir / "data").mkdir(parents=True)
+            (app_dir / "data" / "app.db").write_bytes(b"user-db")
+            (app_dir / "Kai.exe").write_bytes(b"old-exe")
+            old_files = {
+                "static/js/brush.js": "old brush",
+                "static/js/removed.js": "removed js",
+                "static/audio/bundled/gone.mp3": "gone audio",
+                "templates/index.html": "old index",
+                "templates/old.html": "old template",
+                "docs/screenshots/old.png": "old screenshot",
+                "docs/old-guide.txt": "old guide",
+            }
+            for rel, text in old_files.items():
+                path = app_dir / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            # Runtime data and user files that are NOT part of the release
+            # must survive pruning even when older manifests mention them.
+            runtime = {
+                "static/audio/decks/1/word.mp3": "imported audio",
+                "static/vendor/hanzi-writer-data/买.json": "{}",
+                "static/user-extra.js": "user extra",
+            }
+            for rel, text in runtime.items():
+                path = app_dir / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            manifest = updates / "installed-manifest.txt"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(
+                "\n".join(sorted(list(old_files) + [
+                    "static/js/brush.js",
+                    "templates/index.html",
+                    "static/audio/decks/1/word.mp3",
+                    "static/vendor/hanzi-writer-data/买.json",
+                ])) + "\n",
+                encoding="utf-8",
+            )
+
+            # New release: brush.js replaced, old.js/template/screenshots gone.
+            staging = updates / f"staging-{version}"
+            src = staging / f"Kai-{version}-win64"
+            (src / "static" / "js").mkdir(parents=True)
+            (src / "templates").mkdir()
+            (src / "docs").mkdir()
+            (src / "Kai.exe").write_bytes(b"new-exe")
+            (src / "static" / "js" / "brush.js").write_text("new brush", encoding="utf-8")
+            (src / "static" / "js" / "update.js").write_text("new js", encoding="utf-8")
+            (src / "templates" / "index.html").write_text("new index", encoding="utf-8")
+            (src / "docs" / "notes.txt").write_text("new docs", encoding="utf-8")
+            script = updater.build_windows_update_script(src, app_dir, updates, 999999, "9.9.1", version, relaunch=False)
+            script_path = updater.write_windows_update_script(updates / "apply_update.ps1", script)
+            result = subprocess.run(
+                [
+                    updater.powershell_executable(),
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(script_path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+            # New files are in place.
+            self.assertEqual((app_dir / "Kai.exe").read_bytes(), b"new-exe")
+            self.assertEqual((app_dir / "static" / "js" / "brush.js").read_text(encoding="utf-8"), "new brush")
+            self.assertEqual((app_dir / "static" / "js" / "update.js").read_text(encoding="utf-8"), "new js")
+            self.assertEqual((app_dir / "templates" / "index.html").read_text(encoding="utf-8"), "new index")
+            self.assertEqual((app_dir / "docs" / "notes.txt").read_text(encoding="utf-8"), "new docs")
+            # Files removed from the release are pruned by the old manifest.
+            for rel in ("static/js/removed.js", "static/audio/bundled/gone.mp3", "templates/old.html", "docs/screenshots/old.png", "docs/old-guide.txt"):
+                self.assertFalse((app_dir / rel).exists(), rel)
+            self.assertFalse((app_dir / "docs" / "screenshots").exists())
+            # Runtime data and user files survive; so does the user database.
+            for rel, text in runtime.items():
+                self.assertEqual((app_dir / rel).read_text(encoding="utf-8"), text, rel)
+            self.assertEqual((app_dir / "data" / "app.db").read_bytes(), b"user-db")
+            # The new manifest lists exactly the release files and is saved.
+            new_manifest = manifest.read_text(encoding="utf-8-sig").splitlines()
+            self.assertEqual(
+                new_manifest,
+                sorted([
+                    "static/js/brush.js",
+                    "static/js/update.js",
+                    "templates/index.html",
+                    "docs/notes.txt",
+                ]),
+            )
+            # Staging and rollback copies of the release are gone.
+            self.assertFalse(staging.exists())
+            self.assertEqual([p.name for p in updates.iterdir() if p.name.startswith("rollback-")], [])
+            log = (updates / "update.log").read_text(encoding="utf-8-sig")
+            self.assertIn("Removed 5 stale file(s) from previous versions.", log)
+            self.assertIn("Files replaced successfully", log)
+
+            # A fresh app start removes the applied script too, so the folder
+            # keeps no duplicate/leftover update machinery.
+            updater.UpdateService(
+                "9.9.2", platform="windows", can_install=True, updates_dir=updates, app_dir=app_dir
+            )
+            self.assertFalse((updates / "apply_update.ps1").exists())
+            self.assertEqual(
+                sorted(p.name for p in updates.iterdir()),
+                sorted(["update.log", "last_update.txt", "installed-manifest.txt"]),
+            )
+            self.assertEqual(len(list(app_dir.rglob("Kai.exe"))), 1)
+
+            # A later update uses the manifest saved above: a file shipped in
+            # 9.9.2 and dropped in 9.9.3 (docs/notes.txt) is pruned as well.
+            version2 = "9.9.3"
+            staging2 = updates / f"staging-{version2}"
+            src2 = staging2 / f"Kai-{version2}-win64"
+            (src2 / "static" / "js").mkdir(parents=True)
+            (src2 / "templates").mkdir()
+            (src2 / "Kai.exe").write_bytes(b"newer-exe")
+            (src2 / "static" / "js" / "brush.js").write_text("newer brush", encoding="utf-8")
+            (src2 / "templates" / "index.html").write_text("newer index", encoding="utf-8")
+            script2 = updater.build_windows_update_script(src2, app_dir, updates, 999999, "9.9.2", version2, relaunch=False)
+            script_path2 = updater.write_windows_update_script(updates / "apply_update.ps1", script2)
+            result2 = subprocess.run(
+                [
+                    updater.powershell_executable(),
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(script_path2),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(result2.returncode, 0, result2.stdout + result2.stderr)
+            self.assertFalse((app_dir / "docs" / "notes.txt").exists())
+            self.assertFalse((app_dir / "static" / "js" / "update.js").exists())
+            self.assertEqual((app_dir / "static" / "js" / "brush.js").read_text(encoding="utf-8"), "newer brush")
+            self.assertEqual((app_dir / "static" / "audio" / "decks" / "1" / "word.mp3").read_text(encoding="utf-8"), "imported audio")
+            self.assertEqual((app_dir / "static" / "user-extra.js").read_text(encoding="utf-8"), "user extra")
+            self.assertEqual(
+                manifest.read_text(encoding="utf-8-sig").splitlines(),
+                sorted([
+                    "static/js/brush.js",
+                    "templates/index.html",
+                ]),
             )
 
     def test_context_words_segments_without_flask(self):

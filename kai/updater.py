@@ -434,19 +434,30 @@ def build_windows_update_script(
     copied to a ``rollback-*`` folder inside ``updates_dir`` first; if any
     replacement fails, the previous state is restored from that copy and the
     failure is written to ``update.log``.
+
+    After a successful copy the script prunes files that were listed in the
+    previous release manifest (``installed-manifest.txt`` in ``updates_dir``)
+    but are gone from the new release, so old versions do not pile up in
+    ``static/``/``templates/``/``docs/``.  Files that were never part of a
+    release (user files) and runtime data (``static/audio/decks/``,
+    ``static/audio/tmp/``, ``static/vendor/hanzi-writer-data/``) are kept.
+    The manifest of the new release is saved at the very end.
     """
     dirs_ps = ", ".join(_ps_quote(name) for name in WINDOWS_DIRS)
     files_ps = ", ".join(_ps_quote(name) for name in WINDOWS_FILES)
     relaunch_ps = "$true" if relaunch else "$false"
     log_file = Path(updates_dir) / "update.log"
     last_update = Path(updates_dir) / "last_update.txt"
+    installed_manifest = Path(updates_dir) / "installed-manifest.txt"
     return f"""# Kai updater — generated automatically. Do not edit.
 $ErrorActionPreference = 'Stop'
 $Source = {_ps_quote(source_dir)}
-$AppDir = {_ps_quote(app_dir)}
+$AppDirPrefix = ({_ps_quote(app_dir)}).TrimEnd('\\', '/')
+$AppDir = $AppDirPrefix
 $UpdatesDir = {_ps_quote(updates_dir)}
 $LogFile = {_ps_quote(log_file)}
 $LastUpdateFile = {_ps_quote(last_update)}
+$InstalledManifest = {_ps_quote(installed_manifest)}
 $PidToWait = {int(pid)}
 $FromVersion = {_ps_quote(from_version)}
 $ToVersion = {_ps_quote(to_version)}
@@ -458,6 +469,42 @@ function Write-UpdateLog([string]$Message) {{
         $line = '[{{0}}] {{1}}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
         Add-Content -LiteralPath $LogFile -Value $line -Encoding UTF8
     }} catch {{ }}
+}}
+
+function Get-ReleaseManifest([string]$Root) {{
+    $items = New-Object System.Collections.Generic.List[string]
+    foreach ($dir in @({dirs_ps})) {{
+        $base = Join-Path $Root $dir
+        if (-not (Test-Path -LiteralPath $base -PathType Container)) {{ continue }}
+        $baseLen = $base.TrimEnd('\\', '/').Length
+        $files = @(Get-ChildItem -LiteralPath $base -Recurse -File -Force -ErrorAction SilentlyContinue)
+        foreach ($entry in $files) {{
+            $items.Add($dir + '/' + $entry.FullName.Substring($baseLen + 1).Replace('\\', '/'))
+        }}
+    }}
+    return $items
+}}
+
+function Test-PreservedRelPath([string]$Rel) {{
+    return ($Rel -match '^static/(audio/(decks|tmp)|vendor/hanzi-writer-data)(/|$)')
+}}
+
+function Remove-EmptyParentDirs([string]$Path) {{
+    $parent = Split-Path -Parent $Path
+    while ($parent) {{
+        $full = $parent.TrimEnd('\\', '/')
+        $prefix = $AppDirPrefix + '\\'
+        if (-not $full.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {{ break }}
+        $rel = $full.Substring($prefix.Length).Replace('\\', '/')
+        if (-not ($rel -match '^(static|templates|docs)(/|$)')) {{ break }}
+        if (Test-PreservedRelPath $rel) {{ break }}
+        try {{
+            $children = @(Get-ChildItem -LiteralPath $full -Force -ErrorAction Stop)
+        }} catch {{ break }}
+        if ($children.Count -gt 0) {{ break }}
+        try {{ Remove-Item -LiteralPath $full -Force -ErrorAction Stop }} catch {{ break }}
+        $parent = Split-Path -Parent $full
+    }}
 }}
 
 Write-UpdateLog "Start update $FromVersion -> $ToVersion (pid $PidToWait)"
@@ -515,6 +562,40 @@ try {{
             if (-not $copied) {{ throw "cannot replace $name" }}
         }}
     }}
+
+    # Prune files that belonged to the previous release but were removed from
+    # the new one.  The comparison is manifest-based: user files that were
+    # never shipped by Kai are not in the old manifest and stay untouched.
+    $newManifest = @(Get-ReleaseManifest $Source)
+    $newSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($rel in $newManifest) {{ [void]$newSet.Add([string]$rel) }}
+    $oldManifest = New-Object System.Collections.Generic.List[string]
+    if (Test-Path -LiteralPath $InstalledManifest -PathType Leaf) {{
+        foreach ($line in @(Get-Content -LiteralPath $InstalledManifest -ErrorAction SilentlyContinue)) {{
+            $rel = ([string]$line).Trim().Replace('\\', '/')
+            if ($rel) {{ $oldManifest.Add($rel) }}
+        }}
+    }}
+    $removed = 0
+    foreach ($rel in $oldManifest) {{
+        if ($newSet.Contains($rel)) {{ continue }}
+        if ($rel.Contains(':') -or $rel -match '(^|/)\\.\\.(/|$)' -or $rel -notmatch '^(static|templates|docs)/') {{ continue }}
+        if (Test-PreservedRelPath $rel) {{ continue }}
+        $candidate = Join-Path $AppDirPrefix ($rel -replace '/', '\\')
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {{
+            Remove-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue
+            if (-not (Test-Path -LiteralPath $candidate)) {{
+                $removed += 1
+                Remove-EmptyParentDirs $candidate
+            }}
+        }}
+    }}
+    if ($removed -gt 0) {{ Write-UpdateLog "Removed $removed stale file(s) from previous versions." }}
+    $manifestTmp = $InstalledManifest + '.tmp'
+    $manifestText = (@($newManifest | Sort-Object) -join "`r`n")
+    Set-Content -LiteralPath $manifestTmp -Value $manifestText -Encoding UTF8
+    Move-Item -LiteralPath $manifestTmp -Destination $InstalledManifest -Force
+    Write-UpdateLog "Release manifest saved ($($newManifest.Count) files)."
     Write-UpdateLog 'Files replaced successfully.'
 }} catch {{
     $failed = $true
@@ -684,6 +765,51 @@ def recent_attempt(updates_dir: Path, to_version: str, now: float | None = None,
 # --------------------------------------------------------------------------- service
 
 
+def cleanup_stale_update_files(updates_dir: Path, *, keep: str | None = None) -> None:
+    """Remove leftovers of earlier/interrupted Windows updates.
+
+    A fresh Kai process always starts with no update in progress, so anything
+    from a previous download/install is orphaned: extracted ``staging-*``
+    folders (full copies of the release), ``rollback-*`` snapshots without
+    ``keep-backup.txt`` (those are kept when the automatic rollback failed),
+    the applied ``apply_update.ps1`` script and leftover archives/patches
+    (``.zip``, ``.apk``, ``.patch``, ``.part``, ``.tmp``).  The update log,
+    ``last_update.txt``, ``attempt.json``, the installed release manifest and
+    optionally the download currently being started (``keep``) survive.
+    """
+    updates_dir = Path(updates_dir)
+    try:
+        entries = list(updates_dir.iterdir())
+    except OSError:
+        return
+    keep_names = {"update.log", "last_update.txt", "attempt.json", "installed-manifest.txt"}
+    if keep:
+        keep_names.update({keep, keep + ".part"})
+    for entry in entries:
+        name = entry.name
+        if name in keep_names:
+            continue
+        try:
+            is_dir = entry.is_dir()
+        except OSError:
+            continue
+        if name.startswith("rollback-") and is_dir:
+            # The updater keeps the snapshot when its automatic rollback
+            # failed, so the user can restore files manually.
+            if (entry / "keep-backup.txt").is_file():
+                continue
+            shutil.rmtree(entry, ignore_errors=True)
+            continue
+        if name.startswith(("staging-", "rollback-")) or name == "apply_update.ps1":
+            if is_dir:
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                _unlink_quiet(entry)
+            continue
+        if entry.suffix.lower() in (".zip", ".apk", ".patch", ".part", ".tmp"):
+            _unlink_quiet(entry)
+
+
 class UpdateService:
     """Thread-safe update state machine used by the Flask routes."""
 
@@ -724,6 +850,11 @@ class UpdateService:
         # Patch URL/digest from the last check; kept off the public state.
         self._patch_url = ""
         self._patch_sha256 = ""
+        if self.platform == "windows":
+            # A new process means no update is being downloaded or applied:
+            # clean up stale staging/rollback copies and old update archives
+            # left behind by an interrupted or failed update.
+            cleanup_stale_update_files(self.updates_dir)
 
     def _blank_state(self) -> dict[str, Any]:
         return {
@@ -852,28 +983,7 @@ class UpdateService:
             return self._snapshot_locked()
 
     def _cleanup_old_files(self, keep_name: str) -> None:
-        try:
-            entries = list(self.updates_dir.iterdir())
-        except OSError:
-            return
-        for entry in entries:
-            if entry.name in (keep_name, keep_name + ".part", "update.log", "last_update.txt", "attempt.json"):
-                continue
-            if entry.name.startswith("rollback-") and entry.is_dir():
-                # The updater keeps the snapshot when its automatic rollback
-                # failed, so the user can restore files manually.
-                if (entry / "keep-backup.txt").is_file():
-                    continue
-                shutil.rmtree(entry, ignore_errors=True)
-                continue
-            if entry.name.startswith(("staging-", "rollback-")) or entry.name == "apply_update.ps1":
-                if entry.is_dir():
-                    shutil.rmtree(entry, ignore_errors=True)
-                else:
-                    _unlink_quiet(entry)
-                continue
-            if entry.suffix.lower() in (".zip", ".apk", ".patch", ".part") and entry.name != keep_name:
-                _unlink_quiet(entry)
+        cleanup_stale_update_files(self.updates_dir, keep=keep_name)
 
     def start_download(self) -> dict[str, Any]:
         with self._lock:

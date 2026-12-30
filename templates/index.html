@@ -2,7 +2,7 @@
 <html lang="ru" data-font="bahnschrift" data-theme="violet" data-platform="{{ platform }}">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#1e1e1e">
   <meta name="kai-version" content="{{ app_version }}">
@@ -28,36 +28,36 @@
       </button>
 
       <nav class="nav" aria-label="Разделы">
-        <button type="button" class="nav-item" data-view="home">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>
-          <span>Главная</span>
+        <button type="button" class="nav-item" data-view="home" title="Главная" aria-label="Главная">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/></svg>
+          <span class="nav-label">Главная</span>
         </button>
-        <button type="button" class="nav-item" data-view="train">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
-          <span>Тренировка</span>
+        <button type="button" class="nav-item" data-view="train" title="Тренировка" aria-label="Тренировка">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 17.5 21 6V3h-3L6.5 14.5"/><path d="m11 19-6-6"/><path d="m8 16-4 4"/><path d="m5 21-2-2"/></svg>
+          <span class="nav-label">Тренировка</span>
         </button>
-        <button type="button" class="nav-item" data-view="cards">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/></svg>
-          <span>Карточки</span>
+        <button type="button" class="nav-item" data-view="cards" title="Карточки" aria-label="Карточки">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2.5"/><path d="M9 8h6"/><path d="M9 12h6"/><path d="M9 16h3.5"/></svg>
+          <span class="nav-label">Карточки</span>
         </button>
-        <button type="button" class="nav-item" data-view="decks">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/></svg>
-          <span>Колоды</span>
+        <button type="button" class="nav-item" data-view="decks" title="Колоды" aria-label="Колоды">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2.5 8.5 4.75L12 12 3.5 7.25 12 2.5Z"/><path d="m3.5 12 8.5 4.75L20.5 12"/><path d="m3.5 16.75 8.5 4.75 8.5-4.75"/></svg>
+          <span class="nav-label">Колоды</span>
         </button>
-        <button type="button" class="nav-item" data-view="stats">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16"/><path d="M7 20v-6"/><path d="M12 20V8"/><path d="M17 20v-9"/></svg>
-          <span>Статистика</span>
+        <button type="button" class="nav-item" data-view="stats" title="Статистика" aria-label="Статистика">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16"/><path d="M7 20v-7"/><path d="M12 20V7"/><path d="M17 20v-10"/></svg>
+          <span class="nav-label">Статистика</span>
         </button>
-        <button type="button" class="nav-item" data-view="settings">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 4h-7"/><path d="M10 4H3"/><path d="M21 12h-9"/><path d="M8 12H3"/><path d="M21 20h-5"/><path d="M12 20H3"/><path d="M14 2v4"/><path d="M8 10v4"/><path d="M16 18v4"/></svg>
-          <span>Настройки</span>
+        <button type="button" class="nav-item" data-view="settings" title="Настройки" aria-label="Настройки">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/><circle cx="12" cy="12" r="3"/></svg>
+          <span class="nav-label">Настройки</span>
         </button>
       </nav>
 
       <div class="sidebar-foot">
         <button type="button" class="sidebar-link" id="help-btn" title="Справка" aria-label="Справка">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4 2c-.9.6-1.5 1.1-1.5 2"/><path d="M12 17h.01"/></svg>
-          <span>Справка</span>
+          <span class="nav-label">Справка</span>
         </button>
         <div class="sidebar-status" id="top-status" data-state="loading" role="status">
           <span class="status-dot" aria-hidden="true"></span>

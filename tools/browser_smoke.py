@@ -30,9 +30,11 @@ Drives the real UI in headless Microsoft Edge through Playwright:
     fullscreen drawing field (button toggles, Escape leaves on desktop, word
     prompt shown only in fullscreen; the cells fill the viewport as a grid and
     can be pinned to an exact size in Settings), drawing zoom moved to Settings
-    («Письмо», 100–300%), brush styles (standard, calligraphy, brush, pen,
-    marker) rendered by the vendored perfect-freehand engine and calligraphy
-    nib, four base brush colours plus a free colour palette with a live preview,
+    («Письмо», 100–300%), seven brush styles with distinct drawing mechanisms
+    (pen by default — vendored perfect-freehand ink, grainy graphite pencil,
+    flat translucent marker, dry-brush ink streaks, broad-edge calligraphy nib,
+    soft airbrush mist, layered watercolour wash) with deterministic textures,
+    four base brush colours plus a free colour palette with a live preview,
   * auto-pronounce setting (off by default): revealing the answer plays the
     word once immediately, the next card's front stays silent,
   * rating undo: Ctrl+Z (and the legacy plain Z while it stays the default and
@@ -63,10 +65,15 @@ Drives the real UI in headless Microsoft Edge through Playwright:
     named keys, modifiers and key capture, card order, defaults that save
     themselves, limits validation,
   * help modal with all reference sections,
-  * Android profile (--focus android): data-platform android, hidden keycaps
-    and hotkey fields, Android help overrides, disabled keydown shortcuts,
-    touch drawing, fullscreen button, delta update panel with partial download
-    size,
+  * Android profile (--focus android): data-platform android, fixed bottom
+    bar with six icon-only tabs (house, sword, card, deck stack, bar chart,
+    gear) plus a help icon and no top panel on any width (also on narrow
+    desktop windows), hidden keycaps and hotkey fields, Android help overrides,
+    disabled keydown shortcuts, touch drawing, fullscreen button, delta update
+    panel with partial download size,
+  * desktop sidebar keeps captions and gets the new icons; Windows update
+    scripts clean stale staging/rollback copies and prune removed release files
+    by manifest (covered by unit tests in tests/test_updater.py),
   * cards page: deck selector (including «Все колоды» with its deck column),
     meta line with only the right-aligned counter (no duplicate deck title or
     built-in badge),
@@ -211,7 +218,7 @@ DEFAULT_SETTINGS = {
     "auto_pronounce": False,
     "write_zoom": 100,
     "write_fullscreen_size": 0,
-    "brush_style": "standard",
+    "brush_style": "pen",
     "brush_color": "#ece9f4",
     "auto_update": False,
     "new_limit": 0,
@@ -273,11 +280,11 @@ ANDROID_BASE_APK = TMP_DIR / "ui_android_base.apk"
 
 
 def prepare_android_fixture() -> dict:
-    """Local Android release feed with a full APK and a delta patch from 1.4.1."""
+    """Local Android release feed with a full APK and a delta patch from 1.4.2."""
     ANDROID_FEED_DIR.mkdir(parents=True, exist_ok=True)
     ANDROID_BASE_APK.write_bytes(b"Kai-Android-installed-APK-fixture\n" * 400)
     apk_name = f"Kai-{UPDATE_FEED_VERSION}-android.apk"
-    patch_name = f"Kai-{UPDATE_FEED_VERSION}-from-1.4.1-android.patch"
+    patch_name = f"Kai-{UPDATE_FEED_VERSION}-from-1.4.2-android.patch"
     payload = update_feed_payload(with_asset=False)
     payload["assets"] = [
         {
@@ -324,10 +331,10 @@ def check_update_panel_states(page, tag: str) -> None:
     check(
         status.get("platform") == "windows"
         and status.get("can_install") is False
-        and status.get("current_version") == "1.4.1"
+        and status.get("current_version") == "1.4.2"
         and status.get("state") == "available"
         and "auto_blocked" in status,
-        f"{tag}: source-mode update status reports Windows, version 1.4.1, no in-app install",
+        f"{tag}: source-mode update status reports Windows, version 1.4.2, no in-app install",
         status,
     )
 
@@ -365,14 +372,14 @@ def check_update_panel_states(page, tag: str) -> None:
     )
 
     # Release equal to the current version -> up-to-date state without action buttons.
-    write_update_feed(payload=update_feed_payload(version="1.4.1", with_asset=False))
+    write_update_feed(payload=update_feed_payload(version="1.4.2", with_asset=False))
     page.click("#update-check-btn")
     page.wait_for_function(
         "() => document.querySelector('#update-status').textContent.includes('У вас последняя версия Kai')",
         timeout=15000,
     )
     check(
-        norm(text(page, "#update-status")) == "У вас последняя версия Kai (1.4.1)."
+        norm(text(page, "#update-status")) == "У вас последняя версия Kai (1.4.2)."
         and page.locator("#update-actions").inner_text().strip() == ""
         and page.locator("#update-message").is_hidden()
         and page.locator("#update-progress").is_hidden(),
@@ -966,6 +973,40 @@ def run_flow(page, state):
     check(page.locator(".nav-item", has_text="Статистика").count() == 1, "sidebar has the 'Статистика' nav item")
     check(page.locator('.nav-item[data-view="home"].is-active').count() == 1, "home nav item is active")
     check(page.locator("#help-btn").count() == 1, "sidebar has the help button")
+    desktop_nav = page.evaluate(
+        """() => ({
+            position: getComputedStyle(document.querySelector('.sidebar')).position,
+            brandVisible: !!document.querySelector('.sidebar .brand') && document.querySelector('.sidebar .brand').getBoundingClientRect().width > 0,
+            items: Array.from(document.querySelectorAll('.nav-item')).map(el => {
+                const label = el.querySelector('.nav-label');
+                const svg = el.querySelector('svg');
+                return {
+                    view: el.dataset.view, title: el.title, aria: el.getAttribute('aria-label'),
+                    label: label ? label.textContent.trim() : '',
+                    labelShown: !!label && getComputedStyle(label).display !== 'none' && label.getBoundingClientRect().width > 0,
+                    iconShown: !!svg && getComputedStyle(svg).display !== 'none' && svg.getBoundingClientRect().width >= 14,
+                };
+            }),
+            helpLabelShown: (() => {
+                const label = document.querySelector('#help-btn .nav-label');
+                return !!label && getComputedStyle(label).display !== 'none' && label.getBoundingClientRect().width > 0;
+            })(),
+        })"""
+    )
+    check(
+        desktop_nav["position"] != "fixed" and desktop_nav["brandVisible"] and desktop_nav["helpLabelShown"]
+        and [(item["view"], item["title"], item["aria"], item["label"]) for item in desktop_nav["items"]] == [
+            ("home", "Главная", "Главная", "Главная"),
+            ("train", "Тренировка", "Тренировка", "Тренировка"),
+            ("cards", "Карточки", "Карточки", "Карточки"),
+            ("decks", "Колоды", "Колоды", "Колоды"),
+            ("stats", "Статистика", "Статистика", "Статистика"),
+            ("settings", "Настройки", "Настройки", "Настройки"),
+        ]
+        and all(item["labelShown"] and item["iconShown"] for item in desktop_nav["items"]),
+        "desktop sidebar keeps the brand, six captioned sections with tooltips and the new icons",
+        desktop_nav,
+    )
     check(page.locator("#status-text").text_content() == "Распознавание готово", "recognition status ready", page.locator("#status-text").text_content())
     check(text(page, ".sidebar .brand-name") == "Kai", "sidebar brand name is Kai")
     check("Kai" in page.title(), "page title is Kai", page.title())
@@ -1379,6 +1420,45 @@ def run_flow(page, state):
         and narrow["ctxMaxWidth"] == "none" and narrow["docOverflow"] <= 1,
         "on a narrow screen the Anki back stacks into one column without horizontal scroll",
         narrow,
+    )
+    narrow_nav = page.evaluate(
+        """() => {
+            const sidebar = document.querySelector('.sidebar');
+            const r = sidebar.getBoundingClientRect();
+            const items = Array.from(document.querySelectorAll('.nav-item, #help-btn'));
+            return {
+                position: getComputedStyle(sidebar).position,
+                atBottom: Math.abs(r.bottom - window.innerHeight) < 1.5 && r.top > window.innerHeight - 90,
+                sidebarWidth: Math.round(r.width),
+                viewportWidth: window.innerWidth,
+                labelsHidden: Array.from(document.querySelectorAll('.nav-item .nav-label, #help-btn .nav-label')).every(el => getComputedStyle(el).display === 'none'),
+                brandHidden: getComputedStyle(document.querySelector('.brand')).display === 'none',
+                statusHidden: getComputedStyle(document.querySelector('.sidebar-status')).display === 'none',
+                itemsVisible: items.length === 7 && items.every(el => {
+                    const b = el.getBoundingClientRect();
+                    return getComputedStyle(el).display !== 'none' && b.width >= 30 && b.height >= 40 && b.top >= r.top - 1 && b.bottom <= r.bottom + 1;
+                }),
+                iconsVisible: Array.from(document.querySelectorAll('.nav-item svg, #help-btn svg')).every(el => {
+                    const b = el.getBoundingClientRect();
+                    return getComputedStyle(el).display !== 'none' && b.width >= 18;
+                }),
+                sameRow: items.every(el => {
+                    const a = el.getBoundingClientRect();
+                    const b = items[0].getBoundingClientRect();
+                    return Math.abs((a.top + a.height / 2) - (b.top + b.height / 2)) < 1.5;
+                }),
+                docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+                viewPadBottom: parseFloat(getComputedStyle(document.querySelector('#view')).paddingBottom),
+            };
+        }"""
+    )
+    check(
+        narrow_nav["position"] == "fixed" and narrow_nav["atBottom"] and narrow_nav["sidebarWidth"] == narrow_nav["viewportWidth"]
+        and narrow_nav["labelsHidden"] and narrow_nav["brandHidden"] and narrow_nav["statusHidden"]
+        and narrow_nav["itemsVisible"] and narrow_nav["iconsVisible"] and narrow_nav["sameRow"]
+        and narrow_nav["docOverflow"] <= 1 and narrow_nav["viewPadBottom"] >= 70,
+        "narrow desktop windows also get the fixed bottom bar with six icon tabs + help instead of the top panel",
+        narrow_nav,
     )
     page.set_viewport_size({"width": 1400, "height": 950})
     page.wait_for_timeout(120)
@@ -2097,7 +2177,7 @@ def run_flow(page, state):
     )
     check(cell["bg"] == "rgb(36, 36, 36)", "drawing cell is dark", cell)
 
-    # 1.4.1: no inline zoom controls in the Writing field; zoom is chosen in
+    # 1.4.2: no inline zoom controls in the Writing field; zoom is chosen in
     # Settings → «Письмо» and applied to the cells on return; the fullscreen
     # button expands the drawing area and toggles back.
     zoom_ui_js = """() => {
@@ -2918,8 +2998,8 @@ def run_flow(page, state):
     log("[4] Settings: auto-save on every change, 14 fonts, theme, speed, order, spoiler switch, defaults, limits validation, nine hotkeys (conflicts, special keys, combos) -> blue + Georgia + 0.5x + forward + A/D/G/Y")
     nav(page, "settings")
     wait_visible(page, "#settings-form")
-    check(page.locator('meta[name="kai-version"]').get_attribute("content") == "1.4.1", "page meta carries app version 1.4.1", page.locator('meta[name="kai-version"]').get_attribute("content"))
-    check(text(page, "#settings-version") == "Kai · версия 1.4.1", "settings shows app version", text(page, "#settings-version"))
+    check(page.locator('meta[name="kai-version"]').get_attribute("content") == "1.4.2", "page meta carries app version 1.4.2", page.locator('meta[name="kai-version"]').get_attribute("content"))
+    check(text(page, "#settings-version") == "Kai · версия 1.4.2", "settings shows app version", text(page, "#settings-version"))
     check(
         page.locator("#settings-save").count() == 0
         and page.locator("#settings-defaults").count() == 1
@@ -2995,7 +3075,7 @@ def run_flow(page, state):
     check(
         page.locator("#update-panel").count() == 1
         and page.locator("#update-title").count() == 1
-        and text(page, "#update-current") == "1.4.1"
+        and text(page, "#update-current") == "1.4.2"
         and text(page, "#update-platform") == "Windows"
         and page.locator("#update-check-btn").count() == 1
         and norm(text(page, "#update-status")) == "Нажмите «Проверить обновления», чтобы узнать о новой версии.",
@@ -3831,7 +3911,7 @@ def run_flow(page, state):
         "масштаб клеток (от 100% до 300%)" in help_text
         and "размер клеток в полноэкранном режиме (по размеру экрана или 800–1600 px)" in help_text
         and "выбираются в «настройках» в разделе «письмо» и сразу применяются к тренировке" in help_text
-        and "стиль кисти (обычная, каллиграфия, кисть, перо, маркер) и её цвет" in help_text
+        and "стиль кисти (перо, карандаш, маркер, кисть, каллиграфия, аэрограф, акварель; по умолчанию — перо) и её цвет" in help_text
         and "один из четырёх базовых или любой свой через палитру" in help_text
         and "кнопка с иконкой разворачивания открывает поле для письма на весь экран" in help_text
         and "клетки максимально увеличиваются под размер экрана" in help_text,
@@ -3841,8 +3921,11 @@ def run_flow(page, state):
         "автоматически озвучивать слово после показа ответа" in help_text
         and "по умолчанию выключен" in help_text
         and "загружаются только изменения между установленной и новой версией apk" in help_text
-        and "старые загруженные обновления и устаревшие файлы веб-интерфейса удаляются" in help_text,
-        "help documents auto-pronounce and Android delta updates with cleanup",
+        and "старые загруженные обновления и устаревшие файлы веб-интерфейса удаляются" in help_text
+        and "в версии для windows при запуске и после обновления также удаляются временные копии и недокачанные архивы" in help_text
+        and "файлы прошлых версий, которых больше нет в новом релизе, вычищаются по списку файлов релиза" in help_text
+        and "импортированное аудио колод, загруженные данные иероглифов и папка data сохраняются" in help_text,
+        "help documents auto-pronounce, Android delta updates and Windows cleanup/prune",
     )
     check("цвет темы" in help_text and "скорость озвучки предложений" in help_text and "0,5×" in help_text and "0,75×" in help_text and "1×" in help_text, "help documents theme color and sentence speed settings")
     check("свободная" not in help_text, "help no longer mentions free training")
@@ -7894,7 +7977,7 @@ def run_flow(page, state):
     check(
         zip_names == ["app.db", "manifest.json"] and zip_test is None
         and b_manifest.get("format") == "kai-backup" and b_manifest.get("version") == 1
-        and b_manifest.get("app_version") == "1.4.1"
+        and b_manifest.get("app_version") == "1.4.2"
         and str(b_manifest.get("created_at", "")).endswith("Z")
         and b_manifest.get("database") == {
             "path": "app.db", "size": len(b_db_bytes),
@@ -8740,6 +8823,157 @@ def focus_android(page, state):
         "focus[android]: Android platform is passed to the UI and hotkey badges/keycaps are hidden",
         platform_info,
     )
+
+    # Android navigation: no top panel; a fixed bottom bar holds six icon-only
+    # tabs (house, sword, card, deck stack, bar chart, gear) plus the help icon.
+    def android_bar_metrics():
+        return page.evaluate(
+            """() => {
+                const sidebar = document.querySelector('.sidebar');
+                const r = sidebar.getBoundingClientRect();
+                const items = Array.from(document.querySelectorAll('.nav-item'));
+                const help = document.querySelector('#help-btn');
+                const active = document.querySelector('.nav-item.is-active');
+                const inactive = items.find(el => !el.classList.contains('is-active'));
+                const labels = Array.from(document.querySelectorAll('.brand, .sidebar-status, .nav-item .nav-label, #help-btn .nav-label'));
+                const views = {};
+                for (const el of items) {
+                    const b = el.getBoundingClientRect();
+                    const svg = el.querySelector('svg');
+                    const label = el.querySelector('.nav-label');
+                    views[el.dataset.view] = {
+                        title: el.title, aria: el.getAttribute('aria-label'),
+                        label: label ? label.textContent.trim() : '',
+                        left: b.left, top: b.top, width: b.width, height: b.height,
+                        inBar: b.left >= r.left - 1 && b.right <= r.right + 1 && b.top >= r.top - 1 && b.bottom <= r.bottom + 1,
+                        iconVisible: !!svg && getComputedStyle(svg).display !== 'none' && svg.getBoundingClientRect().width >= 18,
+                        labelHidden: !!label && getComputedStyle(label).display === 'none',
+                    };
+                }
+                const hr = help.getBoundingClientRect();
+                const activeAfter = active ? getComputedStyle(active, '::after') : null;
+                const toast = document.querySelector('#toast-stack');
+                return {
+                    platform: document.documentElement.dataset.platform,
+                    position: getComputedStyle(sidebar).position,
+                    top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height,
+                    vw: window.innerWidth, vh: window.innerHeight,
+                    hidden: labels.every(el => getComputedStyle(el).display === 'none'),
+                    navDisplay: getComputedStyle(document.querySelector('.nav')).display,
+                    footDisplay: getComputedStyle(document.querySelector('.sidebar-foot')).display,
+                    order: items.map(el => el.dataset.view),
+                    views,
+                    sameRow: items.every(el => Math.abs(el.getBoundingClientRect().top - items[0].getBoundingClientRect().top) < 1.5),
+                    activeView: active ? active.dataset.view : '',
+                    activeBg: active ? getComputedStyle(active).backgroundColor : '',
+                    inactiveBg: inactive ? getComputedStyle(inactive).backgroundColor : '',
+                    activeColor: active ? getComputedStyle(active).color : '',
+                    inactiveColor: inactive ? getComputedStyle(inactive).color : '',
+                    activeDot: activeAfter ? activeAfter.content : '',
+                    activeDotWidth: activeAfter ? parseFloat(activeAfter.width) : 0,
+                    help: {
+                        left: hr.left, top: hr.top, width: hr.width, height: hr.height,
+                        inBar: hr.left >= r.left - 1 && hr.right <= r.right + 1 && hr.top >= r.top - 1 && hr.bottom <= r.bottom + 1,
+                        labelHidden: getComputedStyle(help.querySelector('.nav-label')).display === 'none',
+                        iconVisible: getComputedStyle(help.querySelector('svg')).display !== 'none' && help.querySelector('svg').getBoundingClientRect().width >= 16,
+                        separatorWidth: getComputedStyle(help, '::before').width,
+                    },
+                    toastBottom: toast ? parseFloat(getComputedStyle(toast).bottom) : 0,
+                    viewPadBottom: parseFloat(getComputedStyle(document.querySelector('#view')).paddingBottom),
+                    docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+                };
+            }"""
+        )
+
+    def check_android_bar(metrics, tag, *, min_tab_width):
+        expected_views = [
+            ("home", "Главная", "Главная", "Главная"),
+            ("train", "Тренировка", "Тренировка", "Тренировка"),
+            ("cards", "Карточки", "Карточки", "Карточки"),
+            ("decks", "Колоды", "Колоды", "Колоды"),
+            ("stats", "Статистика", "Статистика", "Статистика"),
+            ("settings", "Настройки", "Настройки", "Настройки"),
+        ]
+        views = metrics["views"]
+        check(
+            metrics["position"] == "fixed"
+            and abs(metrics["bottom"] - metrics["vh"]) < 1.5
+            and abs(metrics["left"]) < 0.5
+            and abs(metrics["right"] - metrics["vw"]) < 1.5
+            and metrics["top"] > metrics["vh"] - 85
+            and 44 <= metrics["height"] <= 80
+            and metrics["hidden"]
+            and metrics["navDisplay"] == "contents"
+            and metrics["footDisplay"] == "contents"
+            and metrics["order"] == [view for view, _t, _a, _l in expected_views]
+            and all(
+                views[view]["title"] == title and views[view]["aria"] == aria and views[view]["label"] == label
+                and views[view]["iconVisible"] and views[view]["labelHidden"] and views[view]["inBar"]
+                and views[view]["height"] >= 44 and views[view]["width"] >= min_tab_width
+                for view, title, aria, label in expected_views
+            )
+            and metrics["sameRow"]
+            and metrics["help"]["inBar"] and metrics["help"]["iconVisible"] and metrics["help"]["labelHidden"]
+            and metrics["help"]["width"] >= 28 and metrics["help"]["height"] >= 40
+            and metrics["help"]["separatorWidth"] == "1px"
+            and metrics["toastBottom"] >= 70
+            and metrics["viewPadBottom"] >= 70
+            and metrics["docOverflow"] <= 1,
+            f"{tag}: fixed bottom bar holds six icon-only tabs (no captions) + help icon, full width, above safe area and toasts",
+            {k: metrics[k] for k in ("position", "top", "bottom", "width", "vw", "vh", "hidden", "navDisplay", "footDisplay", "order", "sameRow", "help", "toastBottom", "viewPadBottom", "docOverflow")},
+        )
+        check(
+            metrics["activeView"] == "home"
+            and metrics["activeBg"] != metrics["inactiveBg"]
+            and metrics["activeColor"] != metrics["inactiveColor"]
+            and metrics["activeDot"] not in ("none", "") and metrics["activeDotWidth"] >= 3,
+            f"{tag}: active tab is highlighted with a soft accent pill and a small dot",
+            {k: metrics[k] for k in ("activeView", "activeBg", "inactiveBg", "activeColor", "inactiveColor", "activeDot", "activeDotWidth")},
+        )
+
+    def wait_active_tab():
+        # The active pill/colour animates in with a short CSS transition; wait
+        # until it settles before sampling computed colours.
+        page.wait_for_function(
+            """() => {
+                const el = document.querySelector('.nav-item.is-active');
+                if (!el) return false;
+                const cs = getComputedStyle(el);
+                const after = getComputedStyle(el, '::after');
+                return cs.backgroundColor !== 'rgba(0, 0, 0, 0)'
+                    && cs.color !== 'rgb(143, 143, 143)'
+                    && after.content !== 'none' && after.content !== '';
+            }""",
+            timeout=4000,
+        )
+
+    # Tablet/desktop-width Android: the bar is still at the bottom (no top panel).
+    wait_active_tab()
+    tablet_bar = android_bar_metrics()
+    check_android_bar(tablet_bar, "focus[android]", min_tab_width=44)
+
+    # Phone width: all six tabs + help fit on one row with comfortable touch
+    # targets, nothing overflows horizontally and every tab navigates.
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.wait_for_timeout(160)
+    phone_bar = android_bar_metrics()
+    check(phone_bar["vw"] == 390 and phone_bar["width"] == 390, "focus[android]: phone viewport is 390 px wide", (phone_bar["vw"], phone_bar["width"]))
+    check_android_bar(phone_bar, "focus[android] phone", min_tab_width=44)
+    for view, label in (("cards", "Карточки"), ("decks", "Колоды"), ("stats", "Статистика"), ("settings", "Настройки"), ("train", "Тренировка"), ("home", "Главная")):
+        page.click(f'.nav-item[data-view="{view}"]')
+        page.wait_for_function(
+            "(view) => { const el = document.querySelector('.nav-item[data-view=\"' + view + '\"]'); return el && el.classList.contains('is-active'); }",
+            arg=view,
+        )
+        check(
+            page.locator(f'.nav-item[data-view="{view}"].is-active').count() == 1
+            and page.locator(f'.nav-item[data-view="{view}"]').get_attribute("aria-current") == "page"
+            and page.locator(f'.nav-item[data-view="{view}"]').get_attribute("title") == label,
+            f"focus[android]: bottom-bar tab «{label}» navigates and becomes active",
+        )
+    wait_home(page)
+    page.set_viewport_size({"width": 1400, "height": 950})
+    page.wait_for_timeout(160)
     page.keyboard.press("1")
     page.wait_for_timeout(180)
     check(
@@ -8907,8 +9141,8 @@ def focus_android(page, state):
         settings_android,
     )
     check(
-        text(page, "#update-platform") == "Android" and text(page, "#update-current") == "1.4.1",
-        "focus[android]: update panel reports Android and version 1.4.1",
+        text(page, "#update-platform") == "Android" and text(page, "#update-current") == "1.4.2",
+        "focus[android]: update panel reports Android and version 1.4.2",
         (text(page, "#update-platform"), text(page, "#update-current")),
     )
     page.click("#update-check-btn")
@@ -8920,7 +9154,7 @@ def focus_android(page, state):
     check(
         update_status["platform"] == "android" and update_status["can_install"] is True
         and update_status["patch_available"] is True
-        and update_status["patch_name"] == f"Kai-{UPDATE_FEED_VERSION}-from-1.4.1-android.patch"
+        and update_status["patch_name"] == f"Kai-{UPDATE_FEED_VERSION}-from-1.4.2-android.patch"
         and update_status["patch_size"] == 1_200_000 and update_status["download_size"] == 1_200_000
         and update_status["asset_size"] == 25_000_000
         and "patch_url" not in update_status and "patch_sha256" not in update_status,
@@ -8943,7 +9177,9 @@ FOCUS_GROUPS = ("anki", "writing", "settings", "spoiler", "help", "android")
 
 def focus_start(page):
     page.goto(BASE + "/", wait_until="domcontentloaded")
-    page.wait_for_selector('#top-status[data-state="ready"]', timeout=30000)
+    # On Android the sidebar status is hidden by the bottom-bar layout, so
+    # wait for the ready state to be attached instead of visible.
+    page.wait_for_selector('#top-status[data-state="ready"]', state="attached", timeout=30000)
     page.wait_for_timeout(150)
     hook_audio(page)
     wait_home(page)
@@ -9476,7 +9712,7 @@ def focus_writing(page, state):
     )
     page.keyboard.press("Escape")
     api("/api/settings", "PUT", {
-        "write_zoom": 100, "write_fullscreen_size": 0, "brush_style": "standard", "brush_color": "#ece9f4",
+        "write_zoom": 100, "write_fullscreen_size": 0, "brush_style": "pen", "brush_color": "#ece9f4",
     })
     focus_start(page)
     focus_open_deck(page, "writing")
@@ -9776,9 +10012,9 @@ def focus_settings(page, state):
     nav(page, "settings")
     wait_visible(page, "#settings-form")
     check(
-        page.locator('meta[name="kai-version"]').get_attribute("content") == "1.4.1"
-        and text(page, "#settings-version") == "Kai · версия 1.4.1",
-        "focus[settings]: app version 1.4.1 is shown",
+        page.locator('meta[name="kai-version"]').get_attribute("content") == "1.4.2"
+        and text(page, "#settings-version") == "Kai · версия 1.4.2",
+        "focus[settings]: app version 1.4.2 is shown",
     )
     check(
         page.locator("#settings-save").count() == 0
@@ -9793,9 +10029,9 @@ def focus_settings(page, state):
         page.locator("#set-auto-update").count() == 1
         and not page.locator("#set-auto-update").is_checked()
         and page.locator("#update-panel").count() == 1
-        and text(page, "#update-current") == "1.4.1"
+        and text(page, "#update-current") == "1.4.2"
         and text(page, "#update-platform") == "Windows",
-        "focus[settings]: update panel, auto-update switch off and version 1.4.1 are shown",
+        "focus[settings]: update panel, auto-update switch off and version 1.4.2 are shown",
     )
     page.click("#update-check-btn")
     page.wait_for_function(
@@ -9893,6 +10129,7 @@ def focus_settings(page, state):
                 styleValues: Array.from(style.options).map(o => o.value),
                 styleLabels: Array.from(style.options).map(o => o.textContent.trim()),
                 styleValue: style.value,
+                styleHint: (document.querySelector('label[for="set-brush-style"] .setting-hint') || {}).textContent || '',
                 swatches: swatches.map(s => s.dataset.brushColor),
                 activeSwatch: swatches.filter(s => s.getAttribute('aria-checked') === 'true').map(s => s.dataset.brushColor),
                 customType: custom ? custom.type : '',
@@ -9916,9 +10153,10 @@ def focus_settings(page, state):
             "По размеру экрана", "800 × 800 px", "1000 × 1000 px", "1200 × 1200 px", "1400 × 1400 px", "1600 × 1600 px",
         ]
         and writing_controls["fullscreenValue"] == "0"
-        and writing_controls["styleValues"] == ["standard", "calligraphy", "brush", "pen", "marker"]
-        and writing_controls["styleLabels"] == ["Обычная", "Каллиграфия", "Кисть", "Перо", "Маркер"]
-        and writing_controls["styleValue"] == "standard"
+        and writing_controls["styleValues"] == ["pen", "pencil", "marker", "brush", "calligraphy", "airbrush", "watercolor"]
+        and writing_controls["styleLabels"] == ["Перо", "Карандаш", "Маркер", "Кисть", "Каллиграфия", "Аэрограф", "Акварель"]
+        and writing_controls["styleValue"] == "pen"
+        and "перо, карандаш, маркер, кисть, каллиграфия, аэрограф или акварель" in writing_controls["styleHint"]
         and writing_controls["swatches"] == ["#ece9f4", "#f2c14e", "#ff7a6b", "#5cc8ff"]
         and writing_controls["activeSwatch"] == ["#ece9f4"]
         and writing_controls["customType"] == "color"
@@ -9928,9 +10166,35 @@ def focus_settings(page, state):
         and writing_controls["colorValue"] == "#ECE9F4"
         and writing_controls["previewPainted"] > 100
         and not writing_controls["autoPronounce"],
-        "focus[settings]: «Письмо» has zoom to 300%, exact fullscreen size, five brush styles, four preset colours, a colour palette, a painted preview and auto-pronounce off",
+        "focus[settings]: «Письмо» has zoom to 300%, exact fullscreen size, seven brush styles with «Перо» by default, four preset colours, a colour palette, a painted preview and auto-pronounce off",
         writing_controls,
     )
+    # Every brush style renders its own preview (with visible pixels) and
+    # auto-saves; switching back to calligraphy continues the colour checks.
+    preview_checks = {}
+    for style in ("pencil", "marker", "brush", "calligraphy", "airbrush", "watercolor", "pen"):
+        page.select_option("#set-brush-style", style)
+        expected_style = settings_with(brush_style=style)
+        saved_style = wait_settings(expected_style) == expected_style
+        preview_checks[style] = page.evaluate(
+            """() => {
+                const canvas = document.querySelector('#brush-preview');
+                const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+                let painted = 0;
+                for (let i = 3; i < data.length; i += 4) if (data[i] > 0) painted += 1;
+                return {painted, select: document.querySelector('#set-brush-style').value};
+            }"""
+        )
+        preview_checks[style]["saved"] = saved_style
+    check(
+        all(
+            item["select"] == style and item["saved"] and item["painted"] > 100
+            for style, item in preview_checks.items()
+        ),
+        "focus[settings]: all seven brush styles render a painted preview and auto-save",
+        preview_checks,
+    )
+    page.select_option("#set-brush-style", "calligraphy")
     check(
         page.locator("#set-auto-pronounce").count() == 1
         and norm(text(page, 'label[for="set-auto-pronounce"]')).startswith("Автоматически озвучивать слово после показа ответа"),
@@ -10066,7 +10330,7 @@ def focus_settings(page, state):
     check(
         page.locator("#set-write-zoom").input_value() == "100"
         and page.locator("#set-write-fullscreen-size").input_value() == "0"
-        and page.locator("#set-brush-style").input_value() == "standard"
+        and page.locator("#set-brush-style").input_value() == "pen"
         and page.locator('#brush-swatches [data-brush-color="#ece9f4"]').get_attribute("aria-checked") == "true"
         and page.locator("#set-brush-color-custom").input_value() == "#ece9f4"
         and not page.evaluate("document.querySelector('#brush-custom').classList.contains('is-active')")
@@ -10252,7 +10516,10 @@ def focus_help(page, state):
         ("масштаб клеток (от 100% до 300%)", "writing zoom up to 300%"),
         ("размер клеток в полноэкранном режиме (по размеру экрана или 800–1600 px)", "exact fullscreen field size"),
         ("выбираются в «настройках» в разделе «письмо»", "writing controls in Settings"),
-        ("стиль кисти (обычная, каллиграфия, кисть, перо, маркер) и её цвет", "brush styles and colours"),
+        ("стиль кисти (перо, карандаш, маркер, кисть, каллиграфия, аэрограф, акварель; по умолчанию — перо) и её цвет", "brush styles and colours"),
+        ("в версии для windows при запуске и после обновления также удаляются временные копии и недокачанные архивы", "Windows update cleanup of stale copies"),
+        ("файлы прошлых версий, которых больше нет в новом релизе, вычищаются по списку файлов релиза", "Windows manifest prune of obsolete files"),
+        ("импортированное аудио колод, загруженные данные иероглифов и папка data сохраняются", "user data and runtime cache survive updates"),
         ("один из четырёх базовых или любой свой через палитру", "base colours and free colour palette"),
         ("автоматически озвучивать слово после показа ответа", "auto-pronounce setting"),
         ("загружаются только изменения между установленной и новой версией apk", "Android delta updates"),

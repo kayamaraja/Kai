@@ -77,9 +77,11 @@ from .settings_store import (
     LEECH_THRESHOLD_MIN,
     SETTING_KEYS,
     DEFAULT_BRUSH_COLOR,
+    DEFAULT_BRUSH_STYLE,
     canonical_hotkey,
     load_settings,
     normalize_brush_color,
+    normalize_brush_style,
     parse_hex_color,
     parse_int_setting,
     save_setting,
@@ -111,7 +113,7 @@ BASE_DIR = (
         else Path(__file__).resolve().parent.parent
     )
 )
-APP_VERSION = (os.environ.get("KAI_VERSION") or "1.4.1").strip()
+APP_VERSION = (os.environ.get("KAI_VERSION") or "1.4.2").strip()
 DATA_DIR = BASE_DIR / "data"
 DEFAULT_DB = DATA_DIR / "app.db"
 VENDOR_DIR = BASE_DIR / "static" / "vendor"
@@ -610,6 +612,14 @@ def init_db(db_path: str | Path) -> None:
             conn.execute(
                 "UPDATE settings SET value = ? WHERE key = 'brush_color'",
                 (migrated or DEFAULT_BRUSH_COLOR,),
+            )
+            # Kai 1.4.2 retired the "standard" brush style: it becomes the
+            # new default "pen" (unknown values fall back to it too).
+            row = conn.execute("SELECT value FROM settings WHERE key = 'brush_style'").fetchone()
+            migrated_style = normalize_brush_style(row["value"]) if row is not None else DEFAULT_BRUSH_STYLE
+            conn.execute(
+                "UPDATE settings SET value = ? WHERE key = 'brush_style'",
+                (migrated_style,),
             )
         seeded = conn.execute("SELECT value FROM meta WHERE key = 'seeded_at'").fetchone()
         if seeded is None:

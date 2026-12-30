@@ -74,7 +74,7 @@ DEFAULT_SETTINGS = {
     "auto_pronounce": False,
     "write_zoom": 100,
     "write_fullscreen_size": 0,
-    "brush_style": "standard",
+    "brush_style": "pen",
     "brush_color": "#ece9f4",
     "auto_update": False,
     "new_limit": 0,
@@ -2991,7 +2991,7 @@ class ApiTests(unittest.TestCase):
             "auto_pronounce": False,
             "write_zoom": 100,
             "write_fullscreen_size": 0,
-            "brush_style": "standard",
+            "brush_style": "pen",
             "brush_color": "#ece9f4",
             "auto_update": False,
             "new_limit": 0,
@@ -3095,10 +3095,12 @@ class ApiTests(unittest.TestCase):
             {"write_fullscreen_size": True},
             {"write_fullscreen_size": 1000.5},
             {"brush_style": "fountain"},
+            {"brush_style": "standard"},
+            {"brush_style": "ordinary"},
             {"brush_style": ""},
             {"brush_style": None},
             {"brush_style": 5},
-            {"brush_style": ["standard"]},
+            {"brush_style": ["pen"]},
             {"brush_color": "black"},
             {"brush_color": "light"},
             {"brush_color": "gold"},
@@ -3185,6 +3187,7 @@ class ApiTests(unittest.TestCase):
                 "Размер поля на весь экран: выберите значение из списка.",
             ),
             ({"brush_style": "fountain"}, "Выберите стиль кисти из списка."),
+            ({"brush_style": "standard"}, "Выберите стиль кисти из списка."),
             ({"brush_color": "black"}, "Цвет кисти: укажите цвет в формате #RRGGBB."),
             ({"brush_color": "gold"}, "Цвет кисти: укажите цвет в формате #RRGGBB."),
             ({"new_limit": -1}, "Лимит новых карточек: целое число от 0 до 9999 (0 — без ограничения)."),
@@ -3240,7 +3243,7 @@ class ApiTests(unittest.TestCase):
                 res.get_json()["brush_style"],
                 res.get_json()["brush_color"],
             ),
-            (False, 100, 0, "standard", "#ece9f4"),
+            (False, 100, 0, "pen", "#ece9f4"),
         )
 
         # Writing zoom, fullscreen size, brush style/colour and auto-pronounce are validated and persist.
@@ -3280,10 +3283,15 @@ class ApiTests(unittest.TestCase):
             res = self.client.put("/api/settings", json={"write_fullscreen_size": size})
             self.assertEqual(res.status_code, 200)
             self.assertEqual(res.get_json()["write_fullscreen_size"], size)
-        for style in ("standard", "calligraphy", "brush", "pen", "marker"):
+        for style in ("pen", "pencil", "marker", "brush", "calligraphy", "airbrush", "watercolor"):
             res = self.client.put("/api/settings", json={"brush_style": style})
             self.assertEqual(res.status_code, 200)
             self.assertEqual(res.get_json()["brush_style"], style)
+        # The retired "standard" style is rejected by the API (no longer in
+        # the list): clients pick one of the seven current styles instead.
+        res = self.client.put("/api/settings", json={"brush_style": "standard"})
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res.get_json(), {"error": "Выберите стиль кисти из списка."})
         for color, stored in (
             ("#ece9f4", "#ece9f4"),
             ("#FFFFFF", "#ffffff"),
@@ -3300,7 +3308,7 @@ class ApiTests(unittest.TestCase):
                 "auto_pronounce": False,
                 "write_zoom": 100,
                 "write_fullscreen_size": 0,
-                "brush_style": "standard",
+                "brush_style": "pen",
                 "brush_color": "#ece9f4",
             },
         )
@@ -3308,7 +3316,7 @@ class ApiTests(unittest.TestCase):
         self.assertFalse(res.get_json()["auto_pronounce"])
         self.assertEqual(res.get_json()["write_zoom"], 100)
         self.assertEqual(res.get_json()["write_fullscreen_size"], 0)
-        self.assertEqual(res.get_json()["brush_style"], "standard")
+        self.assertEqual(res.get_json()["brush_style"], "pen")
         self.assertEqual(res.get_json()["brush_color"], "#ece9f4")
 
         # Daily limits and the difficult-card threshold are validated and persist.
@@ -3435,7 +3443,7 @@ class ApiTests(unittest.TestCase):
                 "auto_pronounce": False,
                 "write_zoom": 100,
                 "write_fullscreen_size": 0,
-                "brush_style": "standard",
+                "brush_style": "pen",
                 "brush_color": "#ece9f4",
                 "auto_update": False,
                 "new_limit": 0,
@@ -3447,9 +3455,11 @@ class ApiTests(unittest.TestCase):
         try:
             keys = {row[0] for row in conn.execute("SELECT key FROM settings")}
             raw_color = conn.execute("SELECT value FROM settings WHERE key = 'brush_color'").fetchone()[0]
+            raw_style = conn.execute("SELECT value FROM settings WHERE key = 'brush_style'").fetchone()[0]
         finally:
             conn.close()
         self.assertEqual(raw_color, "#ece9f4")
+        self.assertEqual(raw_style, "pen")
         self.assertEqual(
             keys,
             {"theme", "font", "hotkey_again", "hotkey_good", "hotkey_word", "hotkey_sentence",
@@ -3514,6 +3524,38 @@ class ApiTests(unittest.TestCase):
         res = self.client.put("/api/settings", json={"brush_color": "#A1B2C3"})
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.get_json()["brush_color"], "#a1b2c3")
+
+    def test_legacy_standard_brush_style_is_migrated_to_pen(self):
+        # Kai <= 1.4.1 saved "standard" as the default brush style. On load it
+        # is migrated to the new default "pen" and persisted, so the old
+        # style never lingers in the database. Current styles stay untouched.
+        for legacy, expected in (
+            ("standard", "pen"),
+            ("STANDARD", "pen"),
+            ("  standard  ", "pen"),
+            ("ink", "pen"),
+            ("calligraphy", "calligraphy"),
+            ("brush", "brush"),
+            ("marker", "marker"),
+            ("pencil", "pencil"),
+            ("airbrush", "airbrush"),
+            ("watercolor", "watercolor"),
+            ("pen", "pen"),
+        ):
+            with self.subTest(legacy=legacy):
+                conn = sqlite3.connect(self.db_path)
+                with conn:
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('brush_style', ?)", (legacy,))
+                conn.close()
+                app2 = create_app(db_path=self.db_path)
+                client2 = app2.test_client()
+                self.assertEqual(client2.get("/api/settings").get_json()["brush_style"], expected)
+                conn = sqlite3.connect(self.db_path)
+                try:
+                    raw = conn.execute("SELECT value FROM settings WHERE key = 'brush_style'").fetchone()[0]
+                finally:
+                    conn.close()
+                self.assertEqual(raw, expected)
 
     def test_legacy_audio_hotkeys_pick_free_keys_around_saved_ones(self):
         # Older databases had no word/sentence audio keys, and a rating key
@@ -4826,11 +4868,82 @@ class ApiTests(unittest.TestCase):
         self.assertIn('data-view="decks"', html)
         self.assertIn('data-view="settings"', html)
         self.assertIn('data-view="stats"', html)
+        # The navigation is six icon tabs with tooltips (title/aria-label)
+        # and captions that CSS hides on Android and narrow screens, plus the
+        # compact help button in the bottom bar. Viewport covers safe areas.
+        self.assertIn('viewport-fit=cover', html)
+        self.assertEqual(html.count('class="nav-item"'), 6)
+        for view, label in (
+            ("home", "Главная"),
+            ("train", "Тренировка"),
+            ("cards", "Карточки"),
+            ("decks", "Колоды"),
+            ("stats", "Статистика"),
+            ("settings", "Настройки"),
+        ):
+            pattern = (
+                r'<button type="button" class="nav-item" data-view="' + view + r'" title="' + label + r'" aria-label="' + label + r'">\s*'
+                r'<svg viewBox="0 0 24 24" aria-hidden="true">.+?</svg>\s*'
+                r'<span class="nav-label">' + label + r"</span>\s*</button>"
+            )
+            self.assertRegex(html, pattern, view)
+        self.assertRegex(
+            html,
+            r'<button type="button" class="sidebar-link" id="help-btn" title="Справка" aria-label="Справка">\s*'
+            r'<svg viewBox="0 0 24 24" aria-hidden="true">.+?</svg>\s*<span class="nav-label">Справка</span>\s*</button>',
+        )
+        # Distinct icons: house, sword, card, deck stack, bar chart, gear.
+        for view in ("home", "train", "cards", "decks", "stats", "settings"):
+            block = re.search(
+                r'data-view="' + view + r'"[^>]*>\s*<svg viewBox="0 0 24 24" aria-hidden="true">(.*?)</svg>',
+                html,
+                re.S,
+            )
+            self.assertIsNotNone(block, view)
+        icons = [
+            re.search(r'data-view="' + view + r'"[^>]*>\s*<svg[^>]*>(.*?)</svg>', html, re.S).group(1)
+            for view in ("home", "train", "cards", "decks", "stats", "settings")
+        ]
+        self.assertEqual(len(set(icons)), 6)
         self.assertIn("stats.js", html)
         self.assertLess(html.index("stats.js"), html.index("main.js"))
         self.assertNotIn("HanziDraw", html)
         self.assertNotIn("new_per_day", html)
         self.assertNotIn("plan-list", html)
+
+    def test_android_bottom_navigation_styles(self):
+        css = (ROOT / "static" / "css" / "style.css").read_text(encoding="utf-8")
+        # Android (any width) and narrow screens use a fixed bottom bar with
+        # six icon-only tabs + the help button; labels are hidden there.
+        self.assertIn('html[data-platform="android"] .sidebar {', css)
+        android_block = css[css.index('html[data-platform="android"] .sidebar {'):]
+        android_block = android_block[:android_block.index("@media (max-width: 760px)")]
+        for needle in (
+            "position: fixed;",
+            "bottom: 0;",
+            "z-index: 80;",
+            "grid-template-columns: repeat(6, minmax(0, 1fr)) 46px;",
+            "env(safe-area-inset-bottom)",
+            "display: contents;",
+            ".nav-item .nav-label { display: none; }",
+            ".sidebar-status { display: none; }",
+            "env(safe-area-inset-bottom)",
+        ):
+            self.assertIn(needle, android_block, needle)
+        # The fullscreen writing area (z-index 90) sits above the bar.
+        self.assertRegex(
+            css,
+            r"\.draw-area\.is-fullscreen \{\s*position: fixed;\s*inset: 0;\s*z-index: 90;",
+        )
+        mobile_start = css.index("@media (max-width: 760px)")
+        mobile_block = css[mobile_start:]
+        for needle in (
+            "position: fixed;",
+            "bottom: 0;",
+            "grid-template-columns: repeat(6, minmax(0, 1fr)) 46px;",
+            ".nav-item .nav-label { display: none; }",
+        ):
+            self.assertIn(needle, mobile_block, needle)
 
     def test_app_version_matches_windows_version_info(self):
         match = re.search(
@@ -5087,7 +5200,7 @@ class ApiTests(unittest.TestCase):
                 "auto_pronounce": False,
                 "write_zoom": 100,
                 "write_fullscreen_size": 0,
-                "brush_style": "standard",
+                "brush_style": "pen",
                 "brush_color": "#ece9f4",
                 "auto_update": False,
                 "new_limit": 0,

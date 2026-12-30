@@ -23,7 +23,7 @@
     auto_pronounce: false,
     write_zoom: 100,
     write_fullscreen_size: 0,
-    brush_style: "standard",
+    brush_style: "pen",
     brush_color: "#ece9f4",
     auto_update: false,
     new_limit: 0,
@@ -278,7 +278,7 @@
             "</div>" +
           "</div>" +
           '<div class="setting-row">' +
-            '<label class="setting-label" for="set-brush-style">Стиль кисти<span class="setting-hint">Как рисуются штрихи в Writing: обычная линия, каллиграфия, кисть, перо или маркер</span></label>' +
+            '<label class="setting-label" for="set-brush-style">Стиль кисти<span class="setting-hint">Техника рисования в Writing: перо, карандаш, маркер, кисть, каллиграфия, аэрограф или акварель</span></label>' +
             '<div class="setting-control">' +
               '<div class="select-wrap">' +
                 '<select id="set-brush-style" class="select-input" aria-label="Стиль кисти">' + brushStyleOptions + "</select>" +
