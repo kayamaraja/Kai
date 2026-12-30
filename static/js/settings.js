@@ -27,6 +27,7 @@
     brush_size: HD.DEFAULT_BRUSH_SIZE,
     brush_opacity: HD.DEFAULT_BRUSH_OPACITY,
     brush_color: "#ece9f4",
+    draw_sound: HD.DEFAULT_DRAW_SOUND,
     auto_update: false,
     new_limit: 0,
     review_limit: 0,
@@ -183,6 +184,7 @@
       brush_size: HD.normalizeBrushSize(settings.brush_size),
       brush_opacity: HD.normalizeBrushOpacity(settings.brush_opacity),
       brush_color: HD.brushColorByKey(settings.brush_color).hex,
+      draw_sound: HD.normalizeDrawSound(settings.draw_sound),
       auto_update: settings.auto_update === true,
       new_limit: intOption(settings.new_limit, DEFAULTS.new_limit, 0, LIMIT_MAX),
       review_limit: intOption(settings.review_limit, DEFAULTS.review_limit, 0, LIMIT_MAX),
@@ -223,6 +225,9 @@
     ).join("");
     const brushStyleOptions = HD.BRUSH_STYLES.map((item) =>
       '<option value="' + esc(item.key) + '"' + (item.key === pending.brush_style ? " selected" : "") + ">" + esc(item.label) + "</option>"
+    ).join("");
+    const drawSoundOptions = HD.DRAW_SOUNDS.map((item) =>
+      '<option value="' + esc(item.key) + '"' + (item.key === pending.draw_sound ? " selected" : "") + ">" + esc(item.label) + "</option>"
     ).join("");
     const hotkeysHtml = HD.isAndroid
       ? ""
@@ -322,6 +327,15 @@
           '<div class="brush-preview-row">' +
             '<span class="setting-label">Предпросмотр кисти</span>' +
             '<div class="brush-preview-box" aria-hidden="true"><canvas id="brush-preview" width="480" height="144"></canvas></div>' +
+          "</div>" +
+          '<div class="setting-row">' +
+            '<label class="setting-label" for="set-draw-sound">Звук рисования<span class="setting-hint" id="draw-sound-hint">' + esc(HD.drawSoundByKey(pending.draw_sound).hint || "") + "</span></label>" +
+            '<div class="setting-control">' +
+              '<div class="select-wrap">' +
+                '<select id="set-draw-sound" class="select-input" aria-label="Звук рисования">' + drawSoundOptions + "</select>" +
+                '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>' +
+              "</div>" +
+            "</div>" +
           "</div>" +
           '<div class="settings-heading">Тренировка</div>' +
           '<div class="setting-row">' +
@@ -466,6 +480,8 @@
     const brushCustomLabel = $("#brush-custom", view);
     const brushColorValue = $("#brush-color-value", view);
     const brushPreviewCanvas = $("#brush-preview", view);
+    const drawSoundSelect = $("#set-draw-sound", view);
+    const drawSoundHint = $("#draw-sound-hint", view);
     const autoUpdateToggle = $("#set-auto-update", view);
     const newLimitInput = $("#set-new-limit", view);
     const reviewLimitInput = $("#set-review-limit", view);
@@ -689,6 +705,11 @@
       }
     }
 
+    function refreshDrawSoundControl() {
+      if (drawSoundSelect) drawSoundSelect.value = pending.draw_sound;
+      if (drawSoundHint) drawSoundHint.textContent = HD.drawSoundByKey(pending.draw_sound).hint || "";
+    }
+
     function refreshBrushRanges() {
       if (brushSizeRange) brushSizeRange.value = String(pending.brush_size);
       if (brushSizeNum) brushSizeNum.value = String(pending.brush_size);
@@ -709,6 +730,7 @@
       if (brushCustomInput && !keepColorInput) brushCustomInput.value = pending.brush_color;
       if (brushColorValue) brushColorValue.textContent = pending.brush_color.toUpperCase();
       refreshBrushStyleControl();
+      refreshDrawSoundControl();
       refreshBrushRanges();
       drawBrushPreview();
     }
@@ -848,6 +870,7 @@
       pending.brush_size = HD.normalizeBrushSize(res.brush_size);
       pending.brush_opacity = HD.normalizeBrushOpacity(res.brush_opacity);
       pending.brush_color = HD.brushColorByKey(res.brush_color).hex;
+      pending.draw_sound = HD.normalizeDrawSound(res.draw_sound);
       pending.auto_update = res.auto_update === true;
       pending.new_limit = intOption(res.new_limit, DEFAULTS.new_limit, 0, LIMIT_MAX);
       pending.review_limit = intOption(res.review_limit, DEFAULTS.review_limit, 0, LIMIT_MAX);
@@ -872,6 +895,7 @@
         brush_size: pending.brush_size,
         brush_opacity: pending.brush_opacity,
         brush_color: pending.brush_color,
+        draw_sound: pending.draw_sound,
         auto_update: pending.auto_update === true,
         new_limit: pending.new_limit,
         review_limit: pending.review_limit,
@@ -1036,6 +1060,17 @@
       writeFullscreenSizeSelect.addEventListener("change", () => {
         pending.write_fullscreen_size = fullscreenSizeOption(writeFullscreenSizeSelect.value);
         markEdited();
+        scheduleSave(0);
+      });
+    }
+
+    if (drawSoundSelect) {
+      drawSoundSelect.addEventListener("change", () => {
+        const next = HD.normalizeDrawSound(drawSoundSelect.value);
+        if (next === pending.draw_sound) return;
+        pending.draw_sound = next;
+        markEdited();
+        refreshDrawSoundControl();
         scheduleSave(0);
       });
     }
@@ -1211,6 +1246,7 @@
         pending.brush_size = DEFAULTS.brush_size;
         pending.brush_opacity = DEFAULTS.brush_opacity;
         pending.brush_color = DEFAULTS.brush_color;
+        pending.draw_sound = DEFAULTS.draw_sound;
         pending.auto_update = DEFAULTS.auto_update;
         pending.new_limit = DEFAULTS.new_limit;
         pending.review_limit = DEFAULTS.review_limit;

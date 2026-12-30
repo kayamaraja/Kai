@@ -1057,6 +1057,7 @@
       color: HD.brushColorByKey(settings.brush_color).hex,
       size: HD.normalizeBrushSize(settings.brush_size),
       opacity: HD.normalizeBrushOpacity(settings.brush_opacity),
+      sound: HD.normalizeDrawSound(settings.draw_sound),
     };
   }
 
@@ -1202,7 +1203,13 @@
       const time = eventTime(event);
       const dt = active ? Math.max(1, time - active.lastTime) : 16;
       const dist = last ? Math.hypot(pt[0] - last[0], pt[1] - last[1]) : 0;
-      return { x: pt[0], y: pt[1], pressure: pressureFor(event, dist, dt), time };
+      return {
+        x: pt[0],
+        y: pt[1],
+        pressure: pressureFor(event, dist, dt),
+        time,
+        speed: last ? dist / dt : 0,
+      };
     }
 
     function addSample(sample) {
@@ -1211,6 +1218,7 @@
       if (last && Math.hypot(sample.x - last[0], sample.y - last[1]) < 0.75) return false;
       active.points.push([sample.x, sample.y, sample.pressure]);
       active.lastTime = sample.time;
+      active.speed = Number(sample.speed) || 0;
       if (active.renderer) active.renderer.addPoint(sample.x, sample.y, sample.pressure);
       return true;
     }
@@ -1236,6 +1244,7 @@
         lastTime: sample.time,
         brush,
         renderer: null,
+        speed: 0,
       };
       try { canvas.setPointerCapture(event.pointerId); } catch (_err) { /* ignore */ }
       if (brush.style === "pen") {
@@ -1243,6 +1252,7 @@
       } else {
         active.renderer = startDabLive(active.points, brush);
       }
+      HD.drawSoundStart(brush.sound);
     });
 
     canvas.addEventListener("pointermove", (event) => {
@@ -1265,6 +1275,7 @@
         moved = addSample(samplePoint(event, rect));
       }
       if (!moved) return;
+      HD.drawSoundMove(active.brush.sound, active.speed);
       if (active.renderer) {
         if (active.renderer.hasDirty()) active.renderer.flushTo(liveCtx);
       } else if (active.brush.style === "pen") {
@@ -1275,7 +1286,9 @@
     function finishStroke(event) {
       if (!active || event.pointerId !== active.pointerId) return;
       const points = active.points;
+      const soundKey = active.brush.sound;
       active = null;
+      HD.drawSoundEnd(soundKey);
       try { canvas.releasePointerCapture(event.pointerId); } catch (_err) { /* ignore */ }
       clearLive();
       if (cur.phase !== "answer") {

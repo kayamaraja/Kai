@@ -65,6 +65,7 @@ from .pinyin_utils import (
 from .settings_store import (
     ALLOWED_BRUSH_STYLES,
     ALLOWED_CARD_ORDERS,
+    ALLOWED_DRAW_SOUNDS,
     ALLOWED_EXAMPLE_RATES,
     ALLOWED_FONTS,
     ALLOWED_THEMES,
@@ -84,10 +85,12 @@ from .settings_store import (
     SETTING_KEYS,
     DEFAULT_BRUSH_COLOR,
     DEFAULT_BRUSH_STYLE,
+    DEFAULT_DRAW_SOUND,
     canonical_hotkey,
     load_settings,
     normalize_brush_color,
     normalize_brush_style,
+    normalize_draw_sound,
     parse_hex_color,
     parse_int_setting,
     parse_stored_int,
@@ -629,6 +632,12 @@ def init_db(db_path: str | Path) -> None:
             conn.execute(
                 "UPDATE settings SET value = ? WHERE key = 'brush_style'",
                 (migrated_style,),
+            )
+            row = conn.execute("SELECT value FROM settings WHERE key = 'draw_sound'").fetchone()
+            migrated_sound = normalize_draw_sound(row["value"]) if row is not None else DEFAULT_DRAW_SOUND
+            conn.execute(
+                "UPDATE settings SET value = ? WHERE key = 'draw_sound'",
+                (migrated_sound,),
             )
             for int_key, low, high, fallback in (
                 ("brush_size", BRUSH_SIZE_MIN, BRUSH_SIZE_MAX, DEFAULT_BRUSH_SIZE),
@@ -2741,6 +2750,13 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                 return jsonify({"error": "Цвет кисти: укажите цвет в формате #RRGGBB."}), 400
             brush_color = value
 
+        draw_sound = current["draw_sound"]
+        if "draw_sound" in data:
+            value = data["draw_sound"]
+            if not isinstance(value, str) or value.strip().lower() not in ALLOWED_DRAW_SOUNDS:
+                return jsonify({"error": "Звук рисования: выберите значение из списка."}), 400
+            draw_sound = value.strip().lower()
+
         auto_update = current["auto_update"]
         if "auto_update" in data:
             value = data["auto_update"]
@@ -2785,6 +2801,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             save_setting(conn, "brush_size", brush_size)
             save_setting(conn, "brush_opacity", brush_opacity)
             save_setting(conn, "brush_color", brush_color)
+            save_setting(conn, "draw_sound", draw_sound)
             save_setting(conn, "auto_update", auto_update)
             save_setting(conn, "new_limit", new_limit)
             save_setting(conn, "review_limit", review_limit)

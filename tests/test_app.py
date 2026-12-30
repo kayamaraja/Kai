@@ -79,6 +79,7 @@ DEFAULT_SETTINGS = {
     "brush_size": 100,
     "brush_opacity": 100,
     "brush_color": "#ece9f4",
+    "draw_sound": "off",
     "auto_update": False,
     "new_limit": 0,
     "review_limit": 0,
@@ -3006,6 +3007,7 @@ class ApiTests(unittest.TestCase):
             "brush_size": 100,
             "brush_opacity": 100,
             "brush_color": "#ece9f4",
+            "draw_sound": "off",
             "auto_update": False,
             "new_limit": 0,
             "review_limit": 0,
@@ -3152,6 +3154,16 @@ class ApiTests(unittest.TestCase):
             {"brush_color": None},
             {"brush_color": 1},
             {"brush_color": {"light": True}},
+            {"draw_sound": "music"},
+            {"draw_sound": "chalkboard"},
+            {"draw_sound": "silent"},
+            {"draw_sound": ""},
+            {"draw_sound": "   "},
+            {"draw_sound": None},
+            {"draw_sound": 5},
+            {"draw_sound": True},
+            {"draw_sound": ["chalk"]},
+            {"draw_sound": {"key": "chalk"}},
             {"new_limit": -1},
             {"new_limit": 10000},
             {"new_limit": 1.5},
@@ -3238,6 +3250,9 @@ class ApiTests(unittest.TestCase):
             ({"brush_opacity": "50"}, "Непрозрачность кисти: целое число от 1 до 100%."),
             ({"brush_color": "black"}, "Цвет кисти: укажите цвет в формате #RRGGBB."),
             ({"brush_color": "gold"}, "Цвет кисти: укажите цвет в формате #RRGGBB."),
+            ({"draw_sound": "music"}, "Звук рисования: выберите значение из списка."),
+            ({"draw_sound": "silent"}, "Звук рисования: выберите значение из списка."),
+            ({"draw_sound": None}, "Звук рисования: выберите значение из списка."),
             ({"new_limit": -1}, "Лимит новых карточек: целое число от 0 до 9999 (0 — без ограничения)."),
             ({"review_limit": 10000}, "Лимит повторений: целое число от 0 до 9999 (0 — без ограничения)."),
             ({"leech_threshold": 0}, "Порог трудных карточек: целое число от 1 до 99."),
@@ -3292,12 +3307,13 @@ class ApiTests(unittest.TestCase):
                 res.get_json()["brush_size"],
                 res.get_json()["brush_opacity"],
                 res.get_json()["brush_color"],
+                res.get_json()["draw_sound"],
             ),
-            (False, 100, 0, "pen", 100, 100, "#ece9f4"),
+            (False, 100, 0, "pen", 100, 100, "#ece9f4", "off"),
         )
 
-        # Writing zoom, fullscreen size, brush style/size/opacity/colour and
-        # auto-pronounce are validated and persist.
+        # Writing zoom, fullscreen size, brush style/size/opacity/colour,
+        # drawing sound and auto-pronounce are validated and persist.
         res = self.client.put(
             "/api/settings",
             json={
@@ -3308,6 +3324,7 @@ class ApiTests(unittest.TestCase):
                 "brush_size": 140,
                 "brush_opacity": 70,
                 "brush_color": "#F2C14E",
+                "draw_sound": " Chalk ",
             },
         )
         self.assertEqual(res.status_code, 200)
@@ -3320,8 +3337,9 @@ class ApiTests(unittest.TestCase):
                 res.get_json()["brush_size"],
                 res.get_json()["brush_opacity"],
                 res.get_json()["brush_color"],
+                res.get_json()["draw_sound"],
             ),
-            (True, 175, 1000, "chalk_soft", 140, 70, "#f2c14e"),
+            (True, 175, 1000, "chalk_soft", 140, 70, "#f2c14e", "chalk"),
         )
         res = self.client.put("/api/settings", json={"write_zoom": 125})
         self.assertEqual(res.status_code, 200)
@@ -3332,6 +3350,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(res.get_json()["brush_size"], 140)
         self.assertEqual(res.get_json()["brush_opacity"], 70)
         self.assertEqual(res.get_json()["brush_color"], "#f2c14e")
+        self.assertEqual(res.get_json()["draw_sound"], "chalk")
         for zoom in (100, 125, 150, 175, 200, 225, 250, 275, 300):
             res = self.client.put("/api/settings", json={"write_zoom": zoom})
             self.assertEqual(res.status_code, 200)
@@ -3384,6 +3403,25 @@ class ApiTests(unittest.TestCase):
             res = self.client.put("/api/settings", json={"brush_color": color})
             self.assertEqual(res.status_code, 200)
             self.assertEqual(res.get_json()["brush_color"], stored)
+        for sound, stored in (
+            ("off", "off"),
+            ("chalk", "chalk"),
+            ("pencil", "pencil"),
+            ("pen", "pen"),
+            ("brush", "brush"),
+            ("marker", "marker"),
+            ("  Marker  ", "marker"),
+            ("PENCIL", "pencil"),
+        ):
+            with self.subTest(sound=sound):
+                res = self.client.put("/api/settings", json={"draw_sound": sound})
+                self.assertEqual(res.status_code, 200)
+                self.assertEqual(res.get_json()["draw_sound"], stored)
+        for sound in ("music", "none", "chalkboard", "", "   ", None, 1, ["off"]):
+            with self.subTest(bad_sound=sound):
+                res = self.client.put("/api/settings", json={"draw_sound": sound})
+                self.assertEqual(res.status_code, 400)
+                self.assertEqual(res.get_json(), {"error": "Звук рисования: выберите значение из списка."})
         res = self.client.put(
             "/api/settings",
             json={
@@ -3394,6 +3432,7 @@ class ApiTests(unittest.TestCase):
                 "brush_size": 100,
                 "brush_opacity": 100,
                 "brush_color": "#ece9f4",
+                "draw_sound": "off",
             },
         )
         self.assertEqual(res.status_code, 200)
@@ -3404,6 +3443,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(res.get_json()["brush_size"], 100)
         self.assertEqual(res.get_json()["brush_opacity"], 100)
         self.assertEqual(res.get_json()["brush_color"], "#ece9f4")
+        self.assertEqual(res.get_json()["draw_sound"], "off")
 
         # Daily limits and the difficult-card threshold are validated and persist.
         res = self.client.put("/api/settings", json={"new_limit": 15})
@@ -3507,6 +3547,7 @@ class ApiTests(unittest.TestCase):
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('brush_size', '999')")
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('brush_opacity', 'abc')")
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('brush_color', 'rainbow')")
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('draw_sound', 'music')")
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('hotkey_undo_stroke', 'backspace')")
         conn.close()
         app2 = create_app(db_path=self.db_path)
@@ -3536,6 +3577,7 @@ class ApiTests(unittest.TestCase):
                 "brush_size": 100,
                 "brush_opacity": 100,
                 "brush_color": "#ece9f4",
+                "draw_sound": "off",
                 "auto_update": False,
                 "new_limit": 0,
                 "review_limit": 0,
@@ -3549,6 +3591,7 @@ class ApiTests(unittest.TestCase):
         finally:
             conn.close()
         self.assertEqual(raw["brush_color"], "#ece9f4")
+        self.assertEqual(raw["draw_sound"], "off")
         self.assertEqual(raw["brush_style"], "pen")
         self.assertEqual(raw["brush_size"], "100")
         self.assertEqual(raw["brush_opacity"], "100")
@@ -3560,7 +3603,7 @@ class ApiTests(unittest.TestCase):
              "hotkey_clear_strokes", "hotkey_replay_strokes",
              "card_order", "example_rate", "context_spoiler", "context_spoiler_pinyin",
              "auto_pronounce", "write_zoom", "write_fullscreen_size", "brush_style",
-             "brush_size", "brush_opacity", "brush_color",
+             "brush_size", "brush_opacity", "brush_color", "draw_sound",
              "auto_update", "new_limit", "review_limit", "leech_threshold"},
         )
         # Legacy/garbled raw values for the spoilers fall back to "off".
@@ -5200,6 +5243,81 @@ class ApiTests(unittest.TestCase):
         self.assertIn("HD.normalizeBrushOpacity(settings.brush_opacity)", train_js)
         self.assertIn("hotkeyFor(\"hotkey_undo_stroke\", \"z\")", train_js)
 
+    def test_draw_sounds_are_off_by_default_and_synthesised_locally(self):
+        # Drawing sounds are synthesised in sound.js (Web Audio, no audio
+        # assets) and are off by default; the Settings select offers exactly
+        # five sounds plus "off".
+        self.assertEqual(DEFAULT_SETTINGS["draw_sound"], "off")
+        html = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('<script src="/static/js/sound.js"></script>', html)
+        self.assertLess(html.index("sound.js"), html.index("core.js"))
+        self.assertLess(html.index("sound.js"), html.index("train.js"))
+        sound = self.client.get("/static/js/sound.js")
+        self.assertEqual(sound.status_code, 200)
+        sound_js = sound.get_data(as_text=True)
+        sound.close()
+        for key, label in (
+            ("off", "Выключен"),
+            ("chalk", "Мел по доске"),
+            ("pencil", "Карандаш по бумаге"),
+            ("pen", "Перо по бумаге"),
+            ("brush", "Кисть по бумаге"),
+            ("marker", "Маркер"),
+        ):
+            self.assertIn(f'key: "{key}"', sound_js)
+            self.assertIn(f'label: "{label}"', sound_js)
+        self.assertIn('const DEFAULT_DRAW_SOUND = "off";', sound_js)
+        self.assertIn("AudioContext", sound_js)
+        self.assertIn("window.KaiSound", sound_js)
+        settings_js = (ROOT / "static" / "js" / "settings.js").read_text(encoding="utf-8")
+        self.assertIn('id="set-draw-sound"', settings_js)
+        self.assertIn('aria-label="Звук рисования"', settings_js)
+        self.assertIn('id="draw-sound-hint"', settings_js)
+        self.assertIn("draw_sound: pending.draw_sound", settings_js)
+        self.assertIn("pending.draw_sound = DEFAULTS.draw_sound", settings_js)
+        train_js = (ROOT / "static" / "js" / "train.js").read_text(encoding="utf-8")
+        self.assertIn("sound: HD.normalizeDrawSound(settings.draw_sound)", train_js)
+        self.assertIn("HD.drawSoundStart(brush.sound)", train_js)
+        self.assertIn("HD.drawSoundMove(active.brush.sound, active.speed)", train_js)
+        self.assertIn("HD.drawSoundEnd(soundKey)", train_js)
+        core_js = (ROOT / "static" / "js" / "core.js").read_text(encoding="utf-8")
+        self.assertIn("DRAW_SOUNDS, DEFAULT_DRAW_SOUND", core_js)
+        self.assertIn("normalizeDrawSound, drawSoundByKey, drawSoundStart, drawSoundMove, drawSoundEnd", core_js)
+
+        # Stored values are normalized on load (case/whitespace-insensitive)
+        # and persisted by init_db; unknown values fall back to "off".
+        for stored, expected in (
+            ("chalk", "chalk"),
+            ("  PENCIL ", "pencil"),
+            ("Brush", "brush"),
+            ("marker", "marker"),
+            ("pen", "pen"),
+            ("music", "off"),
+            ("", "off"),
+        ):
+            with self.subTest(stored=stored):
+                conn = sqlite3.connect(self.db_path)
+                with conn:
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('draw_sound', ?)", (stored,))
+                conn.close()
+                app2 = create_app(db_path=self.db_path)
+                client2 = app2.test_client()
+                self.assertEqual(client2.get("/api/settings").get_json()["draw_sound"], expected)
+                conn = sqlite3.connect(self.db_path)
+                try:
+                    raw = conn.execute("SELECT value FROM settings WHERE key = 'draw_sound'").fetchone()[0]
+                finally:
+                    conn.close()
+                self.assertEqual(raw, expected)
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        try:
+            with conn:
+                conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('draw_sound', '  Chalk ')")
+            self.assertEqual(load_settings(conn)["draw_sound"], "chalk")
+        finally:
+            conn.close()
+
     def test_android_bottom_navigation_styles(self):
         css = (ROOT / "static" / "css" / "style.css").read_text(encoding="utf-8")
         # Android (any width) and narrow screens use a fixed bottom bar with
@@ -5454,6 +5572,7 @@ class ApiTests(unittest.TestCase):
                 "brush_style": "chalk_grainy",
                 "brush_size": 165,
                 "brush_opacity": 80,
+                "draw_sound": "marker",
             },
         )
         self.assertEqual(res.status_code, 200)
@@ -5496,6 +5615,7 @@ class ApiTests(unittest.TestCase):
                 "brush_size": 165,
                 "brush_opacity": 80,
                 "brush_color": "#ece9f4",
+                "draw_sound": "marker",
                 "auto_update": False,
                 "new_limit": 0,
                 "review_limit": 0,

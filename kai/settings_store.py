@@ -53,6 +53,9 @@ BRUSH_OPACITY_MIN = 1
 BRUSH_OPACITY_MAX = 100
 DEFAULT_BRUSH_OPACITY = 100
 DEFAULT_BRUSH_COLOR = "#ece9f4"
+# Drawing sounds are synthesised in static/js/sound.js; "off" is the default.
+ALLOWED_DRAW_SOUNDS = ("off", "chalk", "pencil", "pen", "brush", "marker")
+DEFAULT_DRAW_SOUND = "off"
 # Fixed palette keys from Kai 1.4.0 are migrated to hex colours on load.
 LEGACY_BRUSH_COLORS = {
     "light": "#ece9f4",
@@ -114,6 +117,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "brush_size": DEFAULT_BRUSH_SIZE,
     "brush_opacity": DEFAULT_BRUSH_OPACITY,
     "brush_color": DEFAULT_BRUSH_COLOR,
+    "draw_sound": DEFAULT_DRAW_SOUND,
     "auto_update": False,
     "new_limit": 0,
     "review_limit": 0,
@@ -174,6 +178,15 @@ def normalize_brush_style(value: Any) -> str:
         if raw in ALLOWED_BRUSH_STYLES:
             return raw
     return DEFAULT_BRUSH_STYLE
+
+
+def normalize_draw_sound(value: Any) -> str:
+    """Return a supported drawing sound; invalid values become off."""
+    if isinstance(value, str):
+        raw = value.strip().lower()
+        if raw in ALLOWED_DRAW_SOUNDS:
+            return raw
+    return DEFAULT_DRAW_SOUND
 
 
 def parse_stored_int(value: Any, minimum: int, maximum: int, default: int) -> int:
@@ -268,6 +281,7 @@ def load_settings(conn: sqlite3.Connection) -> dict[str, Any]:
     brush_color = normalize_brush_color(raw.get("brush_color"))
     if brush_color is None:
         brush_color = DEFAULT_SETTINGS["brush_color"]
+    draw_sound = normalize_draw_sound(raw.get("draw_sound", DEFAULT_SETTINGS["draw_sound"]))
     auto_update = _bool_setting(raw, "auto_update")
     try:
         new_limit = int(raw.get("new_limit", DEFAULT_SETTINGS["new_limit"]))
@@ -329,6 +343,7 @@ def load_settings(conn: sqlite3.Connection) -> dict[str, Any]:
         "brush_size": brush_size,
         "brush_opacity": brush_opacity,
         "brush_color": brush_color,
+        "draw_sound": draw_sound,
         "auto_update": auto_update,
         "new_limit": new_limit,
         "review_limit": review_limit,
