@@ -53,9 +53,12 @@ BRUSH_OPACITY_MIN = 1
 BRUSH_OPACITY_MAX = 100
 DEFAULT_BRUSH_OPACITY = 100
 DEFAULT_BRUSH_COLOR = "#ece9f4"
-# Drawing sound: one soft wood click (static/audio/sounds/soft-wood-tap.wav),
-# controlled by a simple on/off switch that is on by default.
-DEFAULT_DRAW_SOUND = True
+# Drawing sound: one soft wood click (static/audio/sounds/soft-wood-tap.wav)
+# played once on pointerdown. Off by default; volume is 0..100 %.
+DEFAULT_DRAW_SOUND = False
+DRAW_SOUND_VOLUME_MIN = 0
+DRAW_SOUND_VOLUME_MAX = 100
+DEFAULT_DRAW_SOUND_VOLUME = 80
 # Fixed palette keys from Kai 1.4.0 are migrated to hex colours on load.
 LEGACY_BRUSH_COLORS = {
     "light": "#ece9f4",
@@ -118,6 +121,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "brush_opacity": DEFAULT_BRUSH_OPACITY,
     "brush_color": DEFAULT_BRUSH_COLOR,
     "draw_sound": DEFAULT_DRAW_SOUND,
+    "draw_sound_volume": DEFAULT_DRAW_SOUND_VOLUME,
     "auto_update": False,
     "new_limit": 0,
     "review_limit": 0,
@@ -185,7 +189,7 @@ def normalize_draw_sound(value: Any) -> bool:
 
     Current values are booleans stored as "True"/"False".  Earlier pre-release
     builds stored a named sound ("off", "chalk", ...) in the same column; those
-    rows all migrate to the current default (on).
+    rows all migrate to the current default (off).
     """
     if isinstance(value, bool):
         return value
@@ -291,6 +295,12 @@ def load_settings(conn: sqlite3.Connection) -> dict[str, Any]:
     if brush_color is None:
         brush_color = DEFAULT_SETTINGS["brush_color"]
     draw_sound = normalize_draw_sound(raw.get("draw_sound", DEFAULT_SETTINGS["draw_sound"]))
+    draw_sound_volume = parse_stored_int(
+        raw.get("draw_sound_volume", DEFAULT_SETTINGS["draw_sound_volume"]),
+        DRAW_SOUND_VOLUME_MIN,
+        DRAW_SOUND_VOLUME_MAX,
+        DEFAULT_SETTINGS["draw_sound_volume"],
+    )
     auto_update = _bool_setting(raw, "auto_update")
     try:
         new_limit = int(raw.get("new_limit", DEFAULT_SETTINGS["new_limit"]))
@@ -353,6 +363,7 @@ def load_settings(conn: sqlite3.Connection) -> dict[str, Any]:
         "brush_opacity": brush_opacity,
         "brush_color": brush_color,
         "draw_sound": draw_sound,
+        "draw_sound_volume": draw_sound_volume,
         "auto_update": auto_update,
         "new_limit": new_limit,
         "review_limit": review_limit,

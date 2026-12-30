@@ -223,7 +223,8 @@ DEFAULT_SETTINGS = {
     "brush_size": 100,
     "brush_opacity": 100,
     "brush_color": "#ece9f4",
-    "draw_sound": True,
+    "draw_sound": False,
+    "draw_sound_volume": 80,
     "auto_update": False,
     "new_limit": 0,
     "review_limit": 0,
@@ -3943,10 +3944,10 @@ def run_flow(page, state):
         and "одна из девяти кистей, перенесённых из krita 4" in help_text
         and "её толщина (от 20% до 400%; 100% — стандартный размер выбранной кисти, у каждой кисти своя шкала) и непрозрачность (от 1% до 100%)" in help_text
         and "а также цвет кисти — один из четырёх базовых или любой свой через палитру" in help_text
-        and "звук рисования» — мягкое деревянное постукивание при рисовании (включено по умолчанию)" in help_text
+        and "звук рисования» — короткое деревянное постукивание при нажатии на клетку (по умолчанию выключено); рядом настраивается его громкость (от 0% до 100%)" in help_text
         and "кнопка с иконкой разворачивания открывает поле для письма на весь экран" in help_text
         and "клетки максимально увеличиваются под размер экрана" in help_text,
-        "help documents Writing zoom (to 300%), fullscreen size, the pen and nine Krita brushes with size/opacity, pen colour choices, the drawing-sound switch and the maximized fullscreen field",
+        "help documents Writing zoom (to 300%), fullscreen size, the pen and nine Krita brushes with size/opacity, pen colour choices, the off-by-default drawing sound with volume and the maximized fullscreen field",
     )
     check(
         "стиль кисти" not in help_text
@@ -9029,7 +9030,7 @@ def focus_android(page, state):
         and "там же выбираются кисть — «перо» или одна из девяти кистей из krita 4" in help_text
         and "её толщина (от 20% до 400%; 100% — стандартный размер выбранной кисти, у каждой кисти своя шкала) и непрозрачность (от 1% до 100%)" in help_text
         and "а также цвет кисти — один из четырёх базовых или любой свой через палитру" in help_text
-        and "звук рисования» — мягкое деревянное постукивание при рисовании (включено по умолчанию, можно выключить)" in help_text
+        and "звук рисования» — короткое деревянное постукивание при нажатии на клетку (по умолчанию выключено); рядом настраивается его громкость (от 0% до 100%)" in help_text
         and "предпросмотр кисти" in help_text
         and "стиль кисти" not in help_text
         and "размер клеток в полноэкранном режиме (по размеру экрана или 800–1600 px)" in help_text
@@ -9842,7 +9843,8 @@ def focus_writing(page, state):
 
     # --- Krita brush drawing: live overlay opacity, committed layer, Z undo ---
     api("/api/settings", "PUT", {
-        "brush_style": "chalk_soft", "brush_size": 140, "brush_opacity": 60, "draw_sound": True,
+        "brush_style": "chalk_soft", "brush_size": 140, "brush_opacity": 60,
+        "draw_sound": True, "draw_sound_volume": 35,
     })
     focus_start(page)
     focus_open_deck(page, "writing")
@@ -9853,15 +9855,21 @@ def focus_writing(page, state):
         "() => document.activeElement && document.activeElement.id === 'pinyin-input'",
         timeout=5000,
     )
+    page.wait_for_function(
+        "() => window.KaiSound && window.KaiSound.stats().loaded",
+        timeout=5000,
+    )
     check(
         page.evaluate(
             """() => {
                 const s = window.KaiSound && window.KaiSound.stats();
-                return !!window.KaiSound && s.context === false && s.strokes === 0
-                    && s.taps === 0 && s.active === '' && HD.state.settings.draw_sound === true;
+                return !!window.KaiSound && s.context === false && s.loaded === true
+                    && s.strokes === 0 && s.taps === 0 && s.active === ''
+                    && HD.state.settings.draw_sound === true
+                    && HD.state.settings.draw_sound_volume === 35;
             }"""
         ),
-        "focus[writing]: the drawing sound switch is on, yet no AudioContext is created and nothing plays until the first stroke",
+        "focus[writing]: the drawing sound is on at 35% volume and preloaded, yet no AudioContext is created and nothing plays before pointerdown",
     )
     brush_state_js = """() => {
         const count = (sel) => {
@@ -9906,6 +9914,14 @@ def focus_writing(page, state):
         brush_box["y"] + brush_pts[0][1] / 256 * brush_box["height"],
     )
     page.mouse.down()
+    sound_down = page.evaluate("() => window.KaiSound.stats()")
+    check(
+        sound_down["context"] and sound_down["active"] == "on" and sound_down["strokes"] == 1
+        and sound_down["taps"] == 1 and sound_down["lastVolume"] == 35
+        and abs(sound_down["lastLevel"] - 0.35) < 1e-9 and sound_down["errors"] == 0,
+        "focus[writing]: pointerdown plays exactly one bundled soft wood tap at the configured 35% volume",
+        sound_down,
+    )
     for px, py in brush_pts[1:]:
         page.mouse.move(
             brush_box["x"] + px / 256 * brush_box["width"],
@@ -9922,10 +9938,10 @@ def focus_writing(page, state):
     )
     check(
         sound_mid["context"] and sound_mid["active"] == "on" and sound_mid["loaded"]
-        and sound_mid["lastKey"] == "on" and sound_mid["strokes"] >= 1
-        and sound_mid["lastLevel"] > 0 and sound_mid["taps"] >= 1
+        and sound_mid["strokes"] == 1 and sound_mid["taps"] == 1
+        and sound_mid["lastVolume"] == 35 and abs(sound_mid["lastLevel"] - 0.35) < 1e-9
         and sound_mid["errors"] == 0,
-        "focus[writing]: drawing with the drawing sound on plays the bundled soft wood tap and follows the stroke motion",
+        "focus[writing]: moving the pointer along the stroke never retriggers the tap (still exactly one tap)",
         sound_mid,
     )
     # Remember the live 512x512 pixels so pointerup can be checked not to
@@ -9951,8 +9967,9 @@ def focus_writing(page, state):
     )
     check(
         sound_done["active"] == "" and sound_done["ended"] >= 1 and sound_done["lastLevel"] == 0
-        and sound_done["loaded"] and sound_done["taps"] >= 1 and sound_done["errors"] == 0,
-        "focus[writing]: pointerup stops the drawing sound",
+        and sound_done["loaded"] and sound_done["taps"] == 1
+        and sound_done["lastVolume"] == 35 and sound_done["errors"] == 0,
+        "focus[writing]: pointerup ends the sound state and keeps the single tap count",
         sound_done,
     )
     brush_quality = page.evaluate(
@@ -10003,7 +10020,8 @@ def focus_writing(page, state):
     )
     # Restore the default pen and turn the drawing sound off for the remaining Writing scenarios.
     api("/api/settings", "PUT", {
-        "brush_style": "pen", "brush_size": 100, "brush_opacity": 100, "draw_sound": False,
+        "brush_style": "pen", "brush_size": 100, "brush_opacity": 100,
+        "draw_sound": False, "draw_sound_volume": 80,
     })
     focus_start(page)
     focus_open_deck(page, "writing")
@@ -10014,10 +10032,11 @@ def focus_writing(page, state):
             """() => {
                 const s = window.KaiSound.stats();
                 return s.context === false && s.strokes === 0 && s.ended === 0 && s.taps === 0
-                    && HD.state.settings.draw_sound === false;
+                    && s.lastVolume === 0 && HD.state.settings.draw_sound === false
+                    && HD.state.settings.draw_sound_volume === 80;
             }"""
         ),
-        "focus[writing]: with the drawing sound switched off strokes stay silent and no AudioContext is created",
+        "focus[writing]: with the drawing sound off (the default), strokes stay silent and no AudioContext is created",
     )
     # Hint reveals one pale stroke on demand.
     page.click("#hint-btn")
@@ -10406,6 +10425,9 @@ def focus_settings(page, state):
             const soundToggle = document.querySelector('#set-draw-sound');
             const soundRow = soundToggle ? soundToggle.closest('.setting-row') : null;
             const soundLabel = soundRow ? soundRow.querySelector('.setting-label') : null;
+            const soundVolumeRange = document.querySelector('#set-draw-sound-volume');
+            const soundVolumeRow = soundVolumeRange ? soundVolumeRange.closest('.setting-row') : null;
+            const soundVolumeLabel = soundVolumeRow ? soundVolumeRow.querySelector('.setting-label') : null;
             return {
                 headings: Array.from(document.querySelectorAll('#settings-form .settings-heading')).map(el => el.textContent.trim()),
                 zoomValues: Array.from(zoom.options).map(o => o.value),
@@ -10464,9 +10486,19 @@ def focus_settings(page, state):
                 soundHintClass: soundLabel && soundLabel.querySelector('#draw-sound-hint')
                     ? soundLabel.querySelector('#draw-sound-hint').className : '',
                 soundHint: (document.querySelector('#draw-sound-hint') || {}).textContent || '',
+                soundVolumeRange: attr('#set-draw-sound-volume'),
+                soundVolumeNum: attr('#set-draw-sound-volume-num'),
+                soundVolumeLabel: soundVolumeLabel ? soundVolumeLabel.textContent : '',
+                soundVolumeInControl: !!(soundVolumeRange && soundVolumeRange.parentElement
+                    && soundVolumeRange.parentElement.classList.contains('brush-range-control')),
+                soundVolumeUnit: soundVolumeRange && soundVolumeRange.parentElement
+                    ? (soundVolumeRange.parentElement.querySelector('.brush-range-unit') || {}).textContent || '' : '',
                 soundListRetired: !Array.isArray(window.HD.DRAW_SOUNDS) && !window.HD.drawSoundByKey
                     && document.querySelectorAll('#settings-form select#set-draw-sound, #set-draw-sound option').length === 0,
                 defaultDrawSound: window.HD.DEFAULT_DRAW_SOUND,
+                defaultDrawSoundVolume: window.HD.DEFAULT_DRAW_SOUND_VOLUME,
+                drawSoundVolumeMin: window.HD.DRAW_SOUND_VOLUME_MIN,
+                drawSoundVolumeMax: window.HD.DRAW_SOUND_VOLUME_MAX,
                 soundStats: window.KaiSound ? window.KaiSound.stats() : null,
                 autoPronounce: document.querySelector('#set-auto-pronounce').checked,
                 inCellZoomControls: document.querySelectorAll('#zoom-out, #zoom-in, #zoom-value').length,
@@ -10530,16 +10562,24 @@ def focus_settings(page, state):
         and writing_controls["soundCount"] == 1
         and writing_controls["soundTag"] == "input" and writing_controls["soundClass"] == "switch-input"
         and writing_controls["soundType"] == "checkbox" and writing_controls["soundRole"] == "switch"
-        and writing_controls["soundChecked"] is True
+        and writing_controls["soundChecked"] is False
         and not writing_controls["soundInWrap"]
         and writing_controls["soundRowLabel"] == "Звук рисования"
         and writing_controls["soundHintClass"] == "setting-hint"
-        and writing_controls["soundHint"] == "Мягкое деревянное постукивание при рисовании (включено по умолчанию)"
+        and writing_controls["soundHint"] == "Короткий деревянный клик при нажатии на клетку (по умолчанию выключен)"
+        and writing_controls["soundVolumeRange"] == {"type": "range", "min": "0", "max": "100", "step": "1", "value": "80", "inputmode": None}
+        and writing_controls["soundVolumeNum"] == {"type": "number", "min": "0", "max": "100", "step": "1", "value": "80", "inputmode": "numeric"}
+        and "Громкость звука рисования" in norm(writing_controls["soundVolumeLabel"])
+        and "От 0% до 100%" in norm(writing_controls["soundVolumeLabel"])
+        and writing_controls["soundVolumeInControl"]
+        and writing_controls["soundVolumeUnit"] == "%"
         and writing_controls["soundListRetired"]
-        and writing_controls["defaultDrawSound"] is True
+        and writing_controls["defaultDrawSound"] is False
+        and writing_controls["defaultDrawSoundVolume"] == 80
+        and writing_controls["drawSoundVolumeMin"] == 0 and writing_controls["drawSoundVolumeMax"] == 100
         and writing_controls["soundStats"] and not writing_controls["soundStats"]["context"]
         and not writing_controls["autoPronounce"],
-        "focus[settings]: «Письмо» has zoom to 300%, exact fullscreen size, a font-style brush select (Перо + 9 Krita) with per-brush 100% scales, thickness/opacity sliders without Krita wording, four preset colours, a colour palette, a painted pen preview, a drawing-sound on/off switch on by default (no sound list) and auto-pronounce off",
+        "focus[settings]: «Письмо» has zoom to 300%, exact fullscreen size, a font-style brush select (Перо + 9 Krita) with per-brush 100% scales, thickness/opacity sliders without Krita wording, four preset colours, a colour palette, a painted pen preview, an off-by-default drawing-sound switch (no sound list), a 0-100% volume slider/number defaulting to 80% and auto-pronounce off",
         writing_controls,
     )
     check(
@@ -10583,24 +10623,49 @@ def focus_settings(page, state):
         api("/api/settings", "PUT", {"brush_style": "pen", "brush_size": 100, "brush_opacity": 100}) == DEFAULT_SETTINGS,
         "focus[settings]: brush style, size and opacity boundaries restore to defaults",
     )
-    # Drawing sound switch: one bundled wood tap, on by default, only on/off;
-    # toggling auto-saves but creates no AudioContext until the user draws.
-    sound_hint = "Мягкое деревянное постукивание при рисовании (включено по умолчанию)"
+
+    def set_range(selector, value):
+        page.evaluate(
+            """([sel, v]) => {
+                const el = document.querySelector(sel);
+                el.value = String(v);
+                el.dispatchEvent(new Event('input', {bubbles: true}));
+                el.dispatchEvent(new Event('change', {bubbles: true}));
+            }""",
+            [selector, value],
+        )
+
+    def set_num(selector, value):
+        page.fill(selector, str(value))
+        page.locator(selector).dispatch_event("change")
+
+    # Drawing sound switch: one bundled wood tap played once on pointerdown,
+    # off by default; volume is an integer 0..100%. Both auto-save without
+    # creating an AudioContext or playing anything in Settings.
+    sound_hint = "Короткий деревянный клик при нажатии на клетку (по умолчанию выключен)"
     check(
-        page.locator("#set-draw-sound").is_checked()
+        not page.locator("#set-draw-sound").is_checked()
         and page.locator("#set-draw-sound").get_attribute("role") == "switch"
         and page.locator("#settings-form select#set-draw-sound").count() == 0
         and text(page, "#draw-sound-hint") == sound_hint,
-        "focus[settings]: drawing sound is a single on/off switch, on by default, with no sound list",
+        "focus[settings]: drawing sound is a single on/off switch, off by default, with no sound list",
+    )
+    page.check("#set-draw-sound")
+    expected_on = settings_with(draw_sound=True)
+    check(
+        wait_settings(expected_on) == expected_on
+        and page.locator("#set-draw-sound").is_checked()
+        and text(page, "#draw-sound-hint") == sound_hint,
+        "focus[settings]: turning the drawing sound switch on auto-saves",
+        (api("/api/settings"), text(page, "#draw-sound-hint")),
     )
     page.uncheck("#set-draw-sound")
     expected_off = settings_with(draw_sound=False)
     check(
         wait_settings(expected_off) == expected_off
-        and not page.locator("#set-draw-sound").is_checked()
-        and text(page, "#draw-sound-hint") == sound_hint,
+        and not page.locator("#set-draw-sound").is_checked(),
         "focus[settings]: turning the drawing sound switch off auto-saves",
-        (api("/api/settings"), text(page, "#draw-sound-hint")),
+        api("/api/settings"),
     )
     for bad_sound in ("on", "off", "chalk", "music", "", None, 0, 1, ["on"], {"on": True}):
         bad_status, bad_body = api_raw("/api/settings", "PUT", {"draw_sound": bad_sound})
@@ -10611,16 +10676,90 @@ def focus_settings(page, state):
             "focus[settings]: the API rejects invalid draw_sound " + repr(bad_sound),
             (bad_status, bad_body),
         )
-    page.check("#set-draw-sound")
+    for bad_volume in (-1, 101, 50.5, "50", "", None, True, [50], {"volume": 50}):
+        bad_status, bad_body = api_raw("/api/settings", "PUT", {"draw_sound_volume": bad_volume})
+        check(
+            bad_status == 400
+            and bad_body == {"error": "Громкость звука рисования: целое число от 0 до 100%."}
+            and api("/api/settings") == expected_off,
+            "focus[settings]: the API rejects invalid draw_sound_volume " + repr(bad_volume),
+            (bad_status, bad_body),
+        )
+    for volume in (0, 1, 80, 100):
+        saved_volume = api("/api/settings", "PUT", {"draw_sound_volume": volume})
+        check(
+            saved_volume.get("draw_sound_volume") == volume
+            and saved_volume.get("draw_sound") is False,
+            "focus[settings]: the API accepts draw_sound_volume " + str(volume),
+            saved_volume.get("draw_sound_volume"),
+        )
+    check(
+        api("/api/settings", "PUT", {"draw_sound_volume": 80}) == expected_off,
+        "focus[settings]: volume boundaries restore to the default 80%",
+    )
+    # Volume slider + number input stay in sync and auto-save (35% / 60%).
+    set_range("#set-draw-sound-volume", 35)
+    expected_volume_35 = settings_with(draw_sound=False, draw_sound_volume=35)
+    check(
+        wait_settings(expected_volume_35) == expected_volume_35,
+        "focus[settings]: drawing-sound volume slider 35% auto-saves",
+        api("/api/settings"),
+    )
+    volume_ui = page.evaluate(
+        """() => ({
+            range: document.querySelector('#set-draw-sound-volume').value,
+            num: document.querySelector('#set-draw-sound-volume-num').value,
+        })"""
+    )
+    check(
+        volume_ui == {"range": "35", "num": "35"},
+        "focus[settings]: changing the drawing-sound volume slider updates the number field",
+        volume_ui,
+    )
+    set_num("#set-draw-sound-volume-num", 60)
+    expected_volume_60 = settings_with(draw_sound=False, draw_sound_volume=60)
+    check(
+        wait_settings(expected_volume_60) == expected_volume_60,
+        "focus[settings]: drawing-sound volume number input 60% auto-saves",
+        api("/api/settings"),
+    )
+    volume_ui = page.evaluate(
+        """() => ({
+            range: document.querySelector('#set-draw-sound-volume').value,
+            num: document.querySelector('#set-draw-sound-volume-num').value,
+        })"""
+    )
+    check(
+        volume_ui == {"range": "60", "num": "60"},
+        "focus[settings]: changing the drawing-sound volume number field updates the slider",
+        volume_ui,
+    )
+    set_num("#set-draw-sound-volume-num", 101)
+    wait_visible(page, "#settings-error")
+    check(
+        norm(text(page, "#settings-error")) == "Громкость звука рисования: целое число от 0 до 100%."
+        and api("/api/settings") == expected_volume_60,
+        "focus[settings]: drawing-sound volume 101% is rejected in the UI with the 0..100% error and not saved",
+        norm(text(page, "#settings-error")),
+    )
+    set_num("#set-draw-sound-volume-num", 60)
+    page.wait_for_function("() => document.querySelector('#settings-error').hidden", timeout=5000)
+    check(
+        wait_settings(expected_volume_60) == expected_volume_60,
+        "focus[settings]: valid drawing-sound volume restores the controls",
+    )
+    # Restore the default 80% before the remaining Writing checks.
+    set_range("#set-draw-sound-volume", 80)
     check(
         wait_settings(DEFAULT_SETTINGS) == DEFAULT_SETTINGS
-        and page.locator("#set-draw-sound").is_checked(),
-        "focus[settings]: turning the drawing sound switch back on restores defaults",
+        and page.locator("#set-draw-sound-volume").input_value() == "80"
+        and page.locator("#set-draw-sound-volume-num").input_value() == "80",
+        "focus[settings]: restoring 80% brings the sound controls back to defaults",
         api("/api/settings"),
     )
     check(
-        page.evaluate("() => { const s = window.KaiSound.stats(); return s.context === false && s.strokes === 0 && s.taps === 0; }"),
-        "focus[settings]: toggling the drawing sound switch never creates an AudioContext or plays before drawing",
+        page.evaluate("() => { const s = window.KaiSound.stats(); return s.context === false && s.strokes === 0 && s.taps === 0 && s.lastVolume === 0; }"),
+        "focus[settings]: toggling the drawing sound switch and volume never creates an AudioContext or plays before drawing",
     )
     page.select_option("#set-write-zoom", "300")
     page.select_option("#set-write-fullscreen-size", "1000")
@@ -10657,21 +10796,6 @@ def focus_settings(page, state):
                 return {painted, opaque, alphaSum, gold, sky, edge, width: canvas.width, height: canvas.height};
             }"""
         )
-
-    def set_range(selector, value):
-        page.evaluate(
-            """([sel, v]) => {
-                const el = document.querySelector(sel);
-                el.value = String(v);
-                el.dispatchEvent(new Event('input', {bubbles: true}));
-                el.dispatchEvent(new Event('change', {bubbles: true}));
-            }""",
-            [selector, value],
-        )
-
-    def set_num(selector, value):
-        page.fill(selector, str(value))
-        page.locator(selector).dispatch_event("change")
 
     brush_ui = page.evaluate(
         """() => {
@@ -10919,6 +11043,15 @@ def focus_settings(page, state):
             "focus[settings]: " + label + " repaints a non-empty preview and shows its hint",
             (info, hint),
         )
+    # Set a non-default volume before the preview sweep; defaults must reset it.
+    before_volume = api("/api/settings")
+    set_range("#set-draw-sound-volume", 35)
+    expected_volume_35 = dict(before_volume, draw_sound_volume=35)
+    check(
+        wait_settings(expected_volume_35) == expected_volume_35,
+        "focus[settings]: drawing-sound volume 35% auto-saves before the defaults reset",
+        api("/api/settings"),
+    )
     # Preview fit regression: for every brush at the extreme slider values
     # (20/100/200/400 %) the whole stroke must stay inside the strip — the
     # preview used to clip the pen at the bottom and thick dab brushes at
@@ -10971,7 +11104,7 @@ def focus_settings(page, state):
     page.click("#settings-defaults")
     check(
         wait_settings(DEFAULT_SETTINGS) == DEFAULT_SETTINGS,
-        "focus[settings]: defaults also reset the «Письмо» brush settings and auto-pronounce",
+        "focus[settings]: defaults also reset the «Письмо» brush settings, drawing sound, volume and auto-pronounce",
         api("/api/settings"),
     )
     reset_preview = preview_info()
@@ -10990,6 +11123,8 @@ def focus_settings(page, state):
             hex: document.querySelector('#brush-color-value').textContent.trim(),
             soundChecked: document.querySelector('#set-draw-sound').checked,
             soundHint: document.querySelector('#draw-sound-hint').textContent,
+            soundVolumeRange: document.querySelector('#set-draw-sound-volume').value,
+            soundVolumeNum: document.querySelector('#set-draw-sound-volume-num').value,
         })"""
     )
     check(
@@ -11002,13 +11137,14 @@ def focus_settings(page, state):
         and reset_state["opacityRange"] == "100" and reset_state["opacityNum"] == "100"
         and reset_state["activeSwatch"] == ["#ece9f4"] and not reset_state["customActive"]
         and reset_state["customValue"] == "#ece9f4" and reset_state["hex"] == "#ECE9F4"
-        and reset_state["soundChecked"] is True
-        and reset_state["soundHint"] == "Мягкое деревянное постукивание при рисовании (включено по умолчанию)"
+        and reset_state["soundChecked"] is False
+        and reset_state["soundHint"] == "Короткий деревянный клик при нажатии на клетку (по умолчанию выключен)"
+        and reset_state["soundVolumeRange"] == "80" and reset_state["soundVolumeNum"] == "80"
         and not page.locator("#set-auto-pronounce").is_checked()
         and reset_preview["painted"] > 100
         and reset_preview["opaque"] / max(1, reset_preview["painted"]) > 0.75
         and reset_preview["edge"] == 0,
-        "focus[settings]: controls show defaults again after the reset (select back to Перо, thickness/opacity 100%, light colour, sound switch on, painted opaque preview)",
+        "focus[settings]: controls show defaults again after the reset (select back to Перо, thickness/opacity 100%, light colour, sound switch off, volume 80%, painted opaque preview)",
         {"reset": reset_state, "preview": reset_preview, "zoom": page.locator("#set-write-zoom").input_value()},
     )
     page.fill("#set-new-limit", "-1")
@@ -11185,8 +11321,9 @@ def focus_help(page, state):
         ("выбираются в «настройках» в разделе «письмо»", "writing controls in Settings"),
         ("а также цвет кисти", "pen colour in Settings"),
         ("звук рисования", "drawing sound in Settings"),
-        ("мягкое деревянное постукивание при рисовании", "soft wood tap drawing sound"),
-        ("включено по умолчанию", "drawing sound on by default"),
+        ("короткое деревянное постукивание при нажатии на клетку", "soft wood tap on pointerdown"),
+        ("по умолчанию выключено", "drawing sound off by default"),
+        ("рядом настраивается его громкость (от 0% до 100%)", "drawing sound volume 0-100%"),
         ("одна из девяти кистей, перенесённых из krita 4", "nine Krita brushes plus the pen"),
         ("её толщина (от 20% до 400%; 100% — стандартный размер выбранной кисти, у каждой кисти своя шкала) и непрозрачность (от 1% до 100%)", "brush size 20-400% and opacity 1-100%"),
         ("предпросмотр кисти", "brush preview"),

@@ -28,6 +28,7 @@
     brush_opacity: HD.DEFAULT_BRUSH_OPACITY,
     brush_color: "#ece9f4",
     draw_sound: HD.DEFAULT_DRAW_SOUND,
+    draw_sound_volume: HD.DEFAULT_DRAW_SOUND_VOLUME,
     auto_update: false,
     new_limit: 0,
     review_limit: 0,
@@ -185,6 +186,7 @@
       brush_opacity: HD.normalizeBrushOpacity(settings.brush_opacity),
       brush_color: HD.brushColorByKey(settings.brush_color).hex,
       draw_sound: HD.normalizeDrawSound(settings.draw_sound),
+      draw_sound_volume: HD.normalizeDrawSoundVolume(settings.draw_sound_volume),
       auto_update: settings.auto_update === true,
       new_limit: intOption(settings.new_limit, DEFAULTS.new_limit, 0, LIMIT_MAX),
       review_limit: intOption(settings.review_limit, DEFAULTS.review_limit, 0, LIMIT_MAX),
@@ -326,9 +328,17 @@
             '<div class="brush-preview-box" aria-hidden="true"><canvas id="brush-preview" width="480" height="144"></canvas></div>' +
           "</div>" +
           '<div class="setting-row">' +
-            '<label class="setting-label" for="set-draw-sound">Звук рисования<span class="setting-hint" id="draw-sound-hint">Мягкое деревянное постукивание при рисовании (включено по умолчанию)</span></label>' +
+            '<label class="setting-label" for="set-draw-sound">Звук рисования<span class="setting-hint" id="draw-sound-hint">Короткий деревянный клик при нажатии на клетку (по умолчанию выключен)</span></label>' +
             '<div class="setting-control">' +
               '<input id="set-draw-sound" class="switch-input" type="checkbox" role="switch" aria-label="Звук рисования"' + (pending.draw_sound ? " checked" : "") + ">" +
+            "</div>" +
+          "</div>" +
+          '<div class="setting-row">' +
+            '<label class="setting-label" for="set-draw-sound-volume">Громкость звука рисования<span class="setting-hint">От 0% до 100%</span></label>' +
+            '<div class="setting-control brush-range-control">' +
+              '<input id="set-draw-sound-volume" class="brush-range" type="range" min="' + HD.DRAW_SOUND_VOLUME_MIN + '" max="' + HD.DRAW_SOUND_VOLUME_MAX + '" step="1" value="' + pending.draw_sound_volume + '" aria-label="Громкость звука рисования, проценты">' +
+              '<input id="set-draw-sound-volume-num" class="num-input brush-num-input" type="number" inputmode="numeric" min="' + HD.DRAW_SOUND_VOLUME_MIN + '" max="' + HD.DRAW_SOUND_VOLUME_MAX + '" step="1" autocomplete="off" aria-label="Громкость звука рисования, проценты" value="' + pending.draw_sound_volume + '">' +
+              '<span class="brush-range-unit">%</span>' +
             "</div>" +
           "</div>" +
           '<div class="settings-heading">Тренировка</div>' +
@@ -475,6 +485,8 @@
     const brushColorValue = $("#brush-color-value", view);
     const brushPreviewCanvas = $("#brush-preview", view);
     const drawSoundToggle = $("#set-draw-sound", view);
+    const drawSoundVolumeRange = $("#set-draw-sound-volume", view);
+    const drawSoundVolumeNum = $("#set-draw-sound-volume-num", view);
     const autoUpdateToggle = $("#set-auto-update", view);
     const newLimitInput = $("#set-new-limit", view);
     const reviewLimitInput = $("#set-review-limit", view);
@@ -700,6 +712,8 @@
 
     function refreshDrawSoundControl() {
       if (drawSoundToggle) drawSoundToggle.checked = pending.draw_sound === true;
+      if (drawSoundVolumeRange) drawSoundVolumeRange.value = String(pending.draw_sound_volume);
+      if (drawSoundVolumeNum) drawSoundVolumeNum.value = String(pending.draw_sound_volume);
     }
 
     function refreshBrushRanges() {
@@ -817,11 +831,16 @@
       if (brushOpacity === null || brushOpacity < HD.BRUSH_OPACITY_MIN || brushOpacity > HD.BRUSH_OPACITY_MAX) {
         return { message: "Непрозрачность кисти: целое число от 1 до 100%.", field: brushOpacityNum };
       }
+      const drawSoundVolume = parseCountInput(drawSoundVolumeNum);
+      if (drawSoundVolume === null || drawSoundVolume < HD.DRAW_SOUND_VOLUME_MIN || drawSoundVolume > HD.DRAW_SOUND_VOLUME_MAX) {
+        return { message: "Громкость звука рисования: целое число от 0 до 100%.", field: drawSoundVolumeNum };
+      }
       pending.new_limit = newLimit;
       pending.review_limit = reviewLimit;
       pending.leech_threshold = leechThreshold;
       pending.brush_size = brushSize;
       pending.brush_opacity = brushOpacity;
+      pending.draw_sound_volume = drawSoundVolume;
       return null;
     }
 
@@ -863,6 +882,7 @@
       pending.brush_opacity = HD.normalizeBrushOpacity(res.brush_opacity);
       pending.brush_color = HD.brushColorByKey(res.brush_color).hex;
       pending.draw_sound = HD.normalizeDrawSound(res.draw_sound);
+      pending.draw_sound_volume = HD.normalizeDrawSoundVolume(res.draw_sound_volume);
       pending.auto_update = res.auto_update === true;
       pending.new_limit = intOption(res.new_limit, DEFAULTS.new_limit, 0, LIMIT_MAX);
       pending.review_limit = intOption(res.review_limit, DEFAULTS.review_limit, 0, LIMIT_MAX);
@@ -888,6 +908,7 @@
         brush_opacity: pending.brush_opacity,
         brush_color: pending.brush_color,
         draw_sound: pending.draw_sound === true,
+        draw_sound_volume: pending.draw_sound_volume,
         auto_update: pending.auto_update === true,
         new_limit: pending.new_limit,
         review_limit: pending.review_limit,
@@ -1076,12 +1097,12 @@
       });
     }
 
-    function bindBrushRange(rangeInput, numInput, key, min, max) {
+    function bindRangeSetting(rangeInput, numInput, key, min, max, onChange) {
       function applyRange(value, immediate) {
         pending[key] = value;
         if (numInput) numInput.value = String(value);
         markEdited();
-        drawBrushPreview();
+        if (onChange) onChange();
         scheduleSave(immediate ? 0 : 200);
       }
       if (rangeInput) {
@@ -1094,8 +1115,8 @@
       }
       if (numInput) {
         numInput.addEventListener("input", () => {
-          // Valid values update the preview while typing; an out-of-range
-          // value is reported by validatePending when the save fires.
+          // Valid values update the dependent control while typing; an
+          // out-of-range value is reported by validatePending when the save fires.
           const raw = String(numInput.value || "").trim();
           if (/^\d+$/.test(raw)) {
             const value = Number(raw);
@@ -1103,7 +1124,7 @@
               pending[key] = value;
               if (rangeInput) rangeInput.value = String(value);
               markEdited();
-              drawBrushPreview();
+              if (onChange) onChange();
             }
           }
           scheduleSave(450);
@@ -1113,15 +1134,23 @@
           if (value !== null && value >= min && value <= max) {
             pending[key] = value;
             if (rangeInput) rangeInput.value = String(value);
-            drawBrushPreview();
+            if (onChange) onChange();
           }
           markEdited();
           scheduleSave(0);
         });
       }
     }
-    bindBrushRange(brushSizeRange, brushSizeNum, "brush_size", HD.BRUSH_SIZE_MIN, HD.BRUSH_SIZE_MAX);
-    bindBrushRange(brushOpacityRange, brushOpacityNum, "brush_opacity", HD.BRUSH_OPACITY_MIN, HD.BRUSH_OPACITY_MAX);
+    bindRangeSetting(brushSizeRange, brushSizeNum, "brush_size", HD.BRUSH_SIZE_MIN, HD.BRUSH_SIZE_MAX, drawBrushPreview);
+    bindRangeSetting(brushOpacityRange, brushOpacityNum, "brush_opacity", HD.BRUSH_OPACITY_MIN, HD.BRUSH_OPACITY_MAX, drawBrushPreview);
+    bindRangeSetting(
+      drawSoundVolumeRange,
+      drawSoundVolumeNum,
+      "draw_sound_volume",
+      HD.DRAW_SOUND_VOLUME_MIN,
+      HD.DRAW_SOUND_VOLUME_MAX,
+      null
+    );
 
     if (brushSwatchesEl) {
       brushSwatchesEl.addEventListener("click", (event) => {
@@ -1236,6 +1265,7 @@
         pending.brush_opacity = DEFAULTS.brush_opacity;
         pending.brush_color = DEFAULTS.brush_color;
         pending.draw_sound = DEFAULTS.draw_sound;
+        pending.draw_sound_volume = DEFAULTS.draw_sound_volume;
         pending.auto_update = DEFAULTS.auto_update;
         pending.new_limit = DEFAULTS.new_limit;
         pending.review_limit = DEFAULTS.review_limit;

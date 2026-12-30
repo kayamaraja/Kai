@@ -85,6 +85,9 @@ from .settings_store import (
     DEFAULT_BRUSH_COLOR,
     DEFAULT_BRUSH_STYLE,
     DEFAULT_DRAW_SOUND,
+    DEFAULT_DRAW_SOUND_VOLUME,
+    DRAW_SOUND_VOLUME_MAX,
+    DRAW_SOUND_VOLUME_MIN,
     canonical_hotkey,
     load_settings,
     normalize_brush_color,
@@ -641,6 +644,7 @@ def init_db(db_path: str | Path) -> None:
             for int_key, low, high, fallback in (
                 ("brush_size", BRUSH_SIZE_MIN, BRUSH_SIZE_MAX, DEFAULT_BRUSH_SIZE),
                 ("brush_opacity", BRUSH_OPACITY_MIN, BRUSH_OPACITY_MAX, DEFAULT_BRUSH_OPACITY),
+                ("draw_sound_volume", DRAW_SOUND_VOLUME_MIN, DRAW_SOUND_VOLUME_MAX, DEFAULT_DRAW_SOUND_VOLUME),
             ):
                 row = conn.execute("SELECT value FROM settings WHERE key = ?", (int_key,)).fetchone()
                 migrated_int = parse_stored_int(row["value"], low, high, fallback) if row is not None else fallback
@@ -2756,6 +2760,13 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                 return jsonify({"error": "Настройка звука рисования принимает только значение «включено» или «выключено»."}), 400
             draw_sound = value
 
+        draw_sound_volume = current["draw_sound_volume"]
+        if "draw_sound_volume" in data:
+            value = parse_int_setting(data["draw_sound_volume"], DRAW_SOUND_VOLUME_MIN, DRAW_SOUND_VOLUME_MAX)
+            if value is None:
+                return jsonify({"error": "Громкость звука рисования: целое число от 0 до 100%."}), 400
+            draw_sound_volume = value
+
         auto_update = current["auto_update"]
         if "auto_update" in data:
             value = data["auto_update"]
@@ -2801,6 +2812,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             save_setting(conn, "brush_opacity", brush_opacity)
             save_setting(conn, "brush_color", brush_color)
             save_setting(conn, "draw_sound", draw_sound)
+            save_setting(conn, "draw_sound_volume", draw_sound_volume)
             save_setting(conn, "auto_update", auto_update)
             save_setting(conn, "new_limit", new_limit)
             save_setting(conn, "review_limit", review_limit)

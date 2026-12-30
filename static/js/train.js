@@ -1058,6 +1058,7 @@
       size: HD.normalizeBrushSize(settings.brush_size),
       opacity: HD.normalizeBrushOpacity(settings.brush_opacity),
       sound: HD.normalizeDrawSound(settings.draw_sound),
+      soundVolume: HD.normalizeDrawSoundVolume(settings.draw_sound_volume),
     };
   }
 
@@ -1252,7 +1253,7 @@
       } else {
         active.renderer = startDabLive(active.points, brush);
       }
-      HD.drawSoundStart(brush.sound);
+      HD.drawSoundStart(brush.sound, brush.soundVolume);
     });
 
     canvas.addEventListener("pointermove", (event) => {
@@ -1275,7 +1276,6 @@
         moved = addSample(samplePoint(event, rect));
       }
       if (!moved) return;
-      HD.drawSoundMove(active.brush.sound, active.speed);
       if (active.renderer) {
         if (active.renderer.hasDirty()) active.renderer.flushTo(liveCtx);
       } else if (active.brush.style === "pen") {

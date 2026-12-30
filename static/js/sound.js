@@ -1,17 +1,15 @@
-/* Drawing taps for the Writing canvas (Web Audio + one bundled soft wood click). */
+/* Drawing click for the Writing canvas: one tap on pointerdown, no repeats. */
 (function () {
   "use strict";
 
-  // One sound, one on/off setting.  "UI Click Soft Wood V04" by zenosounds
-  // (CC BY 4.0, see static/audio/sounds/CREDITS.txt) is on by default.
-  const DEFAULT_DRAW_SOUND = true;
+  // One short click — "UI Click Soft Wood V04" by zenosounds (CC BY 4.0,
+  // see static/audio/sounds/CREDITS.txt). Off by default; volume 0..100 %.
+  const DEFAULT_DRAW_SOUND = false;
+  const DRAW_SOUND_VOLUME_MIN = 0;
+  const DRAW_SOUND_VOLUME_MAX = 100;
+  const DEFAULT_DRAW_SOUND_VOLUME = 80;
   const SOUND_FILE = "/static/audio/sounds/soft-wood-tap.wav";
-  const MASTER_GAIN = 0.8;
-  const PITCH_JITTER = 0.04;
-  // While the pointer keeps moving inside a stroke, lighter taps repeat at
-  // a calm tempo; faster movement makes them a little quicker and louder.
-  const TAP_INTERVAL_SLOW_MS = 180;
-  const TAP_INTERVAL_FAST_MS = 100;
+  const PITCH_JITTER = 0.03;
 
   function normalizeDrawSound(value) {
     if (typeof value === "boolean") return value;
@@ -21,6 +19,17 @@
       if (raw === "false" || raw === "0") return false;
     }
     return DEFAULT_DRAW_SOUND;
+  }
+
+  function normalizeDrawSoundVolume(value) {
+    if (typeof value === "boolean" || value === null || value === undefined) return DEFAULT_DRAW_SOUND_VOLUME;
+    const raw = typeof value === "string" ? value.trim() : value;
+    if (raw === "") return DEFAULT_DRAW_SOUND_VOLUME;
+    const num = typeof raw === "number" ? raw : Number(raw);
+    if (!Number.isInteger(num) || num < DRAW_SOUND_VOLUME_MIN || num > DRAW_SOUND_VOLUME_MAX) {
+      return DEFAULT_DRAW_SOUND_VOLUME;
+    }
+    return num;
   }
 
   function clamp(value, lo, hi) {
@@ -130,15 +139,9 @@
   /* ------------------------------------------------------------ live player */
 
   let audioCtx = null;
-  let master = null;
-  let active = null;
+  let active = false;
   const playing = new Set();
-  const counters = { strokes: 0, ended: 0, taps: 0, lastKey: "", lastLevel: 0, errors: 0 };
-
-  function nowMs() {
-    if (typeof performance !== "undefined" && performance.now) return performance.now();
-    return Date.now();
-  }
+  const counters = { strokes: 0, ended: 0, taps: 0, lastLevel: 0, lastVolume: 0, errors: 0 };
 
   function ensureContext() {
     if (audioCtx) return audioCtx;
@@ -146,12 +149,8 @@
     if (!Ctor) return null;
     try {
       audioCtx = new Ctor();
-      master = audioCtx.createGain();
-      master.gain.value = MASTER_GAIN;
-      master.connect(audioCtx.destination);
     } catch (_err) {
       audioCtx = null;
-      master = null;
       counters.errors += 1;
     }
     return audioCtx;
@@ -166,17 +165,22 @@
     }
   }
 
-  function playTap(level) {
-    if (!audioCtx || !master || !buffer) return false;
+  // Play the click once for one pointerdown.  Volume is a whole percentage
+  // (0..100); there is no loop and no repeated tapping while the pointer moves.
+  function playTap(volume) {
+    const level = clamp(volume / 100, 0, 1);
+    counters.lastVolume = volume;
+    counters.lastLevel = level;
+    if (level <= 0 || !audioCtx || !buffer) return false;
     try {
       const ctx = audioCtx;
       const src = ctx.createBufferSource();
       src.buffer = buffer;
       src.playbackRate.value = 1 + (rng() * 2 - 1) * PITCH_JITTER;
       const gain = ctx.createGain();
-      gain.gain.value = clamp(level * (0.94 + rng() * 0.12), 0, 1.5);
+      gain.gain.value = level;
       src.connect(gain);
-      gain.connect(master);
+      gain.connect(ctx.destination);
       playing.add(src);
       src.onended = function () {
         playing.delete(src);
@@ -189,26 +193,25 @@
       return false;
     }
     counters.taps += 1;
-    counters.lastLevel = level;
     return true;
   }
 
-  function start(value) {
+  function start(value, volume) {
     if (active) end();
     if (!normalizeDrawSound(value)) return false;
+    const vol = normalizeDrawSoundVolume(volume);
     const ctx = ensureContext();
     if (!ctx) return false;
     wakeContext(ctx);
-    active = { lastTapAt: nowMs() };
+    active = true;
     counters.strokes += 1;
-    counters.lastKey = "on";
     if (buffer) {
-      playTap(1);
+      playTap(vol);
     } else {
-      // Normally preloaded; decode on demand if the preload was not ready.
+      // Normally preloaded; decode on demand once if the preload was not ready.
       ensureBuffer(ctx).then(
         (decoded) => {
-          if (decoded && active) playTap(1);
+          if (decoded) playTap(vol);
         },
         () => { counters.errors += 1; }
       );
@@ -216,23 +219,10 @@
     return true;
   }
 
-  function move(value, speed) {
-    if (!active || !audioCtx || !normalizeDrawSound(value)) return;
-    const s = clamp(Number(speed) || 0, 0, 4);
-    if (s < 0.015) return; // pointer jitter or a pause: no extra tap
-    const norm = Math.min(1, Math.sqrt(s / 0.9));
-    const stamp = nowMs();
-    const interval = TAP_INTERVAL_SLOW_MS - (TAP_INTERVAL_SLOW_MS - TAP_INTERVAL_FAST_MS) * norm;
-    if (stamp - active.lastTapAt < interval) return;
-    active.lastTapAt = stamp;
-    const level = 0.3 + 0.42 * norm;
-    if (buffer) playTap(level);
-  }
-
   function end(value) {
     if (!active) return;
     if (value !== undefined && !normalizeDrawSound(value)) return;
-    active = null;
+    active = false;
     counters.ended += 1;
     counters.lastLevel = 0;
   }
@@ -245,9 +235,12 @@
 
   window.KaiSound = {
     DEFAULT_DRAW_SOUND,
+    DRAW_SOUND_VOLUME_MIN,
+    DRAW_SOUND_VOLUME_MAX,
+    DEFAULT_DRAW_SOUND_VOLUME,
     normalizeDrawSound,
+    normalizeDrawSoundVolume,
     start,
-    move,
     end,
     stats() {
       return {
@@ -259,8 +252,8 @@
         taps: counters.taps,
         strokes: counters.strokes,
         ended: counters.ended,
-        lastKey: counters.lastKey,
         lastLevel: counters.lastLevel,
+        lastVolume: counters.lastVolume,
         errors: counters.errors,
       };
     },
